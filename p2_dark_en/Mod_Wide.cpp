@@ -13,6 +13,7 @@
 #include "configTools.h"
 #include "dark.h"
 #include "Mod_Wide.h"
+#include "Mod_Smooth.h"
 
 // BRender refuses pixelmaps larger than this.
 #define WIDE_MAX_DIMENSION 2048
@@ -40,8 +41,13 @@ static bool layer_patches_done = false;
 static IMAGE_BUFFER saved_image = { 0 };
 static LONG saved_rect_right = 0;
 static BYTE* saved_rows[GUI_HEIGHT]{ nullptr };
+static DWORD saved_dirty_points = 0;
+static DWORD saved_dirty_rects = 0;
 
 static BYTE** p_row_table = (BYTE**)0x521E88;
+// Numbers of drawn points and areas the game has listed for erasing. Not needed here, as whole pictures are cleared.
+static DWORD* p_dirty_points = (DWORD*)0x522E08;
+static DWORD* p_dirty_rects = (DWORD*)0x522E04;
 static IMAGE_BUFFER* p_main_image = (IMAGE_BUFFER*)0x4F1BFC;
 static IMAGE_BUFFER_RECT* p_main_rect = (IMAGE_BUFFER_RECT*)0x4F1C60;
 
@@ -66,8 +72,10 @@ bool Wide_Is_Active() {
 
 //____________________________
 static void Wide_Clear_Depth() {
-    if (wide_active)
-        memset(wide_depth, 0xFF, wide_width * wide_height * sizeof(WORD));
+    if (!wide_active)
+        return;
+    memset(wide_depth, 0xFF, wide_width * wide_height * sizeof(WORD));
+    Smooth_Clear_Depth();
 }
 
 
@@ -76,6 +84,7 @@ void Wide_Clear_All() {
     if (!wide_active)
         return;
     memset(wide_colour, 0, wide_width * wide_height);
+    Smooth_Clear_Colour();
     Wide_Clear_Depth();
 }
 
@@ -96,16 +105,16 @@ static LONG Layer_To_Wide_Y(LONG y) {
 
 
 // with_scene: the layer starts as a copy of the current view, for drawing which reads or blends with it.
-//_________________________________________________
-static void __cdecl Layer_Begin(BOOL with_scene) {
+//_____________________________________________________________________
+static void Layer_Begin(bool with_scene, const BYTE* from_colour) {
 
     if (!wide_active || layer_active)
         return;
 
-    layer_has_scene = with_scene != FALSE;
+    layer_has_scene = with_scene;
     if (layer_has_scene) {
         for (LONG y = 0; y < LAYER_HEIGHT; y++) {
-            const BYTE* from = wide_colour + ((Layer_To_Wide_Y(y) + Layer_To_Wide_Y(y + 1)) / 2) * wide_width;
+            const BYTE* from = from_colour + ((Layer_To_Wide_Y(y) + Layer_To_Wide_Y(y + 1)) / 2) * wide_width;
             BYTE* to = layer_scene + y * layer_width;
             for (LONG x = 0; x < (LONG)layer_width; x++)
                 to[x] = from[min((Layer_To_Wide_X(x) + Layer_To_Wide_X(x + 1)) / 2, (LONG)wide_width - 1)];
@@ -118,6 +127,10 @@ static void __cdecl Layer_Begin(BOOL with_scene) {
     saved_image = *p_main_image;
     saved_rect_right = p_main_rect->right;
     memcpy(saved_rows, p_row_table, sizeof(saved_rows));
+    saved_dirty_points = *p_dirty_points;
+    saved_dirty_rects = *p_dirty_rects;
+    // The point list has a fixed size, and more stars are visible in the wide view.
+    *p_dirty_points = 0;
 
     p_main_image->buff = layer;
     p_main_image->right = layer_width - 1;
@@ -129,8 +142,8 @@ static void __cdecl Layer_Begin(BOOL with_scene) {
 }
 
 
-//___________________________________
-static void __cdecl Layer_End() {
+//_______________________
+static void Layer_End() {
 
     if (!layer_active)
         return;
@@ -139,6 +152,14 @@ static void __cdecl Layer_End() {
     *p_main_image = saved_image;
     p_main_rect->right = saved_rect_right;
     memcpy(p_row_table, saved_rows, sizeof(saved_rows));
+    *p_dirty_points = saved_dirty_points;
+    *p_dirty_rects = saved_dirty_rects;
+}
+
+
+// Copy what was drawn on the layer to a wide picture.
+//________________________________________
+static void Layer_Merge(BYTE* to_colour) {
 
     for (LONG y = 0; y < LAYER_HEIGHT; y++) {
         const BYTE* row = layer + y * layer_width;
@@ -154,9 +175,52 @@ static void __cdecl Layer_End() {
             if (right <= left)
                 continue;
             for (LONG to_y = top; to_y < bottom; to_y++)
-                memset(wide_colour + to_y * wide_width + left, row[x], right - left);
+                memset(to_colour + to_y * wide_width + left, row[x], right - left);
         }
     }
+}
+
+
+//_______________________________________________________________
+static void Layer_Call_Routine(void* routine, BYTE* space) {
+    __asm {
+        pushad
+        mov eax, space
+        call routine
+        popad
+    }
+}
+
+
+// Runs one of the game's drawing functions on the layer. When in-between frames are on it is run again for that
+// picture, with everything it reads moved half way back.
+//____________________________________________________________________________
+static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
+
+    if (!wide_active) {
+        Layer_Call_Routine(routine, space);
+        return;
+    }
+
+    const bool with_scene = kind == LAYER_FLARES;
+    BYTE* in_between = Smooth_Colour();
+    if (in_between)
+        Smooth_Before_Draw(kind, space);
+
+    Layer_Begin(with_scene, wide_colour);
+    Layer_Call_Routine(routine, space);
+    Layer_End();
+    Layer_Merge(wide_colour);
+
+    if (!in_between)
+        return;
+    if (Smooth_Replay_Begin(kind, space)) {
+        Layer_Begin(with_scene, in_between);
+        Layer_Call_Routine(routine, space);
+        Layer_End();
+        Smooth_Replay_End(kind, space);
+    }
+    Layer_Merge(in_between);
 }
 
 
@@ -299,6 +363,7 @@ static void Wide_Begin() {
 
     Layer_Patch_Limits();
     wide_active = true;
+    Smooth_Begin(wide_width, wide_height, wide_colour);
     Wide_Clear_All();
     Debug_Info("Wide_Begin: %d x %d", wide_width, wide_height);
 }
@@ -309,6 +374,7 @@ void Wide_End() {
     if (!wide_active)
         return;
     wide_active = false;
+    Smooth_End();
     Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
     Debug_Info("Wide_End");
 }
@@ -342,13 +408,11 @@ static void __declspec(naked) wide_depth_hook(void) {
 static void __declspec(naked) draw_stars_hook(void) {
     __asm {
         pushad
-        push FALSE
-        call Layer_Begin
-        add esp, 0x4
-        popad
-        call p_draw_stars
-        pushad
-        call Layer_End
+        push LAYER_STARS
+        push eax
+        push p_draw_stars
+        call Layer_Draw
+        add esp, 0xC
         popad
         ret
     }
@@ -359,13 +423,11 @@ static void __declspec(naked) draw_stars_hook(void) {
 static void __declspec(naked) draw_dust_hook(void) {
     __asm {
         pushad
-        push FALSE
-        call Layer_Begin
-        add esp, 0x4
-        popad
-        call p_draw_dust
-        pushad
-        call Layer_End
+        push LAYER_DUST
+        push eax
+        push p_draw_dust
+        call Layer_Draw
+        add esp, 0xC
         popad
         ret
     }
@@ -376,13 +438,11 @@ static void __declspec(naked) draw_dust_hook(void) {
 static void __declspec(naked) draw_markers_hook(void) {
     __asm {
         pushad
-        push FALSE
-        call Layer_Begin
-        add esp, 0x4
-        popad
-        call p_draw_markers
-        pushad
-        call Layer_End
+        push LAYER_MARKERS
+        push eax
+        push p_draw_markers
+        call Layer_Draw
+        add esp, 0xC
         popad
         ret
     }
@@ -393,13 +453,11 @@ static void __declspec(naked) draw_markers_hook(void) {
 static void __declspec(naked) draw_flares_hook(void) {
     __asm {
         pushad
-        push TRUE
-        call Layer_Begin
-        add esp, 0x4
-        popad
-        call p_draw_flares
-        pushad
-        call Layer_End
+        push LAYER_FLARES
+        push eax
+        push p_draw_flares
+        call Layer_Draw
+        add esp, 0xC
         popad
         ret
     }
@@ -439,10 +497,12 @@ static void __declspec(naked) draw_line_hook(void) {
 
 // Merge the wide 3D view with the 640x480 HUD. Colour index 0 in the HUD buffer is treated as see-through.
 //_______________________________________________________________
-void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch) {
+void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between) {
+
+    const BYTE* scene = in_between ? Smooth_Colour() : wide_colour;
 
     for (UINT y = 0; y < wide_height; y++) {
-        memcpy(to_buff, wide_colour + y * wide_width, wide_width);
+        memcpy(to_buff, scene + y * wide_width, wide_width);
 
         const BYTE* hud_row = hud + (y * GUI_HEIGHT / wide_height) * GUI_WIDTH;
         BYTE* to_hud = to_buff + hud_left;
@@ -499,4 +559,6 @@ void Modifications_Wide() {
 
     // On leaving space the game frees the buffer at 0x51FA20. Point it at the one it allocated.
     MemWrite32(0x43A761, 0x51FA20, (DWORD)&game_depth_pixels);
+
+    Modifications_Smooth();
 }

@@ -31,6 +31,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "input.h"
 #include "input_config.h"
 #include "Mod_Wide.h"
+#include "Mod_Smooth.h"
 
 #define WIN_MODE_STYLE  WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 
@@ -1703,6 +1704,21 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
     if (!surface_space2D)
         return;
 
+    // Show the in-between picture first, half way through the time for this update.
+    const bool smooth = Smooth_Take_Frame();
+    if (smooth) {
+        BYTE* p_smooth_buff = nullptr;
+        LONG smooth_pitch = 0;
+        double compose_start = Smooth_Now_Ms();
+        if (surface_space2D->Lock((VOID**)&p_smooth_buff, &smooth_pitch) == S_OK) {
+            Wide_Compose(p_p2_main_image_buffer->buff, p_smooth_buff, smooth_pitch, true);
+            surface_space2D->Unlock();
+        }
+        Smooth_Stat_Compose(Smooth_Now_Ms() - compose_start);
+        Smooth_Wait(f_cycle_Hz_Space * 2.0f);
+        Display_Dx_Present(PRESENT_TYPE::space);
+    }
+
     BYTE* p_space_buff = nullptr;
     LONG space_pitch = 0;
 
@@ -1747,7 +1763,10 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
 
     while (wait_joy_config)
         Sleep(0);
-    Multimedia_Wait(f_cycle_Hz_Space);
+    if (smooth)
+        Smooth_Wait(f_cycle_Hz_Space * 2.0f);
+    else
+        Multimedia_Wait(f_cycle_Hz_Space);
     Display_Dx_Present(PRESENT_TYPE::space);
 }
 

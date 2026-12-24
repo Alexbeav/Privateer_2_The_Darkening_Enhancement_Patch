@@ -12,6 +12,7 @@ HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc
 - Windowed mode, with window resizing options and mouse locking only when required in-game.
 - An in-game Controller Setup utility, press (Alt + J). For mapping game actions to Joystick\Controller axes and buttons as well as Mouse buttons and wheels.
 - Optional HD wide screen space view, see [Wide screen space](#wide-screen-space).
+- Optional 60 fps space flight at the normal game speed, see [Smooth space flight](#smooth-space-flight).
 
 ## Intended future enhancements:
 - Wide screen placement for the cockpit gauges, radar and comms.
@@ -50,6 +51,12 @@ The cursor movement speed key can be changed in the "Alt + J" config screen.
 - Space flight can be displayed in high resolution wide screen. This is off by default. To enable it set the size in the "[SPACE]" section of "p2_dark_en.ini", eg. "WIDE_WIDTH=1920" and "WIDE_HEIGHT=1080". Set both to 0 to disable it.
 - The largest supported size is 2048 in either direction, the result is scaled to fit your display. The height must be at least 480 and the shape 4:3 or wider.
 - The cockpit gauges, radar and comms remain in the centre 4:3 area. Menus and planet screens are unchanged.
+
+
+#### Smooth space flight:
+- The game moves everything a fixed amount per frame, so raising "CYCLE_HZ_SPACE" also speeds up the game. Setting "SMOOTH=1" in the "[SPACE]" section of "p2_dark_en.ini" instead shows an extra in-between picture for each game update, giving 60 fps at the default 30 Hz. This is off by default and needs the wide screen space view to be enabled.
+- Ships, planets, stars, dust, target markers and lens flares are smoothed. The cockpit gauges, radar and comms still update at the normal rate.
+- Controls respond about 1/60 of a second later than without it.
 
 
 ## Compiling:
