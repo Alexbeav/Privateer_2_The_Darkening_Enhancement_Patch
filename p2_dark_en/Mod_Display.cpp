@@ -30,6 +30,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "dark.h"
 #include "input.h"
 #include "input_config.h"
+#include "Mod_Wide.h"
 
 #define WIN_MODE_STYLE  WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 
@@ -1723,20 +1724,26 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
     BYTE* from_buff = img_buff->buff;
     BYTE* to_buff = p_space_buff;
 
-    from_buff += sub_top * from_width + sub_left;
-    to_buff += sub_top * space_pitch + sub_left;
-    for (DWORD y = 0; y < sub_height; y++) {
-        for (DWORD x = 0; x < sub_width; x++)
-            to_buff[x] = from_buff[x];
+    if (Wide_Is_Active())
+        Wide_Compose(from_buff, to_buff, space_pitch);
+    else {
+        from_buff += sub_top * from_width + sub_left;
+        to_buff += sub_top * space_pitch + sub_left;
+        for (DWORD y = 0; y < sub_height; y++) {
+            for (DWORD x = 0; x < sub_width; x++)
+                to_buff[x] = from_buff[x];
 
-        to_buff += space_pitch;
-        from_buff += from_width;
+            to_buff += space_pitch;
+            from_buff += from_width;
+        }
     }
 
     surface_space2D->Unlock();
 
-    if (current_pro_type != PROFILE_TYPE::GUI || clear_after_space_draw)
+    if (current_pro_type != PROFILE_TYPE::GUI || clear_after_space_draw) {
         memset(img_buff->buff, 0, 640 * 480);
+        Wide_Clear_All();
+    }
 
     while (wait_joy_config)
         Sleep(0);
@@ -1817,6 +1824,7 @@ static void __declspec(naked) cursor_clipper_space(void) {
         //mov current_pro_type, PROFILE_GUI
 
         pushad
+        call Wide_End
         push PROFILE_GUI
         call Change_Profile_Type
         add esp, 0x4

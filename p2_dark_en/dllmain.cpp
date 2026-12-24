@@ -25,6 +25,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "dark.h"
 #include "memwrite.h"
 #include "modifications.h"
+#include "Mod_Wide.h"
 
 HINSTANCE phinstDLL;
 
@@ -34,6 +35,7 @@ static void Initialize() {
     Modifications_Mouse();
     Modifications_KeyBoard();
     Modifications_Display();
+    Modifications_Wide();
     Modifications_General();
     Modifications_Movies();
     DARK_Setup();

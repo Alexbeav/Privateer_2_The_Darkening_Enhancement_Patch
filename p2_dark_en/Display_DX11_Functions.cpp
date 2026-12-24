@@ -368,6 +368,23 @@ static void RenderTargets_Destroy() {
 }
 
 
+//___________________________________________________
+BOOL Space2D_Surface_Recreate(UINT width, UINT height) {
+
+    if (!surface_space2D)
+        return FALSE;
+    if (surface_space2D->GetWidth() == width && surface_space2D->GetHeight() == height)
+        return TRUE;
+
+    ID3D11SamplerState* p_sampler = surface_space2D->Get_Default_SamplerState();
+    delete surface_space2D;
+    surface_space2D = new DrawSurface8_RT(0, 0, width, height, 32, 0x00000000, false, 0);
+    surface_space2D->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
+    surface_space2D->Set_Default_SamplerState(p_sampler);
+    return TRUE;
+}
+
+
 //____________________________________
 DrawSurface8_RT* Get_Space2D_Surface() {
 
