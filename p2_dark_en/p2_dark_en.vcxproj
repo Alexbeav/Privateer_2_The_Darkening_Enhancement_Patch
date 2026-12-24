@@ -158,6 +158,7 @@
     <ClInclude Include="libvlc_Common.h" />
     <ClInclude Include="memwrite.h" />
     <ClInclude Include="Mod_Wide.h" />
+    <ClInclude Include="Mod_Smooth.h" />
     <ClInclude Include="modifications.h" />
     <ClInclude Include="libvlc_Movies.h" />
     <ClInclude Include="pch.h" />
@@ -192,6 +193,7 @@
     <ClCompile Include="Mod_Mouse.cpp" />
     <ClCompile Include="Mod_Movies.cpp" />
     <ClCompile Include="Mod_Wide.cpp" />
+    <ClCompile Include="Mod_Smooth.cpp" />
     <ClCompile Include="libvlc_Movies.cpp" />
     <ClCompile Include="input_mouse.cpp" />
     <ClCompile Include="pch.cpp">

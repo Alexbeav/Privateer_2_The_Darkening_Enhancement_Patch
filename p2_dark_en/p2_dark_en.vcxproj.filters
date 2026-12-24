@@ -30,6 +30,9 @@
     <ClInclude Include="errors.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Mod_Smooth.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Mod_Wide.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -126,6 +129,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Mod_General.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Mod_Smooth.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Mod_Wide.cpp">
