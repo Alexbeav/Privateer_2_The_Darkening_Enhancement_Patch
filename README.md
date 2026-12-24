@@ -11,9 +11,10 @@ HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc
 - Windows UAC compliance when the game is installed under "Program Files (x86)".
 - Windowed mode, with window resizing options and mouse locking only when required in-game.
 - An in-game Controller Setup utility, press (Alt + J). For mapping game actions to Joystick\Controller axes and buttons as well as Mouse buttons and wheels.
+- Optional HD wide screen space view, see [Wide screen space](#wide-screen-space).
 
 ## Intended future enhancements:
-- HD wide screen space.
+- Wide screen placement for the cockpit gauges, radar and comms.
 
 
 ## Acknowledgements:
@@ -43,6 +44,12 @@ The cursor movement speed key can be changed in the "Alt + J" config screen.
 
 #### Controller / Mouse remap functions:
 - Press "Alt + J" in game to evoke the "Controller Setup" utility. One recent addition is the ability to map different functions when in menus and other 2D screen (GUI) or when flying in space. In the Controller and Mouse sections you will see several tabs labelled GUI, Space, Remap 1, Remap 2 etc. GUI and Space should hopefully be pretty self-explanatory. Among the Space button actions you will find some functions labelled "Remap 1 (Hold To Enable)", "Remap 2..." etc.  Pressing and holding a button defined with one of these will allow you to reuse many controller/mouse buttons for other purposes which you can define in the Remap tabs. The purpose here is to limit the need to use the keyboard if at all and potentially play the whole game with just a controller.
+
+
+#### Wide screen space:
+- Space flight can be displayed in high resolution wide screen. This is off by default. To enable it set the size in the "[SPACE]" section of "p2_dark_en.ini", eg. "WIDE_WIDTH=1920" and "WIDE_HEIGHT=1080". Set both to 0 to disable it.
+- The largest supported size is 2048 in either direction, the result is scaled to fit your display. The height must be at least 480 and the shape 4:3 or wider.
+- The cockpit gauges, radar and comms remain in the centre 4:3 area. Menus and planet screens are unchanged.
 
 
 ## Compiling:

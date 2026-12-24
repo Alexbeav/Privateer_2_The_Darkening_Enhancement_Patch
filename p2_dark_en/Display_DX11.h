@@ -1218,6 +1218,7 @@ void Palette_Get_Entries(DWORD dwBase, DWORD dwNumEntries, DWORD* p_pal_buff, DW
 void Palette_Get_Entries3(DWORD dwBase, DWORD dwNumEntries, BYTE* p_pal_buff, DWORD brightness_shift);
 
 DrawSurface8_RT* Get_Space2D_Surface();
+BOOL Space2D_Surface_Recreate(UINT width, UINT height);
 
 BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height);
 void Display_Dx_Destroy();

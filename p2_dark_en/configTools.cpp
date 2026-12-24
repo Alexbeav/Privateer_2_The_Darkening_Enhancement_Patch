@@ -77,6 +77,8 @@ static BOOL Build_Config() {
 
     config_stream << endl << "[SPACE]" << endl;
     config_stream << "CYCLE_HZ_SPACE=" << CONFIG_SPACE_CYCLE_HZ_SPACE << endl;
+    config_stream << "WIDE_WIDTH=" << CONFIG_SPACE_WIDE_WIDTH << endl;
+    config_stream << "WIDE_HEIGHT=" << CONFIG_SPACE_WIDE_HEIGHT << endl;
     config_stream << "ALT_FLIGHT_MODE" << CONFIG_SPACE_ALT_FLIGHT_MODE << endl;
     config_stream << "ROTATION_SPEED_KEY_REVERSE_ACTION" << CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION << endl;
     config_stream << "MAX_SPEED_AFTER_AFTERBURNER_JUMPING=" << CONFIG_SPACE_MAX_SPEED_AFTER_AFTERBURNER_JUMPING << endl;
@@ -203,6 +205,10 @@ static BOOL Update_Config() {
 
     val = ConfigReadInt(L"SPACE", L"CYCLE_HZ_SPACE", CONFIG_SPACE_CYCLE_HZ_SPACE);
     ConfigWriteInt(L"SPACE", L"CYCLE_HZ_SPACE", val);
+    val = ConfigReadInt(L"SPACE", L"WIDE_WIDTH", CONFIG_SPACE_WIDE_WIDTH);
+    ConfigWriteInt(L"SPACE", L"WIDE_WIDTH", val);
+    val = ConfigReadInt(L"SPACE", L"WIDE_HEIGHT", CONFIG_SPACE_WIDE_HEIGHT);
+    ConfigWriteInt(L"SPACE", L"WIDE_HEIGHT", val);
     val = ConfigReadInt(L"SPACE", L"ALT_FLIGHT_MODE", CONFIG_SPACE_ALT_FLIGHT_MODE);
     ConfigWriteInt(L"SPACE", L"ALT_FLIGHT_MODE", val);
     val = ConfigReadInt(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION);
