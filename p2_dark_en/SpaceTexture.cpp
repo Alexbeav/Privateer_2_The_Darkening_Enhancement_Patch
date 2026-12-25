@@ -13,6 +13,40 @@ static DWORD Big32(const BYTE* p) {
 
 
 //____________________________________________________________________________________
+static bool Read_Index(FILE* file, BYTE head[16], std::vector<BYTE>& index) {
+    if (fread(head, 1, 16, file) != 16 || memcmp(head, "BIGF", 4))
+        return false;
+    index.resize((std::min)(Big32(head + 12), (DWORD)1 << 20));
+    if (index.size() < 9 || fread(index.data(), 1, index.size(), file) == 0)
+        return false;
+    index.back() = 0;
+    return true;
+}
+
+
+//____________________________________________________________________________________
+bool SpaceTexture_Has(const std::wstring& archive_path, const std::vector<std::string>& files) {
+
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, archive_path.c_str(), L"rb") || !file)
+        return false;
+    std::unique_ptr<FILE, int(*)(FILE*)> closer(file, fclose);
+    BYTE head[16];
+    std::vector<BYTE> index;
+    if (!Read_Index(file, head, index))
+        return false;
+    std::vector<std::string> left = files;
+    size_t at = 0;
+    for (DWORD i = Big32(head + 8); i && at + 9 < index.size(); i--) {
+        const char* name = (const char*)&index[at + 8];
+        left.erase(std::remove_if(left.begin(), left.end(), [&](const std::string& one) { return !_stricmp(one.c_str(), name); }), left.end());
+        at += 9 + strlen(name);
+    }
+    return left.empty();
+}
+
+
+//____________________________________________________________________________________
 void SpaceTexture_Read(const std::wstring& archive_path, const std::vector<std::string>& names,
     const std::function<void(size_t which, int width, int height, int row, const std::vector<BYTE>& pixels)>& found) {
 
@@ -21,12 +55,9 @@ void SpaceTexture_Read(const std::wstring& archive_path, const std::vector<std::
         return;
     std::unique_ptr<FILE, int(*)(FILE*)> closer(file, fclose);
     BYTE head[16];
-    if (fread(head, 1, 16, file) != 16 || memcmp(head, "BIGF", 4))
+    std::vector<BYTE> index;
+    if (!Read_Index(file, head, index))
         return;
-    std::vector<BYTE> index((std::min)(Big32(head + 12), (DWORD)1 << 20));
-    if (index.size() < 9 || fread(index.data(), 1, index.size(), file) == 0)
-        return;
-    index.back() = 0;
 
     size_t at = 0;
     for (DWORD i = Big32(head + 8); i && at + 9 < index.size(); i--) {

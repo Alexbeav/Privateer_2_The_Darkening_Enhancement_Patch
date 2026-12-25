@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 34
+#define EFFECTS_BUILD 35
 #endif
 
 #include <cmath>
@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "Mod_Effects.h"
+#include "Mod_Guns.h"
 #include "Mod_Wide.h"
 #include "Space3D.h"
 #include "Blast.h"
@@ -833,6 +834,8 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     const WORD type = Read<WORD>(record, REC_TYPE);
 
     if (Wide_3D_Is_On()) {
+        // First, to share the ship's shadow.
+        Guns_Draw(current_space, index);
         if (engines_on || (weapons_on && Is_Missile(type)))
             Draw_Engines(index, actor);
         if (weapons_on)

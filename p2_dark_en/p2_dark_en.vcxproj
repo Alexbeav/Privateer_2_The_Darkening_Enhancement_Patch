@@ -161,6 +161,8 @@
     <ClInclude Include="Mod_NavMap.h" />
     <ClInclude Include="Mod_Strafe.h" />
     <ClInclude Include="Mod_Landing.h" />
+    <ClInclude Include="Mod_Guns.h" />
+    <ClInclude Include="guns.h" />
     <ClInclude Include="Mod_Effects.h" />
     <ClInclude Include="Mod_Enemies.h" />
     <ClInclude Include="Mod_Route.h" />
@@ -209,6 +211,7 @@
     <ClCompile Include="Mod_NavMap.cpp" />
     <ClCompile Include="Mod_Strafe.cpp" />
     <ClCompile Include="Mod_Landing.cpp" />
+    <ClCompile Include="Mod_Guns.cpp" />
     <ClCompile Include="Mod_Effects.cpp" />
     <ClCompile Include="Mod_Enemies.cpp" />
     <ClCompile Include="Mod_Route.cpp" />

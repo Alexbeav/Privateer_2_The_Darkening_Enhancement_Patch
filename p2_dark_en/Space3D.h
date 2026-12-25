@@ -31,7 +31,8 @@ enum SPACE3D_PICTURE { SPACE3D_NORMAL, SPACE3D_BETWEEN, SPACE3D_PICTURES };
 
 void Space3D_Scene_Begin(SPACE3D_PICTURE picture, bool is_main, const BYTE* scene, UINT width, UINT height);
 void Space3D_Scene_End(const BYTE* scene);
-void Space3D_Add_Model(const BYTE* model, const BYTE* material, const SPACE3D_VIEW& view);
+// is_part: belongs to the model before it, and shares its shadow.
+void Space3D_Add_Model(const BYTE* model, const BYTE* material, const SPACE3D_VIEW& view, bool is_part = false);
 // light: how strongly it lights what is near it, 0 for not at all.
 // A flat picture facing the camera. One unit is one of its pixels, with "left" and "top" from the point where it is.
 void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height, float left, float top, const float to_screen[16], float light = 0.0f);

@@ -1238,18 +1238,18 @@ void Draw_Shadows(ID3D11DeviceContext* context, const Picture& picture, const st
     for (const Shadow_Place& place : places) {
         const D3D11_VIEWPORT viewport{ (float)place.left, (float)place.top, (float)place.size, (float)place.size, 0.0f, 1.0f };
         context->RSSetViewports(1, &viewport);
-        // Parts of one model share everything the shadow needs.
-        bool is_set = false;
+        // Draws with the same matrix share everything the shadow needs.
+        const Draw* last_set = nullptr;
         for (UINT i = place.first_draw; i < place.last_draw; i++) {
             const Draw& draw = picture.draws[i];
             if (!draw.constants.is_lit)
                 continue;
-            if (!is_set) {
+            if (!last_set || memcmp(last_set->constants.to_view, draw.constants.to_view, sizeof(draw.constants.to_view))) {
                 Constants constants = draw.constants;
                 Set_Shadow(constants, place);
                 if (!Fill_Buffer(context, gpu.constants, &constants, sizeof(constants)))
                     break;
-                is_set = true;
+                last_set = &draw;
             }
             context->Draw(draw.count, draw.first);
         }
@@ -1896,7 +1896,7 @@ static void Find_Lens(const SPACE3D_VIEW& view) {
 
 
 //____________________________________________________________________________________________________
-void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPACE3D_VIEW& view) {
+void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPACE3D_VIEW& view, bool is_part) {
 
     if (!current || !model)
         return;
@@ -2013,6 +2013,18 @@ void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPAC
     for (int k = 0; k < 3; k++) {
         ship.centre[k] = middle[0] * m[k] + middle[1] * m[3 + k] + middle[2] * m[6 + k] + m[9 + k];
         ship.to_light[k] = light[k] / length;
+    }
+    if (is_part) {
+        // Unless the model before it was left out.
+        if (current->ships.empty() || current->ships.back().last_draw != first_draw)
+            return;
+        Ship& whole = current->ships.back();
+        float distance = 0.0f;
+        for (int k = 0; k < 3; k++)
+            distance += (ship.centre[k] - whole.centre[k]) * (ship.centre[k] - whole.centre[k]);
+        whole.radius = max(whole.radius, sqrtf(distance) + ship.radius);
+        whole.last_draw = (UINT)current->draws.size();
+        return;
     }
     ship.first_draw = first_draw;
     ship.last_draw = (UINT)current->draws.size();

@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 34
+#define EFFECTS_BUILD 35
 #endif
 #include "Mod_Effects.h"
 
@@ -225,6 +225,18 @@ bool Wide_3D_Show(const BYTE* hud, bool in_between) {
 }
 
 
+//____________________________________________________
+void Wide_3D_Get_View(SPACE3D_VIEW& view) {
+    view.model_to_view = (const float*)0x55D6E8;
+    view.model_to_screen = (const float*)0x55D668;
+    view.lights[0] = (const BYTE*)0x55DAD8;
+    view.lights[1] = (const BYTE*)0x55E018;
+    view.light_count[0] = *(WORD*)0x55E558;
+    view.light_count[1] = *(WORD*)0x55E55A;
+    view.default_material = *(const BYTE**)0x55EAD0;
+}
+
+
 // Called for every model BRender is about to draw, with its camera and light values set.
 //_________________________________________________________________________________________
 static void __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BYTE* material, BOOL use_custom) {
@@ -235,13 +247,7 @@ static void __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BY
     if (Effects_Draw_Shot(actor))
         return;
     SPACE3D_VIEW view;
-    view.model_to_view = (const float*)0x55D6E8;
-    view.model_to_screen = (const float*)0x55D668;
-    view.lights[0] = (const BYTE*)0x55DAD8;
-    view.lights[1] = (const BYTE*)0x55E018;
-    view.light_count[0] = *(WORD*)0x55E558;
-    view.light_count[1] = *(WORD*)0x55E55A;
-    view.default_material = *(const BYTE**)0x55EAD0;
+    Wide_3D_Get_View(view);
     if (!Sky_Draw_Planet(actor, view))
         Space3D_Add_Model(model, material, view);
 }
