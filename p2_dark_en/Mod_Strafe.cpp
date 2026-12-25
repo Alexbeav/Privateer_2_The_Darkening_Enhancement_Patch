@@ -190,5 +190,8 @@ static void __declspec(naked) player_control_hook(void) {
 //___________________________
 void Modifications_Strafe() {
     FuncReplace32(0x44E450, 0x49CC, (DWORD)&ship_step_hook);
-    FuncReplace32(0x44FDE8, 0xFFFF67D8, (DWORD)&player_control_hook);
+    // The new mouse control has replaced this call by now. Go on to whatever it calls.
+    const DWORD call = *(const DWORD*)0x44FDE8;
+    p_read_mouse = (void*)(0x44FDEC + call);
+    FuncReplace32(0x44FDE8, call, (DWORD)&player_control_hook);
 }
