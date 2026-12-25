@@ -193,6 +193,24 @@ static bool Open_Map(BYTE* space) {
 }
 
 
+// The voice which confirms a new destination. The original map says it when another point is chosen.
+//______________________________________
+static void Say_Destination(BYTE* space) {
+    if (!*(const BYTE*)0x52E05A || !*(const BYTE*)0x52E05F)     // sound, voices
+        return;
+    __asm {
+        pushad
+        mov eax, space
+        lea edx, [eax + 0x27CCC]
+        mov ebx, 7
+        xor ecx, ecx
+        mov esi, 0x43C6A7
+        call esi
+        popad
+    }
+}
+
+
 //______________________________________
 BOOL __cdecl NavMap_Show(BYTE* space) {
 
@@ -245,8 +263,12 @@ BOOL __cdecl NavMap_Show(BYTE* space) {
     const bool is_done = is_drawn && NavMap_Is_Finished();
     if (is_done) {
         const int destination = NavMap_Destination();
-        if (destination >= 0 && destination < NAV_POINTS)
-            *(short*)(space + *(int*)(space + SPACE_PLAYER) * SPACE_SHIP_SIZE + SPACE_SHIP_DESTINATION) = (short)destination;
+        if (destination >= 0 && destination < NAV_POINTS) {
+            short& course = *(short*)(space + *(int*)(space + SPACE_PLAYER) * SPACE_SHIP_SIZE + SPACE_SHIP_DESTINATION);
+            if (course != destination)
+                Say_Destination(space);
+            course = (short)destination;
+        }
         ConfigWriteInt(L"SPACE", L"NAV_MAP_LAYERS", (int)NavMap_Layers());
         ConfigWriteInt(L"SPACE", L"NAV_MAP_CHART", NavMap_Is_Chart());
         // As the original does: have the whole screen redrawn, and put the mouse in the middle.
