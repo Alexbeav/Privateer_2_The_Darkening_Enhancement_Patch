@@ -24,6 +24,10 @@
 #include "shaders\compiled_h\VS_Space3D_Shadow.h"
 #include "shaders\compiled_h\PS_Space3D_Modern.h"
 #include "shaders\compiled_h\PS_Space3D_Surface.h"
+#include "shaders\compiled_h\VS_Space3D_Flame.h"
+#include "shaders\compiled_h\PS_Space3D_Flame.h"
+#include "shaders\compiled_h\VS_Space3D_Trail.h"
+#include "shaders\compiled_h\PS_Space3D_Trail.h"
 #include "shaders\compiled_h\PS_Space3D_Occlusion.h"
 #include "shaders\compiled_h\PS_Space3D_Darken.h"
 #include "shaders\compiled_h\PS_Space3D_Shrink.h"
@@ -170,6 +174,28 @@ struct Layer_Constants {
     UINT keeps_glow;
 };
 
+// Same layout as the Flame buffer in PS_Space3D_Flame.hlsl
+struct Flame {
+    float to_screen[16];
+    float eye[3];
+    float time;
+    float size[2];
+    float thrust;
+    float burner;
+    float box_low[3];
+    float seed;
+    float box_high[3];
+    float pad0;
+    float tint[3];
+    float pad1;
+};
+
+struct Trail {
+    float to_screen[16];
+    UINT first;
+    UINT count;
+};
+
 struct Image {
     std::vector<BYTE> pixels;
     UINT width = 0;
@@ -203,6 +229,8 @@ struct Picture {
     std::vector<Vertex> vertices;
     std::vector<Draw> draws;
     std::vector<Ship> ships;
+    std::vector<Flame> flames;
+    std::vector<Trail> trails;
     std::vector<Point_Light> points;    // position still on the screen: x, y, w
     Lens lens{};
     bool has_lens = false;          // found in this picture
@@ -218,6 +246,8 @@ struct Picture {
         draws.clear();
         ships.clear();
         points.clear();
+        flames.clear();
+        trails.clear();
         has_lens = false;
         lens = last_lens;
         has_distant = has_main = false;
@@ -282,6 +312,18 @@ struct Gpu {
     UINT layer_width[4]{};
     UINT layer_height[4]{};
     bool failed = false;
+
+    // For engine flames and trails.
+    bool has_engines = false;
+    ID3D11VertexShader* vs_flame = nullptr;
+    ID3D11PixelShader* ps_flame = nullptr;
+    ID3D11VertexShader* vs_trail = nullptr;
+    ID3D11PixelShader* ps_trail = nullptr;
+    ID3D11Buffer* flame_constants = nullptr;
+    ID3D11BlendState* flame_blend[2]{};     // without and with the glow that alpha feeds
+    ID3D11BlendState* trail_blend[2]{};
+    ID3D11DepthStencilState* depth_read = nullptr;
+    ID3D11RasterizerState* no_clip = nullptr;
 
     // For the newer lighting.
     bool has_modern = false;
@@ -470,6 +512,50 @@ bool Create_Modern_Objects(ID3D11Device* device) {
 }
 
 
+//______________________________________________________________________
+bool Create_Engine_Objects(ID3D11Device* device) {
+
+    if (FAILED(device->CreateVertexShader(pVS_Space3D_Flame_mem, sizeof(pVS_Space3D_Flame_mem), nullptr, &gpu.vs_flame)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Flame_mem, sizeof(pPS_Space3D_Flame_mem), nullptr, &gpu.ps_flame)) ||
+        FAILED(device->CreateVertexShader(pVS_Space3D_Trail_mem, sizeof(pVS_Space3D_Trail_mem), nullptr, &gpu.vs_trail)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Trail_mem, sizeof(pPS_Space3D_Trail_mem), nullptr, &gpu.ps_trail)) ||
+        !Create_Buffer(sizeof(Flame), D3D11_BIND_CONSTANT_BUFFER, &gpu.flame_constants))
+        return false;
+
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = TRUE;
+    depth.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    if (FAILED(device->CreateDepthStencilState(&depth, &gpu.depth_read)))
+        return false;
+
+    // Without the near limit, which would cut a flame's box open close to the camera.
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.MultisampleEnable = TRUE;
+    if (FAILED(device->CreateRasterizerState(&raster, &gpu.no_clip)))
+        return false;
+
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = to.SrcBlendAlpha = D3D11_BLEND_ONE;
+    for (int i = 0; i < 2; i++) {
+        to.RenderTargetWriteMask = i ? D3D11_COLOR_WRITE_ENABLE_ALL : D3D11_COLOR_WRITE_ENABLE_ALL & ~D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        to.DestBlend = to.DestBlendAlpha = D3D11_BLEND_ONE;
+        if (FAILED(device->CreateBlendState(&blend, &gpu.flame_blend[i])))
+            return false;
+        // Trails over each other never add up to more than full brightness.
+        to.DestBlend = D3D11_BLEND_INV_SRC_COLOR;
+        to.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        if (FAILED(device->CreateBlendState(&blend, &gpu.trail_blend[i])))
+            return false;
+    }
+    return true;
+}
+
+
 //____________________________________
 bool Create_Device_Objects(ID3D11Device* device) {
 
@@ -524,6 +610,7 @@ bool Create_Device_Objects(ID3D11Device* device) {
     if (FAILED(device->CreateDepthStencilState(&depth, &gpu.depth_on)))
         return false;
     gpu.has_modern = Create_Modern_Objects(device);
+    gpu.has_engines = Create_Engine_Objects(device);
     return true;
 }
 
@@ -965,6 +1052,38 @@ void Draw_Models(ID3D11DeviceContext* context, const Picture& picture, bool is_m
 }
 
 
+//______________________________________________________________________
+void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
+
+    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty()))
+        return;
+    context->OMSetDepthStencilState(gpu.depth_read, 0);
+    context->RSSetState(gpu.no_cull);
+
+    const UINT stride = sizeof(Vertex), offset = 0;
+    context->IASetInputLayout(gpu.input);
+    context->IASetVertexBuffers(0, 1, &gpu.vertices, &stride, &offset);
+    context->VSSetShader(gpu.vs_trail, nullptr, 0);
+    context->PSSetShader(gpu.ps_trail, nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, &gpu.flame_constants);
+    context->PSSetConstantBuffers(0, 1, &gpu.flame_constants);
+    context->OMSetBlendState(gpu.trail_blend[feeds_glow], nullptr, 0xFFFFFFFF);
+    for (const Trail& trail : picture.trails)
+        if (Fill_Buffer(context, gpu.flame_constants, trail.to_screen, sizeof(trail.to_screen)))
+            context->Draw(trail.count, trail.first);
+
+    context->RSSetState(gpu.no_clip);
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(gpu.vs_flame, nullptr, 0);
+    context->PSSetShader(gpu.ps_flame, nullptr, 0);
+    context->OMSetBlendState(gpu.flame_blend[feeds_glow], nullptr, 0xFFFFFFFF);
+    for (const Flame& flame : picture.flames)
+        if (Fill_Buffer(context, gpu.flame_constants, &flame, sizeof(flame)))
+            context->Draw(36, 0);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+
 //_____________________________________________________________________________________________________________________
 bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11Texture2D* target_texture,
     ID3D11ShaderResourceView* palette, const Picture& picture, const SPACE3D_LAYERS& layers) {
@@ -1019,6 +1138,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         Draw_Occlusion(context, picture);
         context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
         Draw_Models(context, picture, true, &shadows, true, false);
+        Draw_Engines(context, picture, true);
 
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->ResolveSubresource(gpu.resolved, 0, gpu.colour, 0, gpu.target.Format);
@@ -1037,6 +1157,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
     }
     Draw_Models(context, picture, true);
+    Draw_Engines(context, picture, false);
 
     context->OMSetRenderTargets(1, &target, nullptr);
     context->ResolveSubresource(target_texture, 0, gpu.colour, 0, gpu.target.Format);
@@ -1086,6 +1207,17 @@ void Destroy_Device_Objects() {
     Free(gpu.depth_on);
     Free(gpu.depth_off);
     Free_Pictures();
+    Free(gpu.vs_flame);
+    Free(gpu.ps_flame);
+    Free(gpu.vs_trail);
+    Free(gpu.ps_trail);
+    Free(gpu.flame_constants);
+    for (int i = 0; i < 2; i++) {
+        Free(gpu.flame_blend[i]);
+        Free(gpu.trail_blend[i]);
+    }
+    Free(gpu.depth_read);
+    Free(gpu.no_clip);
     Free(gpu.vs_shadow);
     Free(gpu.ps_modern);
     Free(gpu.ps_surface);
@@ -1329,6 +1461,126 @@ void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height,
         current->vertices.push_back(to);
     }
     current->draws.push_back(draw);
+}
+
+
+// The camera in a model's own axes. The matrix may mirror, but its axes stay at right angles.
+//____________________________________________________________________________________________________
+void Space3D_Eye(const float* model_to_view, float eye[3]) {
+
+    for (int row = 0; row < 3; row++) {
+        const float* axis = model_to_view + row * 3;
+        const float* at = model_to_view + 9;
+        const float size = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+        eye[row] = size > 0.0f ? -(axis[0] * at[0] + axis[1] * at[1] + axis[2] * at[2]) / size : 0.0f;
+    }
+}
+
+
+// How much of the model's space half the screen's width covers at a point.
+//____________________________________________________________________________________________________
+static float Half_Screen_At(const float s[16], const float place[3]) {
+
+    const float w = place[0] * s[3] + place[1] * s[7] + place[2] * s[11] + s[15];
+    const float across = sqrtf(s[0] * s[0] + s[4] * s[4] + s[8] * s[8]);
+    return across > 0.0f ? max(w, 0.0f) / across : 0.0f;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
+
+    if (!current || !current_is_main || !(from.size[0] > 0.0f) || !(from.size[1] > 0.0f))
+        return;
+    static LARGE_INTEGER rate{};
+    if (!rate.QuadPart)
+        QueryPerformanceFrequency(&rate);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+
+    Flame flame{};
+    const float* s = from.model_to_screen;
+    memcpy(flame.to_screen, s, sizeof(flame.to_screen));
+    for (int i = 0; i < 4; i++)
+        flame.to_screen[12 + i] += from.place[0] * s[i] + from.place[1] * s[4 + i] + from.place[2] * s[8 + i];
+    for (int i = 0; i < 3; i++) {
+        flame.eye[i] = from.eye[i] - from.place[i];
+        flame.tint[i] = from.tint[i];
+    }
+    flame.time = (float)(now.QuadPart % (rate.QuadPart * 600)) / (float)rate.QuadPart;
+    flame.size[0] = from.size[0];
+    flame.size[1] = from.size[1];
+    flame.thrust = from.thrust;
+    flame.burner = from.burner;
+    flame.seed = from.seed;
+
+    // The shader draws a far engine at least about two pixels wide, so the box has to hold that.
+    const float half_screen = Half_Screen_At(s, from.place);
+    const float width = sqrtf(from.size[0] * from.size[1]);
+    const float pixel = half_screen * 2.0f / max((float)current->width, 640.0f);
+    if (!from.is_main && width < pixel * 3.0f)
+        return;
+    for (int i = 0; i < 2; i++) {
+        flame.box_high[i] = from.size[i] * 0.9f + pixel * 3.0f;
+        flame.box_low[i] = -flame.box_high[i];
+    }
+    flame.box_low[2] = -pixel;
+    flame.box_high[2] = width * (0.9f + 2.2f * from.thrust + 4.0f * from.burner) * 1.06f + pixel * 2.0f;
+    current->flames.push_back(flame);
+
+    // The flame lights the hull around it.
+    const float light = 0.35f * from.thrust + 1.25f * from.burner;
+    const float reach = width * (3.0f + 7.0f * from.burner);
+    const float back = width * (0.6f + 1.4f * from.burner);
+    const float w = flame.to_screen[15] + back * flame.to_screen[11];
+    if (from.is_main && light > 0.05f && w > 1.0f && half_screen > 0.0f)
+        current->points.push_back({ { flame.to_screen[12] + back * flame.to_screen[8], flame.to_screen[13] + back * flame.to_screen[9], w },
+            reach * w / half_screen, { light, light * 0.5f, light * 0.18f } });
+}
+
+
+// A streak through the points, turned to the camera everywhere.
+//____________________________________________________________________________________________________
+void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3]) {
+
+    if (!current || !current_is_main || count < 2 || current->vertices.size() + count * 6 > MAX_VERTICES)
+        return;
+    Trail trail{};
+    memcpy(trail.to_screen, model_to_screen, sizeof(trail.to_screen));
+    trail.first = (UINT)current->vertices.size();
+
+    Vertex left[2], right[2];
+    for (int i = 0; i < count; i++) {
+        const float* at = points[i].place;
+        const float* from = points[max(i - 1, 0)].place;
+        const float* to = points[min(i + 1, count - 1)].place;
+        const float along[3]{ to[0] - from[0], to[1] - from[1], to[2] - from[2] };
+        const float ray[3]{ at[0] - eye[0], at[1] - eye[1], at[2] - eye[2] };
+        float side[3]{ along[1] * ray[2] - along[2] * ray[1], along[2] * ray[0] - along[0] * ray[2], along[0] * ray[1] - along[1] * ray[0] };
+        const float size = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+        // Never thinner than about four soft pixels at 2560 across.
+        const float half = max(points[i].width * 0.5f, Half_Screen_At(model_to_screen, at) * 0.0016f);
+        left[1] = Vertex{};
+        left[1].uv[0] = -1.0f;
+        // Thins out close to the camera, which may fly inside it.
+        const float distance = sqrtf(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]);
+        left[1].uv[1] = points[i].strength * min(distance / max(points[i].width * 20.0f, 0.001f), 1.0f);
+        right[1] = left[1];
+        right[1].uv[0] = 1.0f;
+        for (int k = 0; k < 3; k++) {
+            const float step = size > 0.0f ? side[k] / size * half : 0.0f;
+            left[1].position[k] = at[k] - step;
+            right[1].position[k] = at[k] + step;
+            left[1].normal[k] = right[1].normal[k] = tint[k];
+        }
+        if (i)
+            for (const Vertex& vertex : { left[0], right[0], left[1], left[1], right[0], right[1] })
+                current->vertices.push_back(vertex);
+        left[0] = left[1];
+        right[0] = right[1];
+    }
+    trail.count = (UINT)current->vertices.size() - trail.first;
+    current->trails.push_back(trail);
 }
 
 

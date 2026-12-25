@@ -35,6 +35,23 @@ void Space3D_Add_Model(const BYTE* model, const BYTE* material, const SPACE3D_VI
 // light: how strongly it lights what is near it, 0 for not at all.
 // A flat picture facing the camera. One unit is one of its pixels, with "left" and "top" from the point where it is.
 void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height, float left, float top, const float to_screen[16], float light = 0.0f);
+
+// The flame of one engine. "place" is the middle of its opening in the model's axes, "eye" the camera in them.
+struct SPACE3D_FLAME {
+    const float* model_to_screen;
+    float eye[3];
+    float place[3];
+    float size[2];
+    float thrust;                   // 0 to 1
+    float burner;                   // 0 to 1
+    float seed;                     // 0 to 1, differs per engine
+    float tint[3];
+    bool is_main;                   // a small one is left out when far away, and lights nothing
+};
+struct SPACE3D_TRAIL_POINT { float place[3]; float width; float strength; };
+void Space3D_Eye(const float* model_to_view, float eye[3]);
+void Space3D_Add_Flame(const SPACE3D_FLAME& flame);
+void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3]);
 void Space3D_Copy_Picture(SPACE3D_PICTURE from, SPACE3D_PICTURE to);
 void Space3D_Clear();
 // Shadows, softer dark sides, darker corners and glow.

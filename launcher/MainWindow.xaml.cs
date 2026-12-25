@@ -248,6 +248,7 @@ namespace P2Launcher
             Switch("Danger mark", "Five bars under your target and every ship hunting you. More bars: fewer hits from its guns destroy your ship. No bars lit: no guns.", "SPACE", "THREAT_MARK", true);
             Switch("Modern lighting", "Shadows, softer dark sides, darker corners and glow. Explosions light up ships near them. Needs the new 3D graphics.", "SPACE", "MODERN_LIGHT", true);
             Switch("Detailed ship surfaces", "Bumps, metal, glass and lights on ships that a mod has these for. Needs modern lighting.", "SPACE", "SURFACE_MAPS", true);
+            Switch("Engine glow and trails", "Every ship's engines glow with its speed and leave a short trail. Replaces the old afterburner flames. Needs the new 3D graphics.", "SPACE", "ENGINE_GLOW", true);
             Switch("Show damage on ships", "Hits on bare hull throw sparks. A failing side smokes, then burns.", "SPACE", "DAMAGE_EFFECTS", true);
             Heading("Enemies");
             Level("Hostility", "How often gangs attack by chance. Below Original only one gang comes at a time. Missions and the story are not changed.", new[] { "Original", "Calmer", "Quiet" }, game.MainIni, "SPACE", "HOSTILITY", "0");

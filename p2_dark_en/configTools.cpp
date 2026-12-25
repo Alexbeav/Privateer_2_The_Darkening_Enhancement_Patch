@@ -94,6 +94,7 @@ static BOOL Build_Config() {
     config_stream << "GATE_ROUTES=" << CONFIG_SPACE_GATE_ROUTES << endl;
     config_stream << "MODERN_LIGHT=" << CONFIG_SPACE_MODERN_LIGHT << endl;
     config_stream << "SURFACE_MAPS=" << CONFIG_SPACE_SURFACE_MAPS << endl;
+    config_stream << "ENGINE_GLOW=" << CONFIG_SPACE_ENGINE_GLOW << endl;
     config_stream << "ALT_FLIGHT_MODE" << CONFIG_SPACE_ALT_FLIGHT_MODE << endl;
     config_stream << "ROTATION_SPEED_KEY_REVERSE_ACTION" << CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION << endl;
     config_stream << "MAX_SPEED_AFTER_AFTERBURNER_JUMPING=" << CONFIG_SPACE_MAX_SPEED_AFTER_AFTERBURNER_JUMPING << endl;
@@ -251,6 +252,8 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"MODERN_LIGHT", val);
     val = ConfigReadInt(L"SPACE", L"SURFACE_MAPS", CONFIG_SPACE_SURFACE_MAPS);
     ConfigWriteInt(L"SPACE", L"SURFACE_MAPS", val);
+    val = ConfigReadInt(L"SPACE", L"ENGINE_GLOW", CONFIG_SPACE_ENGINE_GLOW);
+    ConfigWriteInt(L"SPACE", L"ENGINE_GLOW", val);
     val = ConfigReadInt(L"SPACE", L"ALT_FLIGHT_MODE", CONFIG_SPACE_ALT_FLIGHT_MODE);
     ConfigWriteInt(L"SPACE", L"ALT_FLIGHT_MODE", val);
     val = ConfigReadInt(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION);

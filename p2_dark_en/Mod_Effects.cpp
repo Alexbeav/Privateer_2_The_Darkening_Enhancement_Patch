@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 21
+#define EFFECTS_BUILD 23
 #endif
 
 #include <cmath>
@@ -20,6 +20,8 @@
 // same pictures are put in the 3D scene instead, with a size that depends on the distance.
 // The same is used for hits on a ship's hull and for sparks, smoke and fire on damaged ships.
 
+#include "engines.h"
+
 #define SHIP_COUNT 0x95
 #define SHIP_SIZE 0x3A0
 #define SHIP_RECORD 0x11E8          // start of the first ship's record in the space structure
@@ -33,6 +35,8 @@
 #define REC_ACTOR 0x28
 #define REC_TARGET 0x30
 #define REC_POSITION 0x94
+#define REC_WANTED_SPEED 0xB0
+#define REC_BURNER 0xE8             // the player's afterburner is on
 #define REC_SPEED 0xCC              // forward speed
 #define REC_SCREEN_X 0xEA
 #define REC_SCREEN_Y 0xEC
@@ -73,6 +77,7 @@ static bool damage_on = true;
 static int aim_level = AIM_OFF;
 static bool range_mark_on = true;
 static bool threat_mark_on = true;
+static bool engines_on = true;
 
 // The game's own series of pictures: first picture, how many.
 struct SERIES { int first; int count; };
@@ -124,6 +129,25 @@ struct SHIP_STATE {
 
 static SHIP_STATE ships[SHIP_COUNT];
 static std::vector<PARTICLE> particles;
+
+// Where a ship was at one update.
+struct POSE {
+    VEC position;
+    VEC right, up, back;
+    float strength;
+};
+
+#define TRAIL_POSES 22
+
+struct ENGINE_STATE {
+    const ENGINE_SHIP* engines;     // null for what has none
+    float thrust;
+    float burner;
+    int pose_count;
+    POSE poses[TRAIL_POSES];        // the newest first
+};
+static ENGINE_STATE engine_states[SHIP_COUNT];
+static const float FLAME_TINT[3]{ 1.0f, 0.40f, 0.10f };
 static const BYTE* current_space = nullptr;
 static int last_origin[3];
 static DWORD random_state = 0x2F6E2B1;
@@ -312,6 +336,111 @@ static void Draw_Picture(int number, VEC point, float pixel_size, float angle, f
 }
 
 
+// The engines of a ship, by the name of its model without the "_d1" for its detail.
+//____________________________________________________________
+static const ENGINE_SHIP* Find_Engines(const BYTE* model) {
+
+    const char* name = model ? Read<const char*>(model, 0) : nullptr;
+    if (!name)
+        return nullptr;
+    for (const ENGINE_SHIP& ship : ENGINE_SHIPS) {
+        const size_t length = strlen(ship.model);
+        if (!_strnicmp(name, ship.model, length) && (!name[length] || name[length] == '_' || name[length] == '.'))
+            return &ship;
+    }
+    return nullptr;
+}
+
+
+// The game's own afterburner flames, on the player's ship only.
+//____________________________________________________________
+static void Show_Old_Flames(bool on) {
+
+    for (int i = 0; i < 0x50; i++) {
+        const BYTE* effect = (const BYTE*)0x522608 + i * 0x18;
+        BYTE* actor = Read<BYTE*>(effect, 0x10);
+        if (effect[0] && effect[6] == 2 && actor)
+            actor[ACTOR_VISIBLE] = on;
+    }
+}
+
+
+//____________________________________________________________
+static void Update_Engines(const BYTE* record, const SHIP_STATE& ship, ENGINE_STATE& state, bool is_player, bool starts_anew, VEC shift) {
+
+    const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
+    state.engines = actor && Max_Hull(ship.type) ? Find_Engines(Actor_Model(record)) : nullptr;
+    if (!state.engines || starts_anew)
+        state.pose_count = 0;
+    if (!state.engines)
+        return;
+
+    const float top_speed = *(float*)(0x4C6924 + ship.type * 0x48);
+    const float part = top_speed > 0.0f ? Read<float>(record, REC_WANTED_SPEED) / top_speed : 0.0f;
+    const bool is_burning = (is_player && Read<short>(record, REC_BURNER)) || part > 1.2f;
+    const float thrust = is_burning ? 1.0f : part > 0.0f ? min(part, 1.0f) : 0.0f;
+    if (starts_anew) {
+        state.thrust = thrust;
+        state.burner = is_burning ? 1.0f : 0.0f;
+    }
+    state.thrust += (thrust - state.thrust) * 0.12f;
+    state.burner += is_burning ? (1.0f - state.burner) * 0.3f : -state.burner * 0.12f;
+
+    if (state.pose_count == TRAIL_POSES)
+        state.pose_count--;
+    memmove(state.poses + 1, state.poses, state.pose_count * sizeof(POSE));
+    state.pose_count++;
+    for (int i = 1; i < state.pose_count; i++)
+        state.poses[i].position = state.poses[i].position - shift;
+    const float* m = (const float*)(actor + ACTOR_MATRIX);
+    state.poses[0] = { ship.position, { m[0], m[1], m[2] }, { m[3], m[4], m[5] }, { m[6], m[7], m[8] }, 0.32f * state.thrust + 0.33f * state.burner };
+}
+
+
+// BRender's matrices are for this ship.
+//____________________________________________________________
+static void Draw_Engines(int index, const BYTE* actor) {
+
+    const ENGINE_STATE& state = engine_states[index];
+    if (!state.engines || !state.pose_count)
+        return;
+    const float* to_screen = (const float*)0x55D668;
+    float eye[3];
+    Space3D_Eye((const float*)0x55D6E8, eye);
+
+    const float* m = (const float*)(actor + ACTOR_MATRIX);
+    const VEC right{ m[0], m[1], m[2] }, up{ m[3], m[4], m[5] }, back{ m[6], m[7], m[8] }, position{ m[9], m[10], m[11] };
+    for (int e = 0; e < state.engines->count; e++) {
+        const ENGINE& engine = ENGINES[state.engines->first + e];
+        if (engine.has_trail) {
+            SPACE3D_TRAIL_POINT points[TRAIL_POSES];
+            const float width = sqrtf(engine.size[0] * engine.size[1]);
+            int count = 0;
+            for (int i = 0; i < state.pose_count; i++) {
+                const POSE& pose = state.poses[i];
+                const float age = i / (float)(TRAIL_POSES - 1);
+                SPACE3D_TRAIL_POINT& point = points[count];
+                if (i) {
+                    const VEC from_ship = pose.position + pose.right * engine.place[0] + pose.up * engine.place[1] + pose.back * engine.place[2] - position;
+                    point.place[0] = Dot(from_ship, right);
+                    point.place[1] = Dot(from_ship, up);
+                    point.place[2] = Dot(from_ship, back);
+                }
+                else
+                    memcpy(point.place, engine.place, sizeof(point.place));     // on the engine, also in the picture between two updates
+                point.width = width * (0.9f - 0.5f * age);
+                point.strength = pose.strength * (1.0f - age) * (1.0f - age);
+                count++;
+            }
+            Space3D_Add_Trail(to_screen, eye, points, count, FLAME_TINT);
+        }
+        SPACE3D_FLAME flame{ to_screen, { eye[0], eye[1], eye[2] }, { engine.place[0], engine.place[1], engine.place[2] }, { engine.size[0], engine.size[1] },
+            engine.has_trail ? state.thrust : state.thrust * 0.5f, engine.has_trail ? state.burner : 0.0f, (index * 7 + e * 3) % 16 / 16.0f, { FLAME_TINT[0], FLAME_TINT[1], FLAME_TINT[2] }, engine.has_trail };
+        Space3D_Add_Flame(flame);
+    }
+}
+
+
 // Called for every ship, wreck, explosion or other object the game draws, after its model. BRender's matrices are for that object.
 //____________________________________________________________
 static void __cdecl Effects_Draw_Object(const BYTE* actor) {
@@ -325,6 +454,9 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     const int index = (int)(offset / SHIP_SIZE);
     const SHIP_STATE& ship = ships[index];
     const WORD type = Read<WORD>(record, REC_TYPE);
+
+    if (engines_on && Wide_3D_Is_On())
+        Draw_Engines(index, actor);
 
     const int frame = Read<short>(record, REC_FRAME);
     if (frame != -1 && Wide_Is_Active()) {
@@ -535,6 +667,7 @@ void Effects_Update(BYTE* space) {
         current_space = space;
         memset(ships, 0, sizeof(ships));
         particles.clear();
+        memset(engine_states, 0, sizeof(engine_states));
         wrecks.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
     }
@@ -574,6 +707,14 @@ void Effects_Update(BYTE* space) {
         jumped[i] = is_new[i] || !(Length(ship.movement) < 200.0f);
         if (jumped[i])
             ship.movement = {};
+    }
+
+    if (engines_on) {
+        const int player = Read<int>(space, SPACE_PLAYER);
+        for (int i = 0; i < SHIP_COUNT; i++)
+            Update_Engines(space + SHIP_RECORD + i * SHIP_SIZE, ships[i], engine_states[i], i == player, jumped[i], shift);
+        const bool is_ship = player >= 0 && player < SHIP_COUNT;
+        Show_Old_Flames(!Wide_3D_Is_On() || !is_ship || !engine_states[player].engines);
     }
 
     for (size_t i = 0; i < particles.size();) {
@@ -978,6 +1119,7 @@ void Modifications_Effects() {
 
     range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
     threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
+    engines_on = EFFECTS_BUILD >= 23 && ConfigReadInt(L"SPACE", L"ENGINE_GLOW", CONFIG_SPACE_ENGINE_GLOW) != 0;
 #if EFFECTS_BUILD < 10
     range_mark_on = false;
 #endif
