@@ -222,6 +222,15 @@ P2_ACTIONS actions_space[]{
 	P2_ACTIONS::Roll_Right,
 	P2_ACTIONS::Roll_Left,
 
+	P2_ACTIONS::Strafe_Up,
+	P2_ACTIONS::Strafe_Down,
+	P2_ACTIONS::Strafe_Left,
+	P2_ACTIONS::Strafe_Right,
+	P2_ACTIONS::Strafe_Up_Left,
+	P2_ACTIONS::Strafe_Up_Right,
+	P2_ACTIONS::Strafe_Down_Left,
+	P2_ACTIONS::Strafe_Down_Right,
+
 	P2_ACTIONS::Rotation_Speed_Key,
 	P2_ACTIONS::Joystick_Roll_Modifier,
 	P2_ACTIONS::Exit_Game,
@@ -334,6 +343,15 @@ P2_ACTIONS actions_space_legacy[]{
 	P2_ACTIONS::Roll_Right,
 	P2_ACTIONS::Roll_Left,
 
+	P2_ACTIONS::Strafe_Up,
+	P2_ACTIONS::Strafe_Down,
+	P2_ACTIONS::Strafe_Left,
+	P2_ACTIONS::Strafe_Right,
+	P2_ACTIONS::Strafe_Up_Left,
+	P2_ACTIONS::Strafe_Up_Right,
+	P2_ACTIONS::Strafe_Down_Left,
+	P2_ACTIONS::Strafe_Down_Right,
+
 	P2_ACTIONS::Rotation_Speed_Key,
 	P2_ACTIONS::Joystick_Roll_Modifier,
 	P2_ACTIONS::Exit_Game,
@@ -441,6 +459,15 @@ P2_ACTIONS actions_space_mouse[]{
 
 	P2_ACTIONS::Roll_Right,
 	P2_ACTIONS::Roll_Left,
+
+	P2_ACTIONS::Strafe_Up,
+	P2_ACTIONS::Strafe_Down,
+	P2_ACTIONS::Strafe_Left,
+	P2_ACTIONS::Strafe_Right,
+	P2_ACTIONS::Strafe_Up_Left,
+	P2_ACTIONS::Strafe_Up_Right,
+	P2_ACTIONS::Strafe_Down_Left,
+	P2_ACTIONS::Strafe_Down_Right,
 
 	P2_ACTIONS::Rotation_Speed_Key,
 
@@ -749,6 +776,14 @@ const UINT P2_ACTION_UID[]{
 	IDS_ACTION130,
 	IDS_ACTION131,
 	IDS_ACTION132,
+	IDS_ACTION133,
+	IDS_ACTION134,
+	IDS_ACTION135,
+	IDS_ACTION136,
+	IDS_ACTION137,
+	IDS_ACTION138,
+	IDS_ACTION139,
+	IDS_ACTION140,
 };
 
 
@@ -4919,6 +4954,8 @@ static void Stop_Space_Midi_Music() {
 }
 
 
+static bool is_config_only = false;
+
 //_____________________________________________________
 static void Set_Midi_Device_ID(UINT new_midi_device_id) {
 	
@@ -4929,6 +4966,8 @@ static void Set_Midi_Device_ID(UINT new_midi_device_id) {
 		new_midi_device_id = 0;
 	midi_device_id = new_midi_device_id;
 	ConfigWriteInt_InGame(L"MAIN", L"MIDI_DEVICE_ID", midi_device_id);
+	if (is_config_only) //no music to restart, the game has not started.
+		return;
 
 	//only restart if already playing (in space flight).
 	BOOL is_playing = *(BOOL*)((BYTE*)p_p2_space_struct + 0x11B0);
@@ -5280,4 +5319,23 @@ BOOL JoyConfig_Main() {
 	memset(p2_keyboard_state_main, 0, 256);
 
 	return TRUE;
+}
+
+
+//___________________
+void JoyConfig_Only() {
+
+	is_config_only = true;
+	SetProcessDPIAware();
+	hinst_DARK = GetModuleHandleW(nullptr);
+	QueryPerformanceFrequency(&Frequency);
+	Check_Optional_Enhancements();
+	Keys_Load();
+
+	//A hidden window in place of the game's, for the screen to centre itself on.
+	RECT rc{ 0,0,0,0 };
+	SystemParametersInfo(SPI_GETWORKAREA, 0, &rc, 0);
+	*p_p2_hWinMain = CreateWindowEx(0, L"STATIC", L"", WS_POPUP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hinst_DARK, nullptr);
+
+	JoyConfig_Main();
 }

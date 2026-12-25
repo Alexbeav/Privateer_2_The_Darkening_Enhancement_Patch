@@ -29,6 +29,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 BOOL JoyConfig_Main();
+// Shows the controller screen without starting the game, for "DARK.EXE /controls".
+void JoyConfig_Only();
 
 void JoyConfig_Refresh_JoyList();
 BOOL JoyConfig_Refresh_CurrentAction(P2_ACTIONS action, BOOL activate);

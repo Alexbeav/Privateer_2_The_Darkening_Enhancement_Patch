@@ -23,11 +23,13 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "pch.h"
 
 #include "input.h"
+#include "dead_zone.h"
 #include "input_config.h"
 #include "dark.h"
 #include "memwrite.h"
 #include "modifications.h"
 #include "configTools.h"
+#include "Mod_Strafe.h"
 
 
 using namespace std;
@@ -206,6 +208,9 @@ void Simulate_Key_Press(P2_ACTIONS action) {
 	if (is_config)
 		return;
 
+	if (Strafe_Action(action, true))
+		return;
+
 	switch (action) {
 	case P2_ACTIONS::None:
 		return;
@@ -298,6 +303,9 @@ void Simulate_Key_Release(P2_ACTIONS action) {
 	BOOL is_config = JoyConfig_Refresh_CurrentAction(action, FALSE);
 	is_config |= JoyConfig_Refresh_CurrentAction_Mouse(action, FALSE);
 	if (is_config)
+		return;
+
+	if (Strafe_Action(action, false))
 		return;
 
 	switch (action) {
@@ -706,8 +714,12 @@ void ACTION_AXIS::Set_State(double axis_val, bool ignore_space_remap_profiles) {
 		else
 			current_centred_val -= limits.centre;
 		//check deadzone from centre.
+#if !defined(EFFECTS_BUILD) || EFFECTS_BUILD >= 12
+		current_centred_val = Apply_Dead_Zone((float)current_centred_val * 2, (float)limits.dead_zone * 2) / 2;
+#else
 		if (current_centred_val < limits.dead_zone && current_centred_val > -limits.dead_zone)
 			current_centred_val = 0.0f;
+#endif
 	}
 	else {
 		//check deadzone from min and max for un-centred axes.
@@ -839,6 +851,17 @@ void ACTION_AXIS::Calibrate(BOOL state) {
 //////////////////////////ACTION_SWITCH/////////////////////////////////
 
 //_____________________________________________
+//A diagonal without an action of its own strafes both ways, if the positions on both sides of it strafe.
+//________________________________________________________________________________________
+P2_ACTIONS ACTION_SWITCH::Get_Used_Action(PROFILE_TYPE profile_type, int pos) const {
+	const P2_ACTIONS* actions = action[static_cast<int>(profile_type)];
+	if (actions[pos] == P2_ACTIONS::None && num_positions == 9 && pos != 0 && pos % 2 == 0)
+		return Strafe_Between(actions[pos - 1], actions[pos % 8 + 1]);
+	return actions[pos];
+}
+
+
+//_____________________________________________
 int ACTION_SWITCH::Switch_Position(int new_pos) {
 
 	PROFILE_TYPE profile_type = current_pro_type;
@@ -848,13 +871,13 @@ int ACTION_SWITCH::Switch_Position(int new_pos) {
 	if (!action[static_cast<int>(profile_type)] || new_pos == current_position || new_pos >= num_positions)
 		return current_position;
 	//release current button
-	if (action[static_cast<int>(active_profile)][current_position] != P2_ACTIONS::None && current_position != 0) {
-		Simulate_Key_Release(action[static_cast<int>(active_profile)][current_position]);
+	if (current_position != 0 && Get_Used_Action(active_profile, current_position) != P2_ACTIONS::None) {
+		Simulate_Key_Release(Get_Used_Action(active_profile, current_position));
 	}
 	//press new button
-	if (action[static_cast<int>(profile_type)][new_pos] != P2_ACTIONS::None && new_pos != 0) {
+	if (new_pos != 0 && Get_Used_Action(profile_type, new_pos) != P2_ACTIONS::None) {
 		active_profile = profile_type;
-		Simulate_Key_Press(action[static_cast<int>(active_profile)][new_pos]);
+		Simulate_Key_Press(Get_Used_Action(active_profile, new_pos));
 	}
 	current_position = new_pos;
 	return current_position;
@@ -1649,6 +1672,13 @@ void JOYSTICKS::Update() {
 	for (auto& joysticks : joysticks)
 		joysticks->Update();
 
+#if !defined(EFFECTS_BUILD) || EFFECTS_BUILD >= 12
+	// The axes go from -0.5 to 0.5 up to here. Each level is 1/32 of the travel, as the setting's list says.
+	float f_deadzone = 1.0f / 32 * deadzone;
+	p2_joy_axes.x = Apply_Dead_Zone(p2_joy_axes.x * 2, f_deadzone);
+	p2_joy_axes.y = Apply_Dead_Zone(p2_joy_axes.y * 2, f_deadzone);
+	p2_joy_axes.r = Apply_Dead_Zone(p2_joy_axes.r * 2, f_deadzone);
+#else
 	float f_deadzone = 1.0f / 16 * deadzone;
 
 	if (p2_joy_axes.x <= f_deadzone && p2_joy_axes.x >= -f_deadzone)
@@ -1661,6 +1691,7 @@ void JOYSTICKS::Update() {
 	p2_joy_axes.x *= 2;
 	p2_joy_axes.y *= 2;
 	p2_joy_axes.r *= 2;
+#endif
 
 	if (p2_joy_axes.yaw_as_roll) {
 		p2_joy_axes.r = p2_joy_axes.x;
@@ -2187,12 +2218,9 @@ void LEGACY_JOY::Update() {
 	
 
 	float f_deadzone = *(float*)((BYTE*)p_p2_space_struct + SPACE_STRUCT_JOY_DEAD_ZONE);
-	if (p2_joy_axes.x <= f_deadzone && p2_joy_axes.x >= -f_deadzone)
-		p2_joy_axes.x = 0;
-	if (p2_joy_axes.y <= f_deadzone && p2_joy_axes.y >= -f_deadzone)
-		p2_joy_axes.y = 0;
-	if (p2_joy_axes.r <= f_deadzone && p2_joy_axes.r >= -f_deadzone)
-		p2_joy_axes.r = 0;
+	p2_joy_axes.x = Apply_Dead_Zone(p2_joy_axes.x, f_deadzone);
+	p2_joy_axes.y = Apply_Dead_Zone(p2_joy_axes.y, f_deadzone);
+	p2_joy_axes.r = Apply_Dead_Zone(p2_joy_axes.r, f_deadzone);
 
 	if (p2_joy_axes.t <= f_deadzone)
 		p2_joy_axes.t = 0;

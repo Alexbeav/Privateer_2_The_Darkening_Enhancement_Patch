@@ -205,6 +205,14 @@
 #define IDS_ACTION130                   277
 #define IDS_ACTION131                   278
 #define IDS_ACTION132                   279
+#define IDS_ACTION133                   700
+#define IDS_ACTION134                   701
+#define IDS_ACTION135                   702
+#define IDS_ACTION136                   703
+#define IDS_ACTION137                   704
+#define IDS_ACTION138                   705
+#define IDS_ACTION139                   706
+#define IDS_ACTION140                   707
 #define IDS_TAB_KEYS_1                  280
 #define IDS_KEYS001                     281
 #define IDS_KEYS002                     282

@@ -201,7 +201,20 @@ BYTE P2_ACTIONS_KEYS[][4]{
     '8', 0x01, 0x00, 0x00,// Store Target 8
     '9', 0x01, 0x00, 0x00,// Store Target 9
     '0', 0x08, 0x00, 0x00,// Recall Target 0
+
+    //strafing, its keys come from the mod
+    0x00, 0x00, 0x00, 0x00,// Strafe Up
+    0x00, 0x00, 0x00, 0x00,// Strafe Up Right
+    0x00, 0x00, 0x00, 0x00,// Strafe Right
+    0x00, 0x00, 0x00, 0x00,// Strafe Down Right
+    0x00, 0x00, 0x00, 0x00,// Strafe Down
+    0x00, 0x00, 0x00, 0x00,// Strafe Down Left
+    0x00, 0x00, 0x00, 0x00,// Strafe Left
+    0x00, 0x00, 0x00, 0x00,// Strafe Up Left
 };
+
+//The strafe actions are left out of the keys file, so that it stays the same as in earlier versions.
+static const DWORD keys_file_size = static_cast<DWORD>(P2_ACTIONS::Strafe_Up) * sizeof(P2_ACTIONS_KEYS[0]);
 
 
 //______________
@@ -224,9 +237,9 @@ BOOL Keys_Save() {
     if (_wfopen_s(&fileCache, w_path.c_str(), L"wb") == 0 && fileCache) {
         fwrite(&keys_dat_txt, sizeof(DWORD), 1, fileCache);
         fwrite(&profile_type, sizeof(DWORD), 1, fileCache);
-        dw_data = sizeof(P2_ACTIONS_KEYS);
+        dw_data = keys_file_size;
         fwrite(&dw_data, sizeof(DWORD), 1, fileCache);
-        fwrite(P2_ACTIONS_KEYS, sizeof(P2_ACTIONS_KEYS), 1, fileCache);
+        fwrite(P2_ACTIONS_KEYS, keys_file_size, 1, fileCache);
         fclose(fileCache);
     }
     else {
@@ -288,13 +301,13 @@ BOOL Keys_Load() {
         }
         //dw_data = sizeof(P2_ACTIONS_KEYS);
         fread(&d_data, sizeof(DWORD), 1, fileCache);
-        if (d_data != sizeof(P2_ACTIONS_KEYS)) {
+        if (d_data != keys_file_size) {
             fclose(fileCache);
-            Debug_Info_Error("Keys_Load(), data size mismatch, file :%d, expected: %d", d_data, sizeof(P2_ACTIONS_KEYS));
+            Debug_Info_Error("Keys_Load(), data size mismatch, file :%d, expected: %d", d_data, keys_file_size);
             return FALSE;
         }
 
-        fread(P2_ACTIONS_KEYS, sizeof(BYTE), sizeof(P2_ACTIONS_KEYS), fileCache);
+        fread(P2_ACTIONS_KEYS, sizeof(BYTE), keys_file_size, fileCache);
         fclose(fileCache);
     }
     else {

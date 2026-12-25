@@ -225,6 +225,16 @@ enum class P2_ACTIONS {
 	Store_Target_8,
 	Store_Target_9,
 	Num_0,
+
+	//The mod "strafe". In the order of SWITCH_POS.
+	Strafe_Up,
+	Strafe_Up_Right,
+	Strafe_Right,
+	Strafe_Down_Right,
+	Strafe_Down,
+	Strafe_Down_Left,
+	Strafe_Left,
+	Strafe_Up_Left,
 	End,
 };
 
@@ -434,6 +444,7 @@ public:
 		current_position = 0;
 	}
 	int Switch_Position(int new_pos);
+	P2_ACTIONS Get_Used_Action(PROFILE_TYPE profile_type, int pos) const;
 	bool Set_Action(int pos, P2_ACTIONS in_action) {
 		if (!action[static_cast<int>(current_pro_type)] || pos < 0 || pos >= num_positions)
 			return false;
