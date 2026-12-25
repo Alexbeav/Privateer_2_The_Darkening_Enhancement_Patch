@@ -8,6 +8,11 @@ void Modifications_Effects();
 // Once per game update, after everything has moved and before anything is drawn.
 void Effects_Update(BYTE* space);
 
+// For the new 3D graphics. True if the object was a shot, which is then drawn.
+bool Effects_Draw_Shot(const BYTE* actor);
+// Before the end of each 3D scene.
+void Effects_Scene_End();
+
 // Around the game's own drawing of the target markers. "width" is that of the picture they are drawn on.
 void Effects_Before_Markers(BYTE* space, int width);
 void Effects_After_Markers(const BYTE* space, int width, void(__cdecl* draw_line)(LONG x1, LONG y1, LONG x2, LONG y2, LONG colour));

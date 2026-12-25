@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 23
+#define EFFECTS_BUILD 26
 #endif
 
 #include <cmath>
@@ -63,6 +63,11 @@
 
 #define SHOT_SIZE 0x1C
 #define PLAYER_SHOTS 0x42
+#define SHOTS 0x22E08
+#define SHOT_COUNT 200
+#define FIRST_BOLT 0x39             // the kinds of shot are types too
+#define FIRST_MISSILE 0x2B
+#define LAST_MISSILE 0x33
 
 #define MODEL_TYPES 0x80
 #define MAX_PARTICLES 1200
@@ -78,6 +83,7 @@ static int aim_level = AIM_OFF;
 static bool range_mark_on = true;
 static bool threat_mark_on = true;
 static bool engines_on = true;
+static bool weapons_on = true;
 
 // The game's own series of pictures: first picture, how many.
 struct SERIES { int first; int count; };
@@ -149,6 +155,37 @@ struct ENGINE_STATE {
 static ENGINE_STATE engine_states[SHIP_COUNT];
 static const float FLAME_TINT[3]{ 1.0f, 0.40f, 0.10f };
 static const BYTE* current_space = nullptr;
+
+// By kind of shot. Looks, sizes and colours by the ship-model session, the colours those of the original pictures.
+static const SPACE3D_BOLT BOLTS[]{
+    { 0.026f, 1.86f, 0.0f, 0.0f, { 0.85f, 0.35f, 1.00f } },
+    { 0.026f, 1.86f, 0.0f, 0.0f, { 0.10f, 0.85f, 0.95f } },
+    { 0.030f, 1.86f, 0.0f, 1.0f, { 0.25f, 0.55f, 1.00f } },
+    { 0.045f, 1.86f, 0.0f, 0.0f, { 0.20f, 1.00f, 0.25f } },
+    { 0.045f, 1.86f, 0.0f, 0.0f, { 0.18f, 0.50f, 1.00f } },
+    { 0.060f, 1.10f, 0.0f, 0.0f, { 1.00f, 0.16f, 0.12f } },
+    { 0.110f, 1.30f, 0.0f, 2.0f, { 1.00f, 0.42f, 0.08f } },
+    { 0.055f, 1.86f, 0.85f, 0.0f, { 1.00f, 0.75f, 0.12f } },
+    { 0.055f, 1.86f, 0.85f, 0.0f, { 1.00f, 0.16f, 0.12f } },
+};
+#define BOLT_KINDS (int)(sizeof(BOLTS) / sizeof(BOLTS[0]))
+
+struct SHOT { const BYTE* actor; int kind; bool gives_light; };
+static SHOT shots[SHOT_COUNT];
+
+struct HIT_FLASH { int ship; VEC place, out; float radius; int age, life; SPACE3D_FLASH_STYLE style; float seed; };
+static std::vector<HIT_FLASH> flashes;
+#define MAX_FLASHES 200
+
+// The smoke behind one missile. It stays for a while when the missile is gone.
+#define SMOKE_UPDATES 45
+struct PUFF { VEC position; float along; int age; };
+struct SMOKE_TRAIL { int ship; float seed; int count; PUFF puffs[SMOKE_UPDATES]; };   // the newest first
+static std::vector<SMOKE_TRAIL> smokes;
+
+// How the camera sees points given in the axes of the ship it is on.
+struct CAMERA { bool is_known; bool is_new; int ship; float to_screen[16]; float eye[3]; };
+static CAMERA smoke_camera;
 static int last_origin[3];
 static DWORD random_state = 0x2F6E2B1;
 
@@ -352,6 +389,183 @@ static const ENGINE_SHIP* Find_Engines(const BYTE* model) {
 }
 
 
+//____________________________________________________________
+static bool Is_Missile(int type) {
+    return type >= FIRST_MISSILE && type <= LAST_MISSILE;
+}
+
+
+//____________________________________________________________
+static void Add_Flash(int ship, VEC place, VEC out, float radius, int life, SPACE3D_FLASH_STYLE style, int age) {
+    if (flashes.size() < MAX_FLASHES)
+        flashes.push_back({ ship, place, Length(out) > 0.0f ? out : VEC{ 0.0f, 0.0f, 1.0f }, radius, age, life, style, Random() });
+}
+
+
+// Where a missile's engine is.
+//____________________________________________________________
+static VEC Missile_Tail(int index, const BYTE* actor) {
+    const VEC* m = (const VEC*)(actor + ACTOR_MATRIX);
+    const ENGINE_SHIP* engines = engine_states[index].engines;
+    return m[3] + m[2] * (engines ? ENGINES[engines->first].place[2] : 0.6f);
+}
+
+
+//____________________________________________________________
+static void Update_Shots(const BYTE* space) {
+
+    for (int i = 0; i < SHOT_COUNT; i++) {
+        const BYTE* record = space + SHOTS + i * SHOT_SIZE;
+        SHOT& shot = shots[i];
+        shot = { Read<const BYTE*>(record, 4), Read<short>(record, 0) - FIRST_BOLT, false };
+        const VEC* position = Read<const VEC*>(record, 0x0C);
+        if (shot.kind < 0 || shot.kind >= BOLT_KINDS || !shot.actor || !position) {
+            shot.actor = nullptr;
+            continue;
+        }
+        for (int k = 0; k < SHIP_COUNT && !shot.gives_light; k++)
+            shot.gives_light = ships[k].type && ships[k].radius > 0.0f && Length(ships[k].position - *position) < ships[k].radius + 3.0f;
+    }
+}
+
+
+//____________________________________________________________
+static void Update_Smoke(const BYTE* space, const bool* jumped, VEC shift) {
+
+    for (SMOKE_TRAIL& smoke : smokes) {
+        for (int i = 0; i < smoke.count; i++) {
+            smoke.puffs[i].position = smoke.puffs[i].position - shift;
+            smoke.puffs[i].age++;
+        }
+        while (smoke.count && smoke.puffs[smoke.count - 1].age >= SMOKE_UPDATES)
+            smoke.count--;
+        if (smoke.ship >= 0 && (jumped[smoke.ship] || !Is_Missile(ships[smoke.ship].type)))
+            smoke.ship = -1;
+    }
+    for (size_t i = 0; i < smokes.size();) {
+        if (smokes[i].ship < 0 && !smokes[i].count) {
+            smokes[i] = smokes.back();
+            smokes.pop_back();
+        }
+        else
+            i++;
+    }
+    for (int i = 0; i < SHIP_COUNT; i++) {
+        const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
+        if (!Is_Missile(ships[i].type) || !Read<const BYTE*>(record, REC_ACTOR) || !Read<const VEC*>(record, REC_POSITION))
+            continue;
+        SMOKE_TRAIL* smoke = nullptr;
+        for (SMOKE_TRAIL& one : smokes)
+            if (one.ship == i)
+                smoke = &one;
+        if (!smoke) {
+            smokes.push_back({ i, Random() });
+            smoke = &smokes.back();
+        }
+        const VEC tail = Missile_Tail(i, Read<const BYTE*>(record, REC_ACTOR));
+        const float along = smoke->count ? smoke->puffs[0].along + Length(tail - smoke->puffs[0].position) : 0.0f;
+        smoke->count = min(smoke->count, SMOKE_UPDATES - 1);
+        memmove(smoke->puffs + 1, smoke->puffs, smoke->count * sizeof(PUFF));
+        smoke->puffs[0] = { tail, along, 0 };
+        smoke->count++;
+    }
+}
+
+
+// The matrices are those of the object "actor".
+//____________________________________________________________
+static void Find_Camera(const BYTE* actor) {
+
+    const int ship = Read<int>(current_space, SPACE_VIEW_SHIP);
+    const BYTE* from = ship >= 0 && ship < SHIP_COUNT ? Read<const BYTE*>(current_space + SHIP_RECORD + ship * SHIP_SIZE, REC_ACTOR) : nullptr;
+    if (!from)
+        return;
+    const VEC* m = (const VEC*)(actor + ACTOR_MATRIX);
+    const VEC* v = (const VEC*)(from + ACTOR_MATRIX);
+    const float* s = (const float*)0x55D668;
+    for (int row = 0; row < 4; row++) {
+        const VEC to = row < 3 ? v[row] : v[3] - m[3];
+        for (int k = 0; k < 4; k++)
+            smoke_camera.to_screen[row * 4 + k] = Dot(to, m[0]) * s[k] + Dot(to, m[1]) * s[4 + k] + Dot(to, m[2]) * s[8 + k] + (row == 3 ? s[12 + k] : 0.0f);
+    }
+    float eye[3];
+    Space3D_Eye((const float*)0x55D6E8, eye);
+    const VEC place = m[0] * eye[0] + m[1] * eye[1] + m[2] * eye[2] + m[3] - v[3];
+    for (int k = 0; k < 3; k++)
+        smoke_camera.eye[k] = Dot(place, v[k]);
+    smoke_camera.ship = ship;
+    smoke_camera.is_known = smoke_camera.is_new = true;
+}
+
+
+// Drawn apart from the missiles, so smoke stays when its missile is out of the picture or gone.
+//____________________________________________________________
+void Effects_Scene_End() {
+
+    const bool is_main = Space3D_Is_Main();
+    if (is_main && current_space && !smokes.empty() && smoke_camera.is_known && smoke_camera.ship == Read<int>(current_space, SPACE_VIEW_SHIP)) {
+        const BYTE* from = Read<const BYTE*>(current_space + SHIP_RECORD + smoke_camera.ship * SHIP_SIZE, REC_ACTOR);
+        const VEC* v = from ? (const VEC*)(from + ACTOR_MATRIX) : nullptr;
+        for (const SMOKE_TRAIL& smoke : smokes) {
+            if (!v)
+                break;
+            SPACE3D_TRAIL_POINT points[SMOKE_UPDATES];
+            for (int i = 0; i < smoke.count; i++) {
+                const PUFF& puff = smoke.puffs[i];
+                VEC position = puff.position;
+                // In the picture between two updates the missile is not there yet.
+                if (!i && smoke.ship >= 0)
+                    if (const BYTE* actor = Read<const BYTE*>(current_space + SHIP_RECORD + smoke.ship * SHIP_SIZE, REC_ACTOR))
+                        position = Missile_Tail(smoke.ship, actor);
+                position = position - v[3];
+                const float age = puff.age / (float)SMOKE_UPDATES;
+                points[i] = { { Dot(position, v[0]), Dot(position, v[1]), Dot(position, v[2]) }, 2.0f * (0.07f + 0.35f * sqrtf(age)), powf(1.0f - age, 1.3f), puff.along, age };
+            }
+            Space3D_Add_Smoke(smoke_camera.to_screen, smoke_camera.eye, points, smoke.count, smoke.seed);
+        }
+    }
+    if (is_main)
+        smoke_camera.is_new = false;
+}
+
+
+// Called for every model of the main scene. True if it is a shot, which is then drawn here.
+//____________________________________________________________
+bool Effects_Draw_Shot(const BYTE* actor) {
+
+    if (!weapons_on || !actor || !Space3D_Is_Main())
+        return false;
+    for (int i = 0; i < SHOT_COUNT; i++)
+        if (shots[i].actor == actor) {
+            float eye[3];
+            Space3D_Eye((const float*)0x55D6E8, eye);
+            Space3D_Add_Bolt((const float*)0x55D668, eye, BOLTS[shots[i].kind], (i * 37 % 100) / 100.0f, shots[i].gives_light);
+            return true;
+        }
+    return false;
+}
+
+
+//____________________________________________________________
+static void Draw_Flashes(int index) {
+
+    float eye[3];
+    Space3D_Eye((const float*)0x55D6E8, eye);
+    for (const HIT_FLASH& flash : flashes) {
+        if (flash.ship != index)
+            continue;
+        SPACE3D_FLASH to{ { flash.place.x, flash.place.y, flash.place.z }, { flash.out.x, flash.out.y, flash.out.z }, flash.radius, flash.age / (float)flash.life,
+            flash.style, { 1.0f, 0.50f, 0.16f }, flash.seed };
+        if (flash.style == SPACE3D_FLASH_SHIELD) {
+            to.tint[0] = 0.25f;
+            to.tint[1] = 0.55f;
+            to.tint[2] = 1.0f;
+        }
+        Space3D_Add_Flash((const float*)0x55D668, eye, to);
+    }
+}
+
+
 // The game's own afterburner flames, on the player's ship only.
 //____________________________________________________________
 static void Show_Old_Flames(bool on) {
@@ -369,7 +583,8 @@ static void Show_Old_Flames(bool on) {
 static void Update_Engines(const BYTE* record, const SHIP_STATE& ship, ENGINE_STATE& state, bool is_player, bool starts_anew, VEC shift) {
 
     const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
-    state.engines = actor && Max_Hull(ship.type) ? Find_Engines(Actor_Model(record)) : nullptr;
+    const bool is_missile = Is_Missile(ship.type);
+    state.engines = actor && Max_Hull(ship.type) && (weapons_on || !is_missile) ? Find_Engines(Actor_Model(record)) : nullptr;
     if (!state.engines || starts_anew)
         state.pose_count = 0;
     if (!state.engines)
@@ -382,6 +597,11 @@ static void Update_Engines(const BYTE* record, const SHIP_STATE& ship, ENGINE_ST
     if (starts_anew) {
         state.thrust = thrust;
         state.burner = is_burning ? 1.0f : 0.0f;
+    }
+    if (is_missile) {
+        state.thrust = 0.9f;
+        state.burner = 0.35f;
+        return;
     }
     state.thrust += (thrust - state.thrust) * 0.12f;
     state.burner += is_burning ? (1.0f - state.burner) * 0.3f : -state.burner * 0.12f;
@@ -402,7 +622,7 @@ static void Update_Engines(const BYTE* record, const SHIP_STATE& ship, ENGINE_ST
 static void Draw_Engines(int index, const BYTE* actor) {
 
     const ENGINE_STATE& state = engine_states[index];
-    if (!state.engines || !state.pose_count)
+    if (!state.engines)
         return;
     const float* to_screen = (const float*)0x55D668;
     float eye[3];
@@ -412,7 +632,7 @@ static void Draw_Engines(int index, const BYTE* actor) {
     const VEC right{ m[0], m[1], m[2] }, up{ m[3], m[4], m[5] }, back{ m[6], m[7], m[8] }, position{ m[9], m[10], m[11] };
     for (int e = 0; e < state.engines->count; e++) {
         const ENGINE& engine = ENGINES[state.engines->first + e];
-        if (engine.has_trail) {
+        if (engine.has_trail && state.pose_count) {
             SPACE3D_TRAIL_POINT points[TRAIL_POSES];
             const float width = sqrtf(engine.size[0] * engine.size[1]);
             int count = 0;
@@ -455,8 +675,15 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     const SHIP_STATE& ship = ships[index];
     const WORD type = Read<WORD>(record, REC_TYPE);
 
-    if (engines_on && Wide_3D_Is_On())
-        Draw_Engines(index, actor);
+    if (Wide_3D_Is_On()) {
+        if (engines_on || (weapons_on && Is_Missile(type)))
+            Draw_Engines(index, actor);
+        if (weapons_on) {
+            Draw_Flashes(index);
+            if (!smoke_camera.is_new)
+                Find_Camera(actor);
+        }
+    }
 
     const int frame = Read<short>(record, REC_FRAME);
     if (frame != -1 && Wide_Is_Active()) {
@@ -530,18 +757,31 @@ static int Side_Of(VEC point) {
 //____________________________________________________________
 static BOOL __cdecl Shot_Hit(BYTE* space, int index, const VEC* point) {
 
-    if (!damage_on || index < 0 || index >= SHIP_COUNT)
+    // On the ship the camera is in nothing is drawn, so the game shows its own.
+    const bool new_flash = weapons_on && Wide_3D_Is_On() && index != Read<int>(space, SPACE_VIEW_SHIP);
+    if ((!damage_on && !new_flash) || index < 0 || index >= SHIP_COUNT)
         return FALSE;
     const BYTE* record = space + SHIP_RECORD + index * SHIP_SIZE;
     const BYTE* model = Actor_Model(record);
     const int side = Side_Of(*point);
-    if (!model || !Max_Hull(Read<WORD>(record, REC_TYPE)) || Read<short>(record, REC_SHIELDS + side * 2) > 0)
+    if (!model || !Max_Hull(Read<WORD>(record, REC_TYPE)))
         return FALSE;
+    if (Read<short>(record, REC_SHIELDS + side * 2) > 0) {
+        if (new_flash)
+            Add_Flash(index, *point, *point, 1.3f, 17, SPACE3D_FLASH_SHIELD, 0);
+        return new_flash;
+    }
 
     const VEC place = On_Model(model, *point);
+    if (new_flash)
+        Add_Flash(index, place, place, 0.9f, 14, SPACE3D_FLASH_HULL, 0);
+    if (!damage_on)
+        return TRUE;
     const float size = Effect_Size(Read<float>(model, MODEL_RADIUS));
     ships[index].mark[side] = place;
     ships[index].has_mark[side] = true;
+    if (new_flash)
+        return TRUE;
     Add_Particle(index, true, place, {}, SPARKS, 1, size * HIT_SPARKS, 0.02f, 0);
     Add_Particle(index, true, place, Random_Vec(size * 0.02f), SMALL_SPARKS, 1, size * HIT_SMALL_SPARKS, 0.03f, 2);
     return TRUE;
@@ -667,6 +907,9 @@ void Effects_Update(BYTE* space) {
         current_space = space;
         memset(ships, 0, sizeof(ships));
         particles.clear();
+        flashes.clear();
+        smokes.clear();
+        smoke_camera = {};
         memset(engine_states, 0, sizeof(engine_states));
         wrecks.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
@@ -709,12 +952,29 @@ void Effects_Update(BYTE* space) {
             ship.movement = {};
     }
 
-    if (engines_on) {
+    if (engines_on || weapons_on) {
         const int player = Read<int>(space, SPACE_PLAYER);
         for (int i = 0; i < SHIP_COUNT; i++)
-            Update_Engines(space + SHIP_RECORD + i * SHIP_SIZE, ships[i], engine_states[i], i == player, jumped[i], shift);
+            if (engines_on || Is_Missile(ships[i].type))
+                Update_Engines(space + SHIP_RECORD + i * SHIP_SIZE, ships[i], engine_states[i], i == player, jumped[i], shift);
+            else
+                engine_states[i].engines = nullptr;
         const bool is_ship = player >= 0 && player < SHIP_COUNT;
         Show_Old_Flames(!Wide_3D_Is_On() || !is_ship || !engine_states[player].engines);
+    }
+
+    if (weapons_on) {
+        for (size_t i = 0; i < flashes.size();) {
+            HIT_FLASH& flash = flashes[i];
+            if (++flash.age >= flash.life || !ships[flash.ship].type || jumped[flash.ship]) {
+                flash = flashes.back();
+                flashes.pop_back();
+            }
+            else
+                i++;
+        }
+        Update_Shots(space);
+        Update_Smoke(space, jumped, shift);
     }
 
     for (size_t i = 0; i < particles.size();) {
@@ -743,6 +1003,8 @@ void Effects_Update(BYTE* space) {
         if (ship.type == TYPE_EXPLOSION || ship.type == TYPE_WARP) {
             if (is_new[i])
                 Start_Explosion(i, ship, previous_types[i]);
+            if (is_new[i] && weapons_on && Wide_3D_Is_On() && Is_Missile(previous_types[i]))
+                Add_Flash(i, {}, {}, 4.0f, 27, SPACE3D_FLASH_WARHEAD, 1);
             ship.radius = 0.0f;
             continue;
         }
@@ -1119,6 +1381,7 @@ void Modifications_Effects() {
 
     range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
     threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
+    weapons_on = EFFECTS_BUILD >= 26 && ConfigReadInt(L"SPACE", L"NEW_WEAPONS", CONFIG_SPACE_NEW_WEAPONS) != 0;
     engines_on = EFFECTS_BUILD >= 23 && ConfigReadInt(L"SPACE", L"ENGINE_GLOW", CONFIG_SPACE_ENGINE_GLOW) != 0;
 #if EFFECTS_BUILD < 10
     range_mark_on = false;

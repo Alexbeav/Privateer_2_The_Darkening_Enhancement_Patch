@@ -28,6 +28,9 @@
 #include "shaders\compiled_h\PS_Space3D_Flame.h"
 #include "shaders\compiled_h\VS_Space3D_Trail.h"
 #include "shaders\compiled_h\PS_Space3D_Trail.h"
+#include "shaders\compiled_h\PS_Space3D_Bolt.h"
+#include "shaders\compiled_h\PS_Space3D_Flash.h"
+#include "shaders\compiled_h\PS_Space3D_Smoke.h"
 #include "shaders\compiled_h\PS_Space3D_Sky_Bake.h"
 #include "shaders\compiled_h\PS_Space3D_Sky.h"
 #include "shaders\compiled_h\VS_Space3D_Star.h"
@@ -228,6 +231,7 @@ struct Trail {
     float to_screen[16];
     UINT first;
     UINT count;
+    bool is_smoke;
 };
 
 struct Image {
@@ -264,6 +268,9 @@ struct Picture {
     std::vector<Draw> draws;
     std::vector<Ship> ships;
     std::vector<Flame> flames;
+    std::vector<Flame> bolts;           // these two give the numbers in Flame another meaning, see Space3D_Weapon.hlsli
+    std::vector<Flame> flashes;
+    int bolt_lights = 0;
     std::vector<Trail> trails;
     std::vector<Point_Light> points;    // position still on the screen: x, y, w
     Lens lens{};
@@ -281,6 +288,9 @@ struct Picture {
         ships.clear();
         points.clear();
         flames.clear();
+        bolts.clear();
+        flashes.clear();
+        bolt_lights = 0;
         trails.clear();
         has_lens = false;
         lens = last_lens;
@@ -355,6 +365,9 @@ struct Gpu {
     ID3D11PixelShader* ps_flame = nullptr;
     ID3D11VertexShader* vs_trail = nullptr;
     ID3D11PixelShader* ps_trail = nullptr;
+    ID3D11PixelShader* ps_bolt = nullptr;
+    ID3D11PixelShader* ps_flash = nullptr;
+    ID3D11PixelShader* ps_smoke = nullptr;
     ID3D11Buffer* flame_constants = nullptr;
     ID3D11BlendState* flame_blend[2]{};     // without and with the glow that alpha feeds
     ID3D11BlendState* trail_blend[2]{};
@@ -614,6 +627,9 @@ bool Create_Engine_Objects(ID3D11Device* device) {
         FAILED(device->CreatePixelShader(pPS_Space3D_Flame_mem, sizeof(pPS_Space3D_Flame_mem), nullptr, &gpu.ps_flame)) ||
         FAILED(device->CreateVertexShader(pVS_Space3D_Trail_mem, sizeof(pVS_Space3D_Trail_mem), nullptr, &gpu.vs_trail)) ||
         FAILED(device->CreatePixelShader(pPS_Space3D_Trail_mem, sizeof(pPS_Space3D_Trail_mem), nullptr, &gpu.ps_trail)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Bolt_mem, sizeof(pPS_Space3D_Bolt_mem), nullptr, &gpu.ps_bolt)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Flash_mem, sizeof(pPS_Space3D_Flash_mem), nullptr, &gpu.ps_flash)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Smoke_mem, sizeof(pPS_Space3D_Smoke_mem), nullptr, &gpu.ps_smoke)) ||
         !Create_Buffer(sizeof(Flame), D3D11_BIND_CONSTANT_BUFFER, &gpu.flame_constants))
         return false;
 
@@ -1302,7 +1318,7 @@ void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
 //______________________________________________________________________
 void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
 
-    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty()))
+    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty() && picture.bolts.empty() && picture.flashes.empty()))
         return;
     context->OMSetDepthStencilState(gpu.depth_read, 0);
     context->RSSetState(gpu.no_cull);
@@ -1315,18 +1331,25 @@ void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool fee
     context->VSSetConstantBuffers(0, 1, &gpu.flame_constants);
     context->PSSetConstantBuffers(0, 1, &gpu.flame_constants);
     context->OMSetBlendState(gpu.trail_blend[feeds_glow], nullptr, 0xFFFFFFFF);
-    for (const Trail& trail : picture.trails)
-        if (Fill_Buffer(context, gpu.flame_constants, trail.to_screen, sizeof(trail.to_screen)))
-            context->Draw(trail.count, trail.first);
+    for (bool is_smoke : { false, true }) {
+        if (is_smoke)
+            context->PSSetShader(gpu.ps_smoke, nullptr, 0);
+        for (const Trail& trail : picture.trails)
+            if (trail.is_smoke == is_smoke && Fill_Buffer(context, gpu.flame_constants, trail.to_screen, sizeof(trail.to_screen)))
+                context->Draw(trail.count, trail.first);
+    }
 
     context->RSSetState(gpu.no_clip);
     context->IASetInputLayout(nullptr);
     context->VSSetShader(gpu.vs_flame, nullptr, 0);
-    context->PSSetShader(gpu.ps_flame, nullptr, 0);
     context->OMSetBlendState(gpu.flame_blend[feeds_glow], nullptr, 0xFFFFFFFF);
-    for (const Flame& flame : picture.flames)
-        if (Fill_Buffer(context, gpu.flame_constants, &flame, sizeof(flame)))
-            context->Draw(36, 0);
+    const std::pair<ID3D11PixelShader*, const std::vector<Flame>*> boxes[]{ { gpu.ps_flame, &picture.flames }, { gpu.ps_bolt, &picture.bolts }, { gpu.ps_flash, &picture.flashes } };
+    for (const auto& kind : boxes) {
+        context->PSSetShader(kind.first, nullptr, 0);
+        for (const Flame& flame : *kind.second)
+            if (Fill_Buffer(context, gpu.flame_constants, &flame, sizeof(flame)))
+                context->Draw(36, 0);
+    }
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 }
 
@@ -1468,6 +1491,9 @@ void Destroy_Device_Objects() {
     Free(gpu.ps_flame);
     Free(gpu.vs_trail);
     Free(gpu.ps_trail);
+    Free(gpu.ps_bolt);
+    Free(gpu.ps_flash);
+    Free(gpu.ps_smoke);
     Free(gpu.flame_constants);
     for (int i = 0; i < 2; i++) {
         Free(gpu.flame_blend[i]);
@@ -1757,16 +1783,142 @@ static float Half_Screen_At(const float s[16], const float place[3]) {
 
 
 //____________________________________________________________________________________________________
-void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
+static float Seconds() {
 
-    if (!current || !current_is_main || !(from.size[0] > 0.0f) || !(from.size[1] > 0.0f))
-        return;
     static LARGE_INTEGER rate{};
     if (!rate.QuadPart)
         QueryPerformanceFrequency(&rate);
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
+    return (float)(now.QuadPart % (rate.QuadPart * 600)) / (float)rate.QuadPart;
+}
 
+
+// What one pixel covers at a place in a model's axes.
+//____________________________________________________________________________________________________
+static float Pixel_At(const float s[16], const float place[3]) {
+    return Half_Screen_At(s, place) * 2.0f / max((float)current->width, 640.0f);
+}
+
+
+// "reach" in model units.
+//____________________________________________________________________________________________________
+static bool Add_Light(const float s[16], const float place[3], float reach, const float colour[3], float strength) {
+
+    const float half_screen = Half_Screen_At(s, place);
+    const float w = place[0] * s[3] + place[1] * s[7] + place[2] * s[11] + s[15];
+    if (!(w > 1.0f) || !(half_screen > 0.0f) || !(strength > 0.02f))
+        return false;
+    current->points.push_back({ { place[0] * s[0] + place[1] * s[4] + place[2] * s[8] + s[12], place[0] * s[1] + place[1] * s[5] + place[2] * s[9] + s[13], w },
+        reach * w / half_screen, { colour[0] * strength, colour[1] * strength, colour[2] * strength } });
+    return true;
+}
+
+
+//____________________________________________________________________________________________________
+bool Space3D_Is_Main() {
+    return current && current_is_main;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Bolt(const float model_to_screen[16], const float eye[3], const SPACE3D_BOLT& bolt, float seed, bool gives_light) {
+
+    if (!current || !current_is_main)
+        return;
+    static const float middle[3]{};
+    Flame box{};
+    memcpy(box.to_screen, model_to_screen, sizeof(box.to_screen));
+    memcpy(box.eye, eye, sizeof(box.eye));
+    memcpy(box.tint, bolt.tint, sizeof(box.tint));
+    box.time = Seconds();
+    box.size[0] = bolt.radius;
+    box.size[1] = bolt.half;
+    box.thrust = bolt.gap;
+    box.burner = bolt.style;
+    box.seed = seed;
+    box.pad0 = 1.0f;
+    const float edge = bolt.radius * 8.0f + Pixel_At(model_to_screen, middle) * 3.0f;
+    const float reach[3]{ edge, edge + bolt.gap, edge + bolt.half };
+    for (int i = 0; i < 3; i++) {
+        box.box_low[i] = -reach[i];
+        box.box_high[i] = reach[i];
+    }
+    current->bolts.push_back(box);
+    if (gives_light && current->bolt_lights < 3 && Add_Light(model_to_screen, middle, 3.0f, bolt.tint, 0.55f))
+        current->bolt_lights++;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Flash(const float model_to_screen[16], const float eye[3], const SPACE3D_FLASH& flash) {
+
+    const float* out = flash.out;
+    const float length = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    if (!current || !current_is_main || flash.age < 0.0f || flash.age >= 1.0f || !(length > 0.0f))
+        return;
+    float axes[3][3];
+    for (int k = 0; k < 3; k++)
+        axes[2][k] = out[k] / length;
+    const float* z = axes[2];
+    const float helper[3]{ fabsf(z[1]) < 0.9f ? 0.0f : 1.0f, fabsf(z[1]) < 0.9f ? 1.0f : 0.0f, 0.0f };
+    float side = 0.0f;
+    for (int k = 0; k < 3; k++) {
+        axes[0][k] = helper[(k + 1) % 3] * z[(k + 2) % 3] - helper[(k + 2) % 3] * z[(k + 1) % 3];
+        side += axes[0][k] * axes[0][k];
+    }
+    for (int k = 0; k < 3; k++)
+        axes[0][k] /= sqrtf(side);
+    for (int k = 0; k < 3; k++)
+        axes[1][k] = z[(k + 1) % 3] * axes[0][(k + 2) % 3] - z[(k + 2) % 3] * axes[0][(k + 1) % 3];
+
+    const float* s = model_to_screen;
+    Flame box{};
+    for (int column = 0; column < 4; column++) {
+        for (int row = 0; row < 3; row++)
+            box.to_screen[row * 4 + column] = axes[row][0] * s[column] + axes[row][1] * s[4 + column] + axes[row][2] * s[8 + column];
+        box.to_screen[12 + column] = flash.place[0] * s[column] + flash.place[1] * s[4 + column] + flash.place[2] * s[8 + column] + s[12 + column];
+    }
+    for (int row = 0; row < 3; row++)
+        for (int k = 0; k < 3; k++)
+            box.eye[row] += (eye[k] - flash.place[k]) * axes[row][k];
+    memcpy(box.tint, flash.tint, sizeof(box.tint));
+    const float pixel = Pixel_At(s, flash.place);
+    const float radius = max(flash.radius, pixel * 6.0f);
+    // One depth for the whole flash, that of its nearest point. The sides of the box reach back behind what was hit,
+    // which would cut the flash off along the box's edge.
+    float* m = box.to_screen;
+    const float steep = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
+    if (steep > 0.0f) {
+        const float a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / steep, b = m[14] - a * m[15];
+        const float depth = a + b / max(m[15] - radius * sqrtf(steep), 1.0f);
+        for (int row = 0; row < 4; row++)
+            m[row * 4 + 2] = m[row * 4 + 3] * depth;
+    }
+    box.time = Seconds();
+    box.size[0] = radius;
+    box.thrust = flash.age;
+    box.burner = (float)flash.style;
+    box.seed = flash.seed;
+    box.pad0 = 1.0f;
+    for (int i = 0; i < 3; i++) {
+        box.box_high[i] = radius + pixel * 3.0f;
+        box.box_low[i] = -box.box_high[i];
+    }
+    current->flashes.push_back(box);
+
+    static const float fire[3]{ 1.0f, 0.6f, 0.3f };
+    const float left = 1.0f - flash.age;
+    const float lamp[3]{ flash.place[0] + z[0] * flash.radius * 0.3f, flash.place[1] + z[1] * flash.radius * 0.3f, flash.place[2] + z[2] * flash.radius * 0.3f };
+    Add_Light(s, lamp, flash.radius * 2.5f, flash.style == SPACE3D_FLASH_SHIELD ? flash.tint : fire, 1.3f * left * left);
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
+
+    if (!current || !current_is_main || !(from.size[0] > 0.0f) || !(from.size[1] > 0.0f))
+        return;
     Flame flame{};
     const float* s = from.model_to_screen;
     memcpy(flame.to_screen, s, sizeof(flame.to_screen));
@@ -1776,7 +1928,7 @@ void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
         flame.eye[i] = from.eye[i] - from.place[i];
         flame.tint[i] = from.tint[i];
     }
-    flame.time = (float)(now.QuadPart % (rate.QuadPart * 600)) / (float)rate.QuadPart;
+    flame.time = Seconds();
     flame.size[0] = from.size[0];
     flame.size[1] = from.size[1];
     flame.thrust = from.thrust;
@@ -1810,13 +1962,14 @@ void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
 
 // A streak through the points, turned to the camera everywhere.
 //____________________________________________________________________________________________________
-void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3]) {
+static void Add_Ribbon(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3], bool is_smoke) {
 
     if (!current || !current_is_main || count < 2 || current->vertices.size() + count * 6 > MAX_VERTICES)
         return;
     Trail trail{};
     memcpy(trail.to_screen, model_to_screen, sizeof(trail.to_screen));
     trail.first = (UINT)current->vertices.size();
+    trail.is_smoke = is_smoke;
 
     Vertex left[2], right[2];
     for (int i = 0; i < count; i++) {
@@ -1842,6 +1995,10 @@ void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], cons
             right[1].position[k] = at[k] + step;
             left[1].normal[k] = right[1].normal[k] = tint[k];
         }
+        if (is_smoke) {
+            left[1].normal[0] = right[1].normal[0] = points[i].along;
+            left[1].normal[1] = right[1].normal[1] = points[i].age;
+        }
         if (i)
             for (const Vertex& vertex : { left[0], right[0], left[1], left[1], right[0], right[1] })
                 current->vertices.push_back(vertex);
@@ -1850,6 +2007,19 @@ void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], cons
     }
     trail.count = (UINT)current->vertices.size() - trail.first;
     current->trails.push_back(trail);
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3]) {
+    Add_Ribbon(model_to_screen, eye, points, count, tint, false);
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Smoke(const float to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, float seed) {
+    const float numbers[3]{ 0.0f, 0.0f, seed };
+    Add_Ribbon(to_screen, eye, points, count, numbers, true);
 }
 
 

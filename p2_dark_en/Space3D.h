@@ -48,7 +48,30 @@ struct SPACE3D_FLAME {
     float tint[3];
     bool is_main;                   // a small one is left out when far away, and lights nothing
 };
-struct SPACE3D_TRAIL_POINT { float place[3]; float width; float strength; };
+// The last two only for smoke: distance from a fixed point on its way, and age from 0 to 1.
+struct SPACE3D_TRAIL_POINT { float place[3]; float width; float strength; float along; float age; };
+// A laser bolt in the axes of its model, z backwards along its flight.
+struct SPACE3D_BOLT {
+    float radius;                   // of the hot core
+    float half;                     // half its length
+    float gap;                      // half the distance between the two of a twin bolt, 0 for a single one
+    float style;                    // 0 bolt, 1 crackling, 2 plasma
+    float tint[3];
+};
+enum SPACE3D_FLASH_STYLE { SPACE3D_FLASH_HULL, SPACE3D_FLASH_SHIELD, SPACE3D_FLASH_MUZZLE, SPACE3D_FLASH_WARHEAD };
+struct SPACE3D_FLASH {
+    float place[3];
+    float out[3];                   // away from what was hit, any length
+    float radius;
+    float age;                      // 0 to 1
+    SPACE3D_FLASH_STYLE style;
+    float tint[3];
+    float seed;                     // 0 to 1
+};
+bool Space3D_Is_Main();             // between the start and end of the main scene
+void Space3D_Add_Bolt(const float model_to_screen[16], const float eye[3], const SPACE3D_BOLT& bolt, float seed, bool gives_light);
+void Space3D_Add_Flash(const float model_to_screen[16], const float eye[3], const SPACE3D_FLASH& flash);
+void Space3D_Add_Smoke(const float to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, float seed);
 void Space3D_Eye(const float* model_to_view, float eye[3]);
 void Space3D_Add_Flame(const SPACE3D_FLAME& flame);
 void Space3D_Add_Trail(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3]);

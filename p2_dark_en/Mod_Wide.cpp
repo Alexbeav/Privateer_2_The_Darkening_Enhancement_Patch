@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 25
+#define EFFECTS_BUILD 26
 #endif
 #include "Mod_Effects.h"
 
@@ -198,8 +198,10 @@ void Wide_3D_Scene_Begin(bool is_main, bool in_between) {
 
 //________________________________________
 void Wide_3D_Scene_End(bool in_between) {
-    if (Wide_3D_Is_On())
-        Space3D_Scene_End(in_between ? Smooth_Colour() : wide_colour);
+    if (!Wide_3D_Is_On())
+        return;
+    Effects_Scene_End();
+    Space3D_Scene_End(in_between ? Smooth_Colour() : wide_colour);
 }
 
 
@@ -223,10 +225,12 @@ bool Wide_3D_Show(const BYTE* hud, bool in_between) {
 
 // Called for every model BRender is about to draw, with its camera and light values set.
 //_________________________________________________________________________________________
-static void __cdecl Wide_3D_Model(const BYTE* model, const BYTE* material, BOOL use_custom) {
+static void __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BYTE* material, BOOL use_custom) {
 
     // Models with their own drawing function come here again from inside it.
     if (!Wide_3D_Is_On() || (use_custom && (model[0x1C] & 0x20)))
+        return;
+    if (Effects_Draw_Shot(actor))
         return;
     SPACE3D_VIEW view;
     view.model_to_view = (const float*)0x55D6E8;
@@ -248,8 +252,9 @@ static void __declspec(naked) draw_model_hook(void) {
         push dword ptr ss:[esp + 0x28]
         push ebx
         push edx
+        push eax
         call Wide_3D_Model
-        add esp, 0xC
+        add esp, 0x10
         popad
 
         //re-insert original code

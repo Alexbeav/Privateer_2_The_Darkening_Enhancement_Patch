@@ -303,6 +303,18 @@
       <ShaderType>Pixel</ShaderType>
       <ShaderModel>5.0</ShaderModel>
     </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Bolt.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Flash.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Smoke.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
     <FxCompile Include="shaders\PS_Space3D_Sky_Bake.hlsl">
       <ShaderType>Pixel</ShaderType>
       <ShaderModel>5.0</ShaderModel>
@@ -356,6 +368,7 @@
     <None Include="shaders\shaderPixel_Main.hlsli" />
     <None Include="shaders\Space3D.hlsli" />
     <None Include="shaders\Space3D_Trail.hlsli" />
+    <None Include="shaders\Space3D_Weapon.hlsli" />
     <None Include="shaders\Space3D_Sky.hlsli" />
     <None Include="shaders\Space3D_Screen.hlsli" />
     <None Include="shaders\shaderVertex_Main.hlsli" />

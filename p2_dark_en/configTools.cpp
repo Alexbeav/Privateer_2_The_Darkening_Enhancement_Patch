@@ -97,6 +97,7 @@ static BOOL Build_Config() {
     config_stream << "ENGINE_GLOW=" << CONFIG_SPACE_ENGINE_GLOW << endl;
     config_stream << "NEW_SKY=" << CONFIG_SPACE_NEW_SKY << endl;
     config_stream << "NEW_SUN=" << CONFIG_SPACE_NEW_SUN << endl;
+    config_stream << "NEW_WEAPONS=" << CONFIG_SPACE_NEW_WEAPONS << endl;
     config_stream << "ALT_FLIGHT_MODE" << CONFIG_SPACE_ALT_FLIGHT_MODE << endl;
     config_stream << "ROTATION_SPEED_KEY_REVERSE_ACTION" << CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION << endl;
     config_stream << "MAX_SPEED_AFTER_AFTERBURNER_JUMPING=" << CONFIG_SPACE_MAX_SPEED_AFTER_AFTERBURNER_JUMPING << endl;
@@ -260,6 +261,8 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"NEW_SKY", val);
     val = ConfigReadInt(L"SPACE", L"NEW_SUN", CONFIG_SPACE_NEW_SUN);
     ConfigWriteInt(L"SPACE", L"NEW_SUN", val);
+    val = ConfigReadInt(L"SPACE", L"NEW_WEAPONS", CONFIG_SPACE_NEW_WEAPONS);
+    ConfigWriteInt(L"SPACE", L"NEW_WEAPONS", val);
     val = ConfigReadInt(L"SPACE", L"ALT_FLIGHT_MODE", CONFIG_SPACE_ALT_FLIGHT_MODE);
     ConfigWriteInt(L"SPACE", L"ALT_FLIGHT_MODE", val);
     val = ConfigReadInt(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION);
