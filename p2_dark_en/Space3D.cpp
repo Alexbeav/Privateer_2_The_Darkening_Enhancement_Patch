@@ -1,0 +1,1453 @@
+// Draws the 3D part of the space view with the graphics card, in full colour.
+//
+// The game's own renderer still runs. Its 8-bit picture is only used for what is drawn before, between and after the
+// ships: stars, dust, target markers, lens flares. Comparing the picture before and after each step finds those
+// pixels. The ships, planets and stations in it are left out and drawn again here from the same models, materials,
+// lights and camera.
+
+#include "Space3D.h"
+#include "SurfaceMaps.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <algorithm>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include "shaders\compiled_h\VS_Space3D.h"
+#include "shaders\compiled_h\PS_Space3D.h"
+#include "shaders\compiled_h\VS_Space3D_Layer.h"
+#include "shaders\compiled_h\PS_Space3D_Layer.h"
+#include "shaders\compiled_h\VS_Space3D_Shadow.h"
+#include "shaders\compiled_h\PS_Space3D_Modern.h"
+#include "shaders\compiled_h\PS_Space3D_Surface.h"
+#include "shaders\compiled_h\PS_Space3D_Occlusion.h"
+#include "shaders\compiled_h\PS_Space3D_Darken.h"
+#include "shaders\compiled_h\PS_Space3D_Shrink.h"
+#include "shaders\compiled_h\PS_Space3D_Grow.h"
+#include "shaders\compiled_h\PS_Space3D_Finish.h"
+
+// br_model
+#define MODEL_VERTICES 0x4C
+#define MODEL_VERTEX_COUNT 0x44
+#define MODEL_GROUP_COUNT 0x50
+#define MODEL_GROUPS 0x54
+// br_face_group, 12 bytes: material, faces, face count
+#define GROUP_SIZE 12
+#define FACE_SIZE 0x24
+#define VERTEX_SIZE 0x28
+#define VERTEX_UV 0x0C
+#define VERTEX_NORMAL 0x1C
+// br_material
+#define MATERIAL_SURFACE 0x0C
+#define MATERIAL_FLAGS 0x1C
+#define MATERIAL_MAP_TRANSFORM 0x20
+#define MATERIAL_INDEX_BASE 0x38
+#define MATERIAL_INDEX_RANGE 0x39
+#define MATERIAL_COLOUR_MAP 0x3C
+#define MATERIAL_SHADE_TABLE 0x44
+#define MATERIAL_LIT 0x1
+#define MATERIAL_TWO_SIDED 0x1000
+#define MATERIAL_ALWAYS_VISIBLE 0x800
+// br_pixelmap
+#define MAP_PIXELS 0x04
+#define MAP_ROW_BYTES 0x10
+#define MAP_TYPE 0x12
+#define MAP_BASE_X 0x14
+#define MAP_BASE_Y 0x16
+#define MAP_WIDTH 0x18
+#define MAP_HEIGHT 0x1A
+#define MAP_TYPE_INDEX_8 3
+// br_active_light, and the br_light it points to at +0x50
+#define LIGHT_SIZE 0x54
+#define LIGHT_TYPE 0x4C
+#define LIGHT_SOURCE 0x50
+
+#define MAX_LIGHTS 8
+#define MAX_VERTICES 3000000
+#define SAMPLES 4
+// The shadow map holds one ship in its first quarter and 12 smaller ones in the rest.
+#define SHADOW_SIZE 4096
+#define SHADOW_SHIPS 13
+#define GLOW_SIZES 5
+#define MAX_POINT_LIGHTS 8
+
+namespace {
+
+struct Vertex {
+    float position[3];
+    float uv[2];
+    float normal[3];
+};
+
+struct Light {
+    float position[3];
+    float type;
+    float direction[3];
+    float intensity;
+    float attenuation[3];
+    float pad;
+    float cos_outer;
+    float cos_inner;
+    float pad2[2];
+};
+
+// Same layout as the Draw buffer in Space3D.hlsli
+struct Constants {
+    float to_screen[16];
+    float to_view[4][4];
+    float surface[4];
+    float texture_size[2];
+    float shade_base;
+    float shade_range;
+    float map_u[4];
+    float map_v[4];
+    UINT has_texture;
+    UINT has_shade;
+    UINT is_lit;
+    UINT light_count;
+    Light lights[MAX_LIGHTS];
+    float shadow_u[4];
+    float shadow_v[4];
+    float shadow_z[4];
+    float shadow_area[4];
+    float shadow_texel;
+    UINT has_shadow;
+    UINT main_light;
+    UINT is_main;
+};
+
+struct Point_Light {
+    float position[3];
+    float reach;
+    float colour[3];
+    float pad;
+};
+
+struct Scene_Constants {
+    Point_Light points[MAX_POINT_LIGHTS];
+    UINT point_count;
+    UINT has_mirrors;
+    UINT pad[2];
+};
+
+// Same layout as Space3D_Screen.hlsli
+struct Screen_Constants {
+    float size[2];
+    float source_texel[2];
+    float scale[2];
+    float depth_a;
+    float depth_b;
+    float amount;
+    UINT is_first;
+    float pad[2];
+};
+
+// How the camera turns view into screen: x * scale[0], y * scale[1], z * depth_a + depth_b.
+struct Lens {
+    float scale[2];
+    float depth_a;
+    float depth_b;
+};
+
+// One model the game drew, for its shadows.
+struct Ship {
+    float centre[3];
+    float radius;
+    float to_light[3];
+    UINT first_draw;
+    UINT last_draw;
+};
+
+struct Layer_Constants {
+    float left_top[2];
+    float scale[2];
+    float layer_size[2];
+    UINT is_bottom;
+    UINT keeps_glow;
+};
+
+struct Image {
+    std::vector<BYTE> pixels;
+    UINT width = 0;
+    UINT height = 0;
+    ID3D11ShaderResourceView* view = nullptr;
+};
+
+// The pictures a mod gives one texture.
+struct Surface {
+    std::shared_ptr<SURFACE_FILES> files;
+    ID3D11ShaderResourceView* view[SURFACE_MAPS]{};
+    int next = 0;                   // the next one to give to the graphics card
+};
+
+struct Draw {
+    Constants constants;
+    UINT first;
+    UINT count;
+    uint64_t texture;
+    uint64_t shade;
+    bool two_sided;
+    bool mirrored;
+    bool is_main;
+    bool is_sprite;
+};
+
+// The last one found, for pictures with nothing but explosions.
+Lens last_lens{};
+
+struct Picture {
+    std::vector<Vertex> vertices;
+    std::vector<Draw> draws;
+    std::vector<Ship> ships;
+    std::vector<Point_Light> points;    // position still on the screen: x, y, w
+    Lens lens{};
+    bool has_lens = false;          // found in this picture
+    // The 8-bit picture before and after the distant scene, and before and after the main one.
+    std::vector<BYTE> step[4];
+    bool has_distant = false;
+    bool has_main = false;
+    UINT width = 0;
+    UINT height = 0;
+
+    void Clear() {
+        vertices.clear();
+        draws.clear();
+        ships.clear();
+        points.clear();
+        has_lens = false;
+        lens = last_lens;
+        has_distant = has_main = false;
+    }
+};
+
+struct Seen_Map {
+    uint64_t key;
+    UINT frame;
+};
+
+Picture pictures[SPACE3D_PICTURES];
+Picture* current = nullptr;
+bool current_is_main = false;
+
+std::unordered_map<uint64_t, Image> images;
+std::unordered_map<const BYTE*, Seen_Map> seen_maps;
+UINT frame_number = 1;
+bool modern = false;
+bool has_surfaces = false;
+std::unordered_map<uint64_t, Surface> surfaces;     // by the texture they replace
+
+UINT stat_pictures = 0;
+UINT stat_skipped = 0;
+double stat_ms = 0.0;
+
+template <typename T> T Read(const BYTE* from, int offset) {
+    T value;
+    memcpy(&value, from + offset, sizeof(T));
+    return value;
+}
+
+template <typename T> void Free(T*& object) {
+    if (object)
+        object->Release();
+    object = nullptr;
+}
+
+struct Gpu {
+    ID3D11Device* device = nullptr;
+    ID3DDeviceContextState* state = nullptr;
+    ID3D11VertexShader* vs_model = nullptr;
+    ID3D11PixelShader* ps_model = nullptr;
+    ID3D11VertexShader* vs_layer = nullptr;
+    ID3D11PixelShader* ps_layer = nullptr;
+    ID3D11InputLayout* input = nullptr;
+    ID3D11Buffer* constants = nullptr;
+    ID3D11Buffer* layer_constants = nullptr;
+    ID3D11Buffer* vertices = nullptr;
+    UINT vertex_capacity = 0;
+    ID3D11RasterizerState* cull[2]{};
+    ID3D11RasterizerState* no_cull = nullptr;
+    ID3D11DepthStencilState* depth_on = nullptr;
+    ID3D11DepthStencilState* depth_off = nullptr;
+    ID3D11Texture2D* colour = nullptr;
+    ID3D11RenderTargetView* colour_view = nullptr;
+    ID3D11Texture2D* depth = nullptr;
+    ID3D11DepthStencilView* depth_view = nullptr;
+    D3D11_TEXTURE2D_DESC target{};
+    ID3D11Texture2D* layer[4]{};
+    ID3D11ShaderResourceView* layer_view[4]{};
+    UINT layer_width[4]{};
+    UINT layer_height[4]{};
+    bool failed = false;
+
+    // For the newer lighting.
+    bool has_modern = false;
+    ID3D11VertexShader* vs_shadow = nullptr;
+    ID3D11PixelShader* ps_modern = nullptr;
+    ID3D11PixelShader* ps_surface = nullptr;
+    ID3D11PixelShader* ps_occlusion = nullptr;
+    ID3D11PixelShader* ps_darken = nullptr;
+    ID3D11PixelShader* ps_shrink = nullptr;
+    ID3D11PixelShader* ps_grow = nullptr;
+    ID3D11PixelShader* ps_finish = nullptr;
+    ID3D11Buffer* scene_constants = nullptr;
+    ID3D11Buffer* screen_constants = nullptr;
+    ID3D11SamplerState* samplers[3]{};
+    ID3D11BlendState* multiply = nullptr;
+    ID3D11BlendState* add = nullptr;
+    ID3D11Texture2D* shadow = nullptr;
+    ID3D11DepthStencilView* shadow_depth = nullptr;
+    ID3D11ShaderResourceView* shadow_view = nullptr;
+    ID3D11ShaderResourceView* depth_picture = nullptr;
+    ID3D11Texture2D* resolved = nullptr;
+    ID3D11ShaderResourceView* resolved_view = nullptr;
+    ID3D11Texture2D* closed = nullptr;
+    ID3D11RenderTargetView* closed_target = nullptr;
+    ID3D11ShaderResourceView* closed_view = nullptr;
+    ID3D11Texture2D* glow[GLOW_SIZES]{};
+    ID3D11RenderTargetView* glow_target[GLOW_SIZES]{};
+    ID3D11ShaderResourceView* glow_view[GLOW_SIZES]{};
+} gpu;
+
+
+//_____________________________________________________________________________________
+uint64_t Hash_Pixels(const BYTE* pixels, int row_bytes, UINT width, UINT height) {
+
+    uint64_t hash = 0x9E3779B97F4A7C15ull ^ ((uint64_t)width << 32 | height);
+    for (UINT y = 0; y < height; y++) {
+        const BYTE* row = pixels + (int)y * row_bytes;
+        UINT x = 0;
+        for (; x + 8 <= width; x += 8)
+            hash = (hash ^ Read<uint64_t>(row, (int)x)) * 0x100000001B3ull, hash ^= hash >> 29;
+        for (; x < width; x++)
+            hash = (hash ^ row[x]) * 0x100000001B3ull;
+    }
+    return hash | 1;
+}
+
+
+//_____________________________________________________________________________________
+// Keeps a copy of a pixelmap, found again by its contents. The game reuses memory and swaps pixels for animations.
+uint64_t Get_Image(const BYTE* map) {
+
+    if (!map || map[MAP_TYPE] != MAP_TYPE_INDEX_8)
+        return 0;
+    const int row_bytes = Read<short>(map, MAP_ROW_BYTES);
+    const UINT width = Read<WORD>(map, MAP_WIDTH), height = Read<WORD>(map, MAP_HEIGHT);
+    const BYTE* pixels = Read<const BYTE*>(map, MAP_PIXELS);
+    if (!pixels || !width || !height || width > 4096 || height > 4096)
+        return 0;
+    pixels += row_bytes * Read<WORD>(map, MAP_BASE_Y) + Read<WORD>(map, MAP_BASE_X);
+
+    auto seen = seen_maps.find(pixels);
+    if (seen != seen_maps.end() && seen->second.frame == frame_number)
+        return seen->second.key;
+
+    const uint64_t hash = Hash_Pixels(pixels, row_bytes, width, height);
+    Image& image = images[hash];
+    if (image.pixels.empty()) {
+        image.width = width;
+        image.height = height;
+        image.pixels.resize(width * height);
+        for (UINT y = 0; y < height; y++)
+            memcpy(&image.pixels[y * width], pixels + (int)y * row_bytes, width);
+    }
+    seen_maps[pixels] = { hash, frame_number };
+    return hash;
+}
+
+
+// The strongest light from one direction, the only kind with shadows. MAX_LIGHTS if there is none.
+//____________________________________________________________
+UINT Main_Light(const Constants& c) {
+    UINT best = MAX_LIGHTS;
+    for (UINT i = 0; i < c.light_count; i++)
+        if (c.lights[i].type == 1.0f && c.lights[i].intensity > 0.0f && (best == MAX_LIGHTS || c.lights[i].intensity > c.lights[best].intensity))
+            best = i;
+    return best;
+}
+
+
+//____________________________________________________________
+int Read_Lights(const SPACE3D_VIEW& view, Light* lights) {
+
+    int count = 0;
+    for (int list = 0; list < 2; list++) {
+        for (int i = 0; i < view.light_count[list] && count < MAX_LIGHTS; i++) {
+            const BYTE* from = view.lights[list] + i * LIGHT_SIZE;
+            const BYTE* source = Read<const BYTE*>(from, LIGHT_SOURCE);
+            if (!source)
+                continue;
+            Light& light = lights[count++];
+            light.intensity = Read<float>(from, 0);
+            memcpy(light.position, from + 4, 12);
+            memcpy(light.direction, from + 16, 12);
+            light.type = (float)Read<UINT>(from, LIGHT_TYPE);
+            memcpy(light.attenuation, source + 0x0C, 12);
+            light.cos_outer = Read<float>(from, 0x40);
+            light.cos_inner = Read<float>(from, 0x44);
+        }
+    }
+    return count;
+}
+
+
+//_____________________________________________________________________________________________
+bool Create_Buffer(UINT size, UINT bind, ID3D11Buffer** out) {
+    D3D11_BUFFER_DESC desc{ size, D3D11_USAGE_DYNAMIC, bind, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+    return SUCCEEDED(gpu.device->CreateBuffer(&desc, nullptr, out));
+}
+
+
+//___________________________________________________________________________
+bool Fill_Buffer(ID3D11DeviceContext* context, ID3D11Buffer* buffer, const void* data, size_t size) {
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(context->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return false;
+    memcpy(mapped.pData, data, size);
+    context->Unmap(buffer, 0);
+    return true;
+}
+
+
+//____________________________________
+bool Create_Modern_Objects(ID3D11Device* device) {
+
+    if (FAILED(device->CreateVertexShader(pVS_Space3D_Shadow_mem, sizeof(pVS_Space3D_Shadow_mem), nullptr, &gpu.vs_shadow)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Modern_mem, sizeof(pPS_Space3D_Modern_mem), nullptr, &gpu.ps_modern)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Surface_mem, sizeof(pPS_Space3D_Surface_mem), nullptr, &gpu.ps_surface)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Occlusion_mem, sizeof(pPS_Space3D_Occlusion_mem), nullptr, &gpu.ps_occlusion)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Darken_mem, sizeof(pPS_Space3D_Darken_mem), nullptr, &gpu.ps_darken)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Shrink_mem, sizeof(pPS_Space3D_Shrink_mem), nullptr, &gpu.ps_shrink)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Grow_mem, sizeof(pPS_Space3D_Grow_mem), nullptr, &gpu.ps_grow)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Finish_mem, sizeof(pPS_Space3D_Finish_mem), nullptr, &gpu.ps_finish)) ||
+        !Create_Buffer(sizeof(Scene_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.scene_constants) ||
+        !Create_Buffer(sizeof(Screen_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.screen_constants))
+        return false;
+
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    sampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    sampler.ComparisonFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    if (FAILED(device->CreateSamplerState(&sampler, &gpu.samplers[0])))
+        return false;
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    if (FAILED(device->CreateSamplerState(&sampler, &gpu.samplers[1])))
+        return false;
+    sampler.AddressU = sampler.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    sampler.Filter = D3D11_FILTER_ANISOTROPIC;
+    sampler.MaxAnisotropy = 8;
+    if (FAILED(device->CreateSamplerState(&sampler, &gpu.samplers[2])))
+        return false;
+
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = D3D11_BLEND_ZERO;
+    to.DestBlend = D3D11_BLEND_SRC_COLOR;
+    to.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    to.DestBlendAlpha = D3D11_BLEND_ONE;
+    to.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(device->CreateBlendState(&blend, &gpu.multiply)))
+        return false;
+    to.SrcBlend = to.DestBlend = D3D11_BLEND_ONE;
+    if (FAILED(device->CreateBlendState(&blend, &gpu.add)))
+        return false;
+
+    D3D11_TEXTURE2D_DESC desc{ SHADOW_SIZE, SHADOW_SIZE, 1, 1, DXGI_FORMAT_R16_TYPELESS, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    D3D11_DEPTH_STENCIL_VIEW_DESC depth{ DXGI_FORMAT_D16_UNORM, D3D11_DSV_DIMENSION_TEXTURE2D };
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{ DXGI_FORMAT_R16_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D };
+    view.Texture2D.MipLevels = 1;
+    return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &gpu.shadow)) &&
+        SUCCEEDED(device->CreateDepthStencilView(gpu.shadow, &depth, &gpu.shadow_depth)) &&
+        SUCCEEDED(device->CreateShaderResourceView(gpu.shadow, &view, &gpu.shadow_view));
+}
+
+
+//____________________________________
+bool Create_Device_Objects(ID3D11Device* device) {
+
+    gpu.device = device;
+    ID3D11Device1* device1 = nullptr;
+    if (FAILED(device->QueryInterface(__uuidof(ID3D11Device1), (void**)&device1)))
+        return false;
+    // Its own set of drawing states, so the patch's other drawing is not disturbed.
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    HRESULT result = device1->CreateDeviceContextState(device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0,
+        &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &gpu.state);
+    device1->Release();
+    if (FAILED(result))
+        return false;
+
+    const D3D11_INPUT_ELEMENT_DESC elements[]{
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    };
+    if (FAILED(device->CreateVertexShader(pVS_Space3D_mem, sizeof(pVS_Space3D_mem), nullptr, &gpu.vs_model)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_mem, sizeof(pPS_Space3D_mem), nullptr, &gpu.ps_model)) ||
+        FAILED(device->CreateVertexShader(pVS_Space3D_Layer_mem, sizeof(pVS_Space3D_Layer_mem), nullptr, &gpu.vs_layer)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Layer_mem, sizeof(pPS_Space3D_Layer_mem), nullptr, &gpu.ps_layer)) ||
+        FAILED(device->CreateInputLayout(elements, 3, pVS_Space3D_mem, sizeof(pVS_Space3D_mem), &gpu.input)) ||
+        !Create_Buffer(sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.constants) ||
+        !Create_Buffer(sizeof(Layer_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.layer_constants))
+        return false;
+
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.DepthClipEnable = TRUE;
+    raster.MultisampleEnable = TRUE;
+    raster.FrontCounterClockwise = TRUE;
+    raster.CullMode = D3D11_CULL_NONE;
+    if (FAILED(device->CreateRasterizerState(&raster, &gpu.no_cull)))
+        return false;
+    // A mirrored model turns its faces the other way round.
+    raster.CullMode = D3D11_CULL_BACK;
+    if (FAILED(device->CreateRasterizerState(&raster, &gpu.cull[0])))
+        return false;
+    raster.FrontCounterClockwise = FALSE;
+    if (FAILED(device->CreateRasterizerState(&raster, &gpu.cull[1])))
+        return false;
+
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    if (FAILED(device->CreateDepthStencilState(&depth, &gpu.depth_off)))
+        return false;
+    depth.DepthEnable = TRUE;
+    depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    if (FAILED(device->CreateDepthStencilState(&depth, &gpu.depth_on)))
+        return false;
+    gpu.has_modern = Create_Modern_Objects(device);
+    return true;
+}
+
+
+//_____________________________________________________
+bool Create_Picture(UINT width, UINT height, DXGI_FORMAT format, ID3D11Texture2D** texture, ID3D11RenderTargetView** target, ID3D11ShaderResourceView** view) {
+    D3D11_TEXTURE2D_DESC desc{ width, height, 1, 1, format, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    return SUCCEEDED(gpu.device->CreateTexture2D(&desc, nullptr, texture)) &&
+        (!target || SUCCEEDED(gpu.device->CreateRenderTargetView(*texture, nullptr, target))) &&
+        SUCCEEDED(gpu.device->CreateShaderResourceView(*texture, nullptr, view));
+}
+
+
+//_____________________________________________________
+void Free_Pictures() {
+    Free(gpu.colour_view);
+    Free(gpu.colour);
+    Free(gpu.depth_picture);
+    Free(gpu.depth_view);
+    Free(gpu.depth);
+    Free(gpu.resolved_view);
+    Free(gpu.resolved);
+    Free(gpu.closed_view);
+    Free(gpu.closed_target);
+    Free(gpu.closed);
+    for (int i = 0; i < GLOW_SIZES; i++) {
+        Free(gpu.glow_view[i]);
+        Free(gpu.glow_target[i]);
+        Free(gpu.glow[i]);
+    }
+}
+
+
+//_____________________________________________________
+bool Prepare_Target(const D3D11_TEXTURE2D_DESC& target) {
+
+    if (gpu.colour && gpu.target.Width == target.Width && gpu.target.Height == target.Height && gpu.target.Format == target.Format)
+        return true;
+    Free_Pictures();
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = target.Width;
+    desc.Height = target.Height;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = target.Format;
+    desc.SampleDesc.Count = SAMPLES;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(gpu.device->CreateTexture2D(&desc, nullptr, &gpu.colour)) ||
+        FAILED(gpu.device->CreateRenderTargetView(gpu.colour, nullptr, &gpu.colour_view)))
+        return false;
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_DEPTH_STENCIL_VIEW_DESC depth{ DXGI_FORMAT_D32_FLOAT, D3D11_DSV_DIMENSION_TEXTURE2DMS };
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{ DXGI_FORMAT_R32_FLOAT, D3D11_SRV_DIMENSION_TEXTURE2DMS };
+    if (FAILED(gpu.device->CreateTexture2D(&desc, nullptr, &gpu.depth)) ||
+        FAILED(gpu.device->CreateDepthStencilView(gpu.depth, &depth, &gpu.depth_view)))
+        return false;
+
+    if (gpu.has_modern) {
+        bool ok = SUCCEEDED(gpu.device->CreateShaderResourceView(gpu.depth, &view, &gpu.depth_picture)) &&
+            Create_Picture(target.Width, target.Height, target.Format, &gpu.resolved, nullptr, &gpu.resolved_view) &&
+            Create_Picture(target.Width, target.Height, DXGI_FORMAT_R16G16_FLOAT, &gpu.closed, &gpu.closed_target, &gpu.closed_view);
+        for (int i = 0; ok && i < GLOW_SIZES; i++)
+            ok = Create_Picture(max(target.Width >> (i + 1), 1u), max(target.Height >> (i + 1), 1u), DXGI_FORMAT_R16G16B16A16_FLOAT, &gpu.glow[i], &gpu.glow_target[i], &gpu.glow_view[i]);
+        gpu.has_modern = ok;
+    }
+    gpu.target = target;
+    return true;
+}
+
+
+//________________________________________________________________________________________________
+// Uploads "now". With "before", only what differs from it.
+bool Upload_Layer(ID3D11DeviceContext* context, int slot, const BYTE* now, const BYTE* before, UINT width, UINT height) {
+
+    if (!gpu.layer[slot] || gpu.layer_width[slot] != width || gpu.layer_height[slot] != height) {
+        Free(gpu.layer_view[slot]);
+        Free(gpu.layer[slot]);
+        D3D11_TEXTURE2D_DESC desc{ width, height, 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0 };
+        if (FAILED(gpu.device->CreateTexture2D(&desc, nullptr, &gpu.layer[slot])) ||
+            FAILED(gpu.device->CreateShaderResourceView(gpu.layer[slot], nullptr, &gpu.layer_view[slot])))
+            return false;
+        gpu.layer_width[slot] = width;
+        gpu.layer_height[slot] = height;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(context->Map(gpu.layer[slot], 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return false;
+    for (UINT y = 0; y < height; y++) {
+        BYTE* to = (BYTE*)mapped.pData + y * mapped.RowPitch;
+        const BYTE* from = now + y * width;
+        if (!before) {
+            memcpy(to, from, width);
+            continue;
+        }
+        const BYTE* old = before + y * width;
+        for (UINT x = 0; x < width; x++)
+            to[x] = from[x] & (BYTE)-(from[x] != old[x]);
+    }
+    context->Unmap(gpu.layer[slot], 0);
+    return true;
+}
+
+
+//______________________________________________________________________________________________________________
+void Draw_Layer(ID3D11DeviceContext* context, int slot, bool is_bottom, UINT left, UINT width, bool keeps_glow = false) {
+
+    Layer_Constants constants{};
+    constants.left_top[0] = (float)left;
+    constants.scale[0] = (float)gpu.layer_width[slot] / width;
+    constants.scale[1] = (float)gpu.layer_height[slot] / gpu.target.Height;
+    constants.layer_size[0] = (float)gpu.layer_width[slot];
+    constants.layer_size[1] = (float)gpu.layer_height[slot];
+    constants.is_bottom = is_bottom;
+    constants.keeps_glow = keeps_glow;
+    if (!Fill_Buffer(context, gpu.layer_constants, &constants, sizeof(constants)))
+        return;
+
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(gpu.vs_layer, nullptr, 0);
+    context->PSSetShader(gpu.ps_layer, nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, &gpu.layer_constants);
+    context->PSSetShaderResources(0, 1, &gpu.layer_view[slot]);
+    context->RSSetState(gpu.no_cull);
+    context->OMSetDepthStencilState(gpu.depth_off, 0);
+    context->Draw(3, 0);
+}
+
+
+//_________________________________________________
+ID3D11ShaderResourceView* Get_View(uint64_t key) {
+
+    auto found = images.find(key);
+    if (found == images.end())
+        return nullptr;
+    Image& image = found->second;
+    if (!image.view) {
+        D3D11_TEXTURE2D_DESC desc{ image.width, image.height, 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+        D3D11_SUBRESOURCE_DATA data{ image.pixels.data(), image.width, 0 };
+        ID3D11Texture2D* texture = nullptr;
+        if (SUCCEEDED(gpu.device->CreateTexture2D(&desc, &data, &texture))) {
+            gpu.device->CreateShaderResourceView(texture, nullptr, &image.view);
+            texture->Release();
+        }
+    }
+    return image.view;
+}
+
+
+//_________________________________________________
+ID3D11ShaderResourceView* Create_Surface_View(const SURFACE_PICTURE& picture, DXGI_FORMAT format) {
+
+    D3D11_TEXTURE2D_DESC desc{ picture.width, picture.height, (UINT)picture.sizes.size(), 1, format, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    std::vector<D3D11_SUBRESOURCE_DATA> data;
+    UINT width = picture.width;
+    for (const auto& size : picture.sizes) {
+        data.push_back({ size.data(), width * 4, 0 });
+        width = max(width / 2, 1u);
+    }
+    ID3D11Texture2D* texture = nullptr;
+    ID3D11ShaderResourceView* view = nullptr;
+    if (SUCCEEDED(gpu.device->CreateTexture2D(&desc, data.data(), &texture))) {
+        gpu.device->CreateShaderResourceView(texture, nullptr, &view);
+        texture->Release();
+    }
+    return view;
+}
+
+
+// Gives at most one picture to the graphics card for each picture drawn, so the game does not stop for them.
+//_________________________________________________
+void Upload_Surfaces() {
+
+    for (auto& item : surfaces) {
+        Surface& surface = item.second;
+        if (surface.next == SURFACE_MAPS || !surface.files->is_read.load(std::memory_order_acquire))
+            continue;
+        SURFACE_PICTURE& picture = surface.files->picture[surface.next];
+        const bool is_colour = surface.next == SURFACE_COLOUR || surface.next == SURFACE_GLOW;
+        const DXGI_FORMAT format = is_colour ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (picture.sizes.empty() && surface.next != SURFACE_COLOUR) {
+            // Flat, fairly rough, no metal and no lights.
+            static const BYTE plain[SURFACE_MAPS][4]{ {}, { 128, 128, 255, 255 }, { 255, 140, 0, 255 }, { 0, 0, 0, 255 } };
+            picture.width = picture.height = 1;
+            picture.sizes.push_back(std::vector<BYTE>(plain[surface.next], plain[surface.next] + 4));
+        }
+        if (!picture.sizes.empty())
+            surface.view[surface.next] = Create_Surface_View(picture, format);
+        picture = {};
+        surface.next++;
+        return;
+    }
+}
+
+
+// The surface for a texture, once all of it is on the graphics card.
+//_________________________________________________
+const Surface* Get_Surface(uint64_t texture) {
+
+    auto found = has_surfaces ? surfaces.find(texture) : surfaces.end();
+    if (found == surfaces.end())
+        return nullptr;
+    for (ID3D11ShaderResourceView* view : found->second.view)
+        if (!view)
+            return nullptr;
+    return &found->second;
+}
+
+
+// Where the shadow of one ship is in the shadow map, and how to get there from the view.
+struct Shadow_Place {
+    float u[4], v[4], z[4];
+    UINT left, top, size;
+    float step_off;
+    UINT first_draw, last_draw;
+};
+
+
+//______________________________________________________________________
+void Set_Shadow(Constants& c, const Shadow_Place& place) {
+
+    memcpy(c.shadow_u, place.u, sizeof(c.shadow_u));
+    memcpy(c.shadow_v, place.v, sizeof(c.shadow_v));
+    memcpy(c.shadow_z, place.z, sizeof(c.shadow_z));
+    c.shadow_area[0] = (float)place.left / SHADOW_SIZE;
+    c.shadow_area[1] = (float)place.top / SHADOW_SIZE;
+    c.shadow_area[2] = (float)place.size / SHADOW_SIZE;
+    c.shadow_area[3] = place.step_off;
+    c.shadow_texel = 1.0f / SHADOW_SIZE;
+    c.has_shadow = 1;
+    c.main_light = Main_Light(c);
+}
+
+
+// The ships which are largest on the screen.
+//______________________________________________________________________
+std::vector<Shadow_Place> Place_Shadows(const Picture& picture) {
+
+    std::vector<std::pair<float, const Ship*>> order;
+    for (const Ship& ship : picture.ships) {
+        const float distance = max(-ship.centre[2], ship.radius * 0.5f);
+        const float pixels = ship.radius / distance * picture.lens.scale[1] * gpu.target.Height * 0.5f;
+        if (ship.centre[2] < ship.radius && pixels > 10.0f)
+            order.push_back({ -pixels, &ship });
+    }
+    std::sort(order.begin(), order.end());
+    std::vector<Shadow_Place> places;
+    for (size_t i = 0; i < order.size() && i < SHADOW_SHIPS; i++) {
+        const Ship& ship = *order[i].second;
+        Shadow_Place place{};
+        const UINT tile = SHADOW_SIZE / 4;
+        if (i == 0)
+            place.size = tile * 2;
+        else {
+            // The rows of 4 x 4 tiles which are not in the first quarter.
+            static const BYTE free_tiles[SHADOW_SHIPS - 1]{ 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+            place.size = tile;
+            place.left = free_tiles[i - 1] % 4 * tile;
+            place.top = free_tiles[i - 1] / 4 * tile;
+        }
+        const float* z = ship.to_light;
+        // Any two directions across the light.
+        float u[3]{ z[1], -z[0], 0.0f };
+        if (fabsf(z[2]) > 0.9f)
+            u[0] = 0.0f, u[1] = z[2], u[2] = -z[1];
+        const float length = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        for (float& value : u)
+            value /= length;
+        const float v[3]{ z[1] * u[2] - z[2] * u[1], z[2] * u[0] - z[0] * u[2], z[0] * u[1] - z[1] * u[0] };
+        const float size = ship.radius * 1.02f;
+        place.z[3] = 0.5f;
+        for (int k = 0; k < 3; k++) {
+            place.u[k] = u[k] / size;
+            place.v[k] = v[k] / size;
+            place.z[k] = z[k] * 0.5f / size;
+            place.u[3] -= place.u[k] * ship.centre[k];
+            place.v[3] -= place.v[k] * ship.centre[k];
+            place.z[3] -= place.z[k] * ship.centre[k];
+        }
+        place.step_off = size * 2.0f / place.size * 1.8f;
+        place.first_draw = ship.first_draw;
+        place.last_draw = ship.last_draw;
+        places.push_back(place);
+    }
+    return places;
+}
+
+
+//______________________________________________________________________
+void Draw_Shadows(ID3D11DeviceContext* context, const Picture& picture, const std::vector<Shadow_Place>& places) {
+
+    context->OMSetRenderTargets(0, nullptr, gpu.shadow_depth);
+    context->ClearDepthStencilView(gpu.shadow_depth, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    const UINT stride = sizeof(Vertex), offset = 0;
+    context->IASetInputLayout(gpu.input);
+    context->IASetVertexBuffers(0, 1, &gpu.vertices, &stride, &offset);
+    context->VSSetShader(gpu.vs_shadow, nullptr, 0);
+    context->PSSetShader(nullptr, nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, &gpu.constants);
+    context->OMSetDepthStencilState(gpu.depth_on, 0);
+    context->RSSetState(gpu.no_cull);
+    for (const Shadow_Place& place : places) {
+        const D3D11_VIEWPORT viewport{ (float)place.left, (float)place.top, (float)place.size, (float)place.size, 0.0f, 1.0f };
+        context->RSSetViewports(1, &viewport);
+        // Parts of one model share everything the shadow needs.
+        bool is_set = false;
+        for (UINT i = place.first_draw; i < place.last_draw; i++) {
+            const Draw& draw = picture.draws[i];
+            if (!draw.constants.is_lit)
+                continue;
+            if (!is_set) {
+                Constants constants = draw.constants;
+                Set_Shadow(constants, place);
+                if (!Fill_Buffer(context, gpu.constants, &constants, sizeof(constants)))
+                    break;
+                is_set = true;
+            }
+            context->Draw(draw.count, draw.first);
+        }
+    }
+}
+
+
+//______________________________________________________________________
+void Draw_Screen(ID3D11DeviceContext* context, ID3D11PixelShader* shader, const Screen_Constants& constants, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* const (&views)[2], ID3D11BlendState* blend) {
+
+    ID3D11ShaderResourceView* const none[2]{};
+    context->PSSetShaderResources(0, 2, none);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    if (!Fill_Buffer(context, gpu.screen_constants, &constants, sizeof(constants)))
+        return;
+    const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, constants.size[0], constants.size[1], 0.0f, 1.0f };
+    context->RSSetViewports(1, &viewport);
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(gpu.vs_layer, nullptr, 0);
+    context->PSSetShader(shader, nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, &gpu.screen_constants);
+    context->PSSetShaderResources(0, 2, views);
+    context->RSSetState(gpu.no_cull);
+    context->OMSetDepthStencilState(gpu.depth_off, 0);
+    context->OMSetBlendState(blend, nullptr, 0xFFFFFFFF);
+    context->Draw(3, 0);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->PSSetShaderResources(0, 2, none);
+}
+
+
+//______________________________________________________________________
+void Draw_Occlusion(ID3D11DeviceContext* context, const Picture& picture) {
+
+    Screen_Constants constants{ { (float)gpu.target.Width, (float)gpu.target.Height } };
+    memcpy(constants.scale, picture.lens.scale, sizeof(constants.scale));
+    constants.depth_a = picture.lens.depth_a;
+    constants.depth_b = picture.lens.depth_b;
+    constants.amount = 2.6f;
+    Draw_Screen(context, gpu.ps_occlusion, constants, gpu.closed_target, { gpu.depth_picture, nullptr }, nullptr);
+    Draw_Screen(context, gpu.ps_darken, constants, gpu.colour_view, { gpu.closed_view, nullptr }, gpu.multiply);
+}
+
+
+//______________________________________________________________________
+void Draw_Glow(ID3D11DeviceContext* context, ID3D11RenderTargetView* target) {
+
+    UINT width[GLOW_SIZES + 1]{ gpu.target.Width }, height[GLOW_SIZES + 1]{ gpu.target.Height };
+    for (int i = 0; i < GLOW_SIZES; i++) {
+        width[i + 1] = max(gpu.target.Width >> (i + 1), 1u);
+        height[i + 1] = max(gpu.target.Height >> (i + 1), 1u);
+        const Screen_Constants constants{ { (float)width[i + 1], (float)height[i + 1] }, { 1.0f / width[i], 1.0f / height[i] }, {}, 0.0f, 0.0f, 1.0f, i == 0 };
+        Draw_Screen(context, gpu.ps_shrink, constants, gpu.glow_target[i], { i ? gpu.glow_view[i - 1] : gpu.resolved_view, nullptr }, nullptr);
+    }
+    for (int i = GLOW_SIZES - 1; i > 0; i--) {
+        const Screen_Constants constants{ { (float)width[i], (float)height[i] }, { 1.0f / width[i + 1], 1.0f / height[i + 1] }, {}, 0.0f, 0.0f, 0.85f };
+        Draw_Screen(context, gpu.ps_grow, constants, gpu.glow_target[i - 1], { gpu.glow_view[i], nullptr }, gpu.add);
+    }
+    const Screen_Constants constants{ { (float)width[0], (float)height[0] }, {}, {}, 0.0f, 0.0f, 0.65f };
+    Draw_Screen(context, gpu.ps_finish, constants, target, { gpu.resolved_view, gpu.glow_view[0] }, nullptr);
+}
+
+
+//______________________________________________________________________
+bool Fill_Point_Lights(ID3D11DeviceContext* context, const Picture& picture) {
+
+    Scene_Constants scene{};
+    scene.has_mirrors = has_surfaces;
+    std::vector<Point_Light> points = picture.points;
+    std::sort(points.begin(), points.end(), [](const Point_Light& a, const Point_Light& b) { return a.reach / max(a.position[2], 1.0f) > b.reach / max(b.position[2], 1.0f); });
+    for (const Point_Light& from : points) {
+        if (scene.point_count == MAX_POINT_LIGHTS)
+            break;
+        Point_Light& to = scene.points[scene.point_count++];
+        to = from;
+        to.position[0] = from.position[0] / picture.lens.scale[0];
+        to.position[1] = from.position[1] / picture.lens.scale[1];
+        to.position[2] = -from.position[2];
+        to.reach = from.reach / fabsf(picture.lens.scale[0]);
+    }
+    return Fill_Buffer(context, gpu.scene_constants, &scene, sizeof(scene));
+}
+
+
+//______________________________________________________________________
+void Draw_Models(ID3D11DeviceContext* context, const Picture& picture, bool is_main, const std::vector<Shadow_Place>* shadows = nullptr, bool sprites = true, bool models = true) {
+
+    const UINT stride = sizeof(Vertex), offset = 0;
+    context->IASetInputLayout(gpu.input);
+    context->IASetVertexBuffers(0, 1, &gpu.vertices, &stride, &offset);
+    context->VSSetShader(gpu.vs_model, nullptr, 0);
+    context->PSSetShader(shadows ? gpu.ps_modern : gpu.ps_model, nullptr, 0);
+    if (shadows)
+        context->PSSetConstantBuffers(1, 1, &gpu.scene_constants);
+    context->VSSetConstantBuffers(0, 1, &gpu.constants);
+    context->PSSetConstantBuffers(0, 1, &gpu.constants);
+    context->OMSetDepthStencilState(gpu.depth_on, 0);
+
+    for (UINT i = 0; i < picture.draws.size(); i++) {
+        const Draw& draw = picture.draws[i];
+        if (draw.is_main != is_main || !(draw.is_sprite ? sprites : models))
+            continue;
+        Constants constants = draw.constants;
+        constants.is_main = is_main;
+        constants.main_light = MAX_LIGHTS;
+        if (shadows)
+            for (const Shadow_Place& place : *shadows)
+                if (i >= place.first_draw && i < place.last_draw)
+                    Set_Shadow(constants, place);
+        if (!Fill_Buffer(context, gpu.constants, &constants, sizeof(constants)))
+            continue;
+        ID3D11ShaderResourceView* views[2]{ Get_View(draw.texture), Get_View(draw.shade) };
+        context->PSSetShaderResources(0, 2, views);
+        const Surface* surface = shadows && is_main && constants.is_lit && constants.has_texture ? Get_Surface(draw.texture) : nullptr;
+        if (surface)
+            context->PSSetShaderResources(4, SURFACE_MAPS, surface->view);
+        if (shadows)
+            context->PSSetShader(surface ? gpu.ps_surface : gpu.ps_modern, nullptr, 0);
+        context->RSSetState(draw.two_sided ? gpu.no_cull : gpu.cull[draw.mirrored]);
+        context->Draw(draw.count, draw.first);
+    }
+}
+
+
+//_____________________________________________________________________________________________________________________
+bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11Texture2D* target_texture,
+    ID3D11ShaderResourceView* palette, const Picture& picture, const SPACE3D_LAYERS& layers) {
+
+    const UINT width = picture.width, height = picture.height;
+    // Without a distant scene, the picture before the main scene is the bottom layer.
+    const BYTE* bottom = picture.has_distant ? picture.step[0].data() : picture.step[2].data();
+    if (!Upload_Layer(context, 0, bottom, nullptr, width, height) ||
+        !Upload_Layer(context, 2, layers.scene, picture.step[3].data(), width, height) ||
+        !Upload_Layer(context, 3, layers.hud, nullptr, 640, 480))
+        return false;
+    if (picture.has_distant && !Upload_Layer(context, 1, picture.step[2].data(), picture.step[1].data(), width, height))
+        return false;
+
+    if (!picture.vertices.empty()) {
+        if (gpu.vertex_capacity < picture.vertices.size()) {
+            Free(gpu.vertices);
+            gpu.vertex_capacity = (UINT)picture.vertices.size() * 3 / 2;
+            if (!Create_Buffer(gpu.vertex_capacity * sizeof(Vertex), D3D11_BIND_VERTEX_BUFFER, &gpu.vertices)) {
+                gpu.vertex_capacity = 0;
+                return false;
+            }
+        }
+        if (!Fill_Buffer(context, gpu.vertices, picture.vertices.data(), picture.vertices.size() * sizeof(Vertex)))
+            return false;
+    }
+
+    const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, (float)gpu.target.Width, (float)gpu.target.Height, 0.0f, 1.0f };
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->PSSetShaderResources(2, 1, &palette);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
+
+    if (modern && gpu.has_modern && picture.lens.scale[0] != 0.0f && Fill_Point_Lights(context, picture)) {
+        const std::vector<Shadow_Place> shadows = Place_Shadows(picture);
+        Draw_Shadows(context, picture, shadows);
+
+        context->RSSetViewports(1, &viewport);
+        context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
+        context->PSSetShaderResources(3, 1, &gpu.shadow_view);
+        context->PSSetSamplers(0, 3, gpu.samplers);
+        Upload_Surfaces();
+        context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        Draw_Layer(context, 0, true, 0, gpu.target.Width, true);
+        if (picture.has_distant) {
+            Draw_Models(context, picture, false, &shadows);
+            Draw_Layer(context, 1, false, 0, gpu.target.Width, true);
+            context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        }
+        Draw_Models(context, picture, true, &shadows, false, true);
+        Draw_Occlusion(context, picture);
+        context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
+        Draw_Models(context, picture, true, &shadows, true, false);
+
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->ResolveSubresource(gpu.resolved, 0, gpu.colour, 0, gpu.target.Format);
+        Draw_Glow(context, target);
+        context->RSSetViewports(1, &viewport);
+        Draw_Layer(context, 2, false, 0, gpu.target.Width);
+        Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
+        return true;
+    }
+
+    context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    Draw_Layer(context, 0, true, 0, gpu.target.Width);
+    if (picture.has_distant) {
+        Draw_Models(context, picture, false);
+        Draw_Layer(context, 1, false, 0, gpu.target.Width);
+        context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    }
+    Draw_Models(context, picture, true);
+
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->ResolveSubresource(target_texture, 0, gpu.colour, 0, gpu.target.Format);
+    Draw_Layer(context, 2, false, 0, gpu.target.Width);
+    Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
+    return true;
+}
+
+//_____________________________
+void Destroy_Device_Objects() {
+
+    for (auto& image : images)
+        Free(image.second.view);
+    std::vector<std::shared_ptr<SURFACE_FILES>> again;
+    for (auto& item : surfaces) {
+        Surface& surface = item.second;
+        for (auto& view : surface.view)
+            Free(view);
+        if (surface.next == 0)
+            continue;
+        // The pictures were let go of once they were on the graphics card.
+        auto files = std::make_shared<SURFACE_FILES>();
+        for (int i = 0; i < SURFACE_MAPS; i++)
+            files->path[i] = surface.files->path[i];
+        surface.files = files;
+        surface.next = 0;
+        again.push_back(files);
+    }
+    if (!again.empty())
+        SurfaceMaps_Read(again);
+    for (int i = 0; i < 4; i++) {
+        Free(gpu.layer_view[i]);
+        Free(gpu.layer[i]);
+    }
+    Free(gpu.state);
+    Free(gpu.vs_model);
+    Free(gpu.ps_model);
+    Free(gpu.vs_layer);
+    Free(gpu.ps_layer);
+    Free(gpu.input);
+    Free(gpu.constants);
+    Free(gpu.layer_constants);
+    Free(gpu.vertices);
+    Free(gpu.cull[0]);
+    Free(gpu.cull[1]);
+    Free(gpu.no_cull);
+    Free(gpu.depth_on);
+    Free(gpu.depth_off);
+    Free_Pictures();
+    Free(gpu.vs_shadow);
+    Free(gpu.ps_modern);
+    Free(gpu.ps_surface);
+    Free(gpu.ps_occlusion);
+    Free(gpu.ps_darken);
+    Free(gpu.ps_shrink);
+    Free(gpu.ps_grow);
+    Free(gpu.ps_finish);
+    Free(gpu.scene_constants);
+    Free(gpu.screen_constants);
+    Free(gpu.samplers[0]);
+    Free(gpu.samplers[1]);
+    Free(gpu.samplers[2]);
+    Free(gpu.multiply);
+    Free(gpu.add);
+    Free(gpu.shadow_view);
+    Free(gpu.shadow_depth);
+    Free(gpu.shadow);
+    gpu = Gpu{};
+}
+
+} // namespace
+
+
+//____________________________________________________________________________________________________________________
+void Space3D_Scene_Begin(SPACE3D_PICTURE which, bool is_main, const BYTE* scene, UINT width, UINT height) {
+
+    Picture& picture = pictures[which];
+    if (!is_main || picture.has_main || picture.width != width || picture.height != height) {
+        picture.Clear();
+        picture.width = width;
+        picture.height = height;
+        if (which == SPACE3D_NORMAL)
+            frame_number++;
+    }
+    current = &picture;
+    current_is_main = is_main;
+    picture.step[is_main ? 2 : 0].assign(scene, scene + width * height);
+}
+
+
+//___________________________________________
+void Space3D_Scene_End(const BYTE* scene) {
+
+    if (!current)
+        return;
+    current->step[current_is_main ? 3 : 1].assign(scene, scene + current->width * current->height);
+    (current_is_main ? current->has_main : current->has_distant) = true;
+    current = nullptr;
+}
+
+
+// Works out the camera's lens from a model's two matrices.
+//____________________________________________________________________________________________________
+static void Find_Lens(const SPACE3D_VIEW& view) {
+
+    if (current->has_lens)
+        return;
+    const float* m = view.model_to_view;
+    const float* s = view.model_to_screen;
+    int best[3]{};
+    for (int row = 1; row < 3; row++)
+        for (int k = 0; k < 3; k++)
+            if (fabsf(m[row * 3 + k]) > fabsf(m[best[k] * 3 + k]))
+                best[k] = row;
+    if (!m[best[0] * 3] || !m[best[1] * 3 + 1] || !m[best[2] * 3 + 2])
+        return;
+    Lens& lens = current->lens;
+    lens.scale[0] = s[best[0] * 4] / m[best[0] * 3];
+    lens.scale[1] = s[best[1] * 4 + 1] / m[best[1] * 3 + 1];
+    lens.depth_a = s[best[2] * 4 + 2] / m[best[2] * 3 + 2];
+    lens.depth_b = s[14] - lens.depth_a * m[11];
+    current->has_lens = fabsf(lens.scale[0]) > 0.001f && fabsf(lens.scale[1]) > 0.001f;
+    lens = last_lens = current->has_lens ? lens : last_lens;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPACE3D_VIEW& view) {
+
+    if (!current || !model)
+        return;
+    const BYTE* vertices = Read<const BYTE*>(model, MODEL_VERTICES);
+    const BYTE* group = Read<const BYTE*>(model, MODEL_GROUPS);
+    const UINT vertex_count = Read<WORD>(model, MODEL_VERTEX_COUNT);
+    if (!vertices || !group)
+        return;
+
+    Constants base{};
+    memcpy(base.to_screen, view.model_to_screen, sizeof(base.to_screen));
+    const float* m = view.model_to_view;
+    for (int row = 0; row < 4; row++)
+        memcpy(base.to_view[row], m + row * 3, 12);
+    base.light_count = Read_Lights(view, base.lights);
+    const bool mirrored = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) < 0.0f;
+
+    if (current_is_main)
+        Find_Lens(view);
+    const UINT first_draw = (UINT)current->draws.size();
+
+    for (UINT g = Read<WORD>(model, MODEL_GROUP_COUNT); g > 0; g--, group += GROUP_SIZE) {
+        const BYTE* material = Read<const BYTE*>(group, 0);
+        const BYTE* face = Read<const BYTE*>(group, 4);
+        const UINT face_count = Read<WORD>(group, 8);
+        if (!material)
+            material = model_material ? model_material : view.default_material;
+        if (!material || !face || !face_count || current->vertices.size() + face_count * 3 > MAX_VERTICES)
+            continue;
+
+        Draw draw{};
+        draw.constants = base;
+        Constants& c = draw.constants;
+        const BYTE* map = Read<const BYTE*>(material, MATERIAL_COLOUR_MAP);
+        const BYTE* shade = Read<const BYTE*>(material, MATERIAL_SHADE_TABLE);
+        const UINT flags = Read<UINT>(material, MATERIAL_FLAGS);
+        draw.texture = Get_Image(map);
+        draw.shade = Get_Image(shade);
+        memcpy(c.surface, material + MATERIAL_SURFACE, sizeof(c.surface));
+        c.has_texture = draw.texture != 0;
+        c.has_shade = draw.shade != 0;
+        c.is_lit = flags & MATERIAL_LIT;
+        if (c.has_texture) {
+            c.texture_size[0] = Read<WORD>(map, MAP_WIDTH);
+            c.texture_size[1] = Read<WORD>(map, MAP_HEIGHT);
+        }
+        if (c.has_shade && c.has_texture) {
+            c.shade_range = (float)Read<WORD>(shade, MAP_HEIGHT) - 1.0f;
+            c.shade_base = c.is_lit ? 0.0f : material[MATERIAL_INDEX_BASE];
+        }
+        else {
+            c.shade_base = material[MATERIAL_INDEX_BASE];
+            c.shade_range = material[MATERIAL_INDEX_RANGE];
+        }
+        for (int i = 0; i < 3; i++) {
+            c.map_u[i] = Read<float>(material, MATERIAL_MAP_TRANSFORM + i * 8);
+            c.map_v[i] = Read<float>(material, MATERIAL_MAP_TRANSFORM + i * 8 + 4);
+        }
+
+        draw.two_sided = (flags & (MATERIAL_TWO_SIDED | MATERIAL_ALWAYS_VISIBLE)) != 0;
+        draw.mirrored = mirrored;
+        draw.is_main = current_is_main;
+        draw.first = (UINT)current->vertices.size();
+        for (UINT f = 0; f < face_count; f++, face += FACE_SIZE) {
+            WORD corners[3];
+            memcpy(corners, face, sizeof(corners));
+            if (corners[0] >= vertex_count || corners[1] >= vertex_count || corners[2] >= vertex_count)
+                continue;
+            for (WORD corner : corners) {
+                const BYTE* from = vertices + corner * VERTEX_SIZE;
+                Vertex to;
+                memcpy(to.position, from, sizeof(to.position));
+                memcpy(to.uv, from + VERTEX_UV, sizeof(to.uv));
+                memcpy(to.normal, from + VERTEX_NORMAL, sizeof(to.normal));
+                current->vertices.push_back(to);
+            }
+        }
+        draw.count = (UINT)current->vertices.size() - draw.first;
+        if (draw.count)
+            current->draws.push_back(draw);
+    }
+
+    const UINT main_light = Main_Light(base);
+    if (!current_is_main || current->draws.size() == first_draw || main_light == MAX_LIGHTS)
+        return;
+    // A ball around the model, in view.
+    float low[3], high[3];
+    for (UINT i = 0; i < vertex_count; i++) {
+        float p[3];
+        memcpy(p, vertices + i * VERTEX_SIZE, sizeof(p));
+        for (int k = 0; k < 3; k++) {
+            low[k] = i ? min(low[k], p[k]) : p[k];
+            high[k] = i ? max(high[k], p[k]) : p[k];
+        }
+    }
+    Ship ship{};
+    float middle[3], largest = 0.0f;
+    for (int k = 0; k < 3; k++) {
+        middle[k] = (low[k] + high[k]) * 0.5f;
+        largest = max(largest, sqrtf(m[k * 3] * m[k * 3] + m[k * 3 + 1] * m[k * 3 + 1] + m[k * 3 + 2] * m[k * 3 + 2]));
+    }
+    for (UINT i = 0; i < vertex_count; i++) {
+        float p[3], sum = 0.0f;
+        memcpy(p, vertices + i * VERTEX_SIZE, sizeof(p));
+        for (int k = 0; k < 3; k++)
+            sum += (p[k] - middle[k]) * (p[k] - middle[k]);
+        ship.radius = max(ship.radius, sqrtf(sum));
+    }
+    ship.radius *= largest;
+    const float* light = base.lights[main_light].direction;
+    const float length = sqrtf(light[0] * light[0] + light[1] * light[1] + light[2] * light[2]);
+    if (!(ship.radius > 0.0f) || !(length > 0.0f))
+        return;
+    for (int k = 0; k < 3; k++) {
+        ship.centre[k] = middle[0] * m[k] + middle[1] * m[3 + k] + middle[2] * m[6 + k] + m[9 + k];
+        ship.to_light[k] = light[k] / length;
+    }
+    ship.first_draw = first_draw;
+    ship.last_draw = (UINT)current->draws.size();
+    current->ships.push_back(ship);
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height, float left, float top, const float to_screen[16], float light) {
+
+    if (!current || !pixels || !width || !height || current->vertices.size() + 6 > MAX_VERTICES)
+        return;
+    // The game's pictures never change, so the number is enough to find them again.
+    const uint64_t key = 0x5350524954450000ull | (WORD)number;
+    Image& image = images[key];
+    if (image.pixels.empty()) {
+        image.width = width;
+        image.height = height;
+        image.pixels.assign(pixels, pixels + width * height);
+    }
+
+    Draw draw{};
+    Constants& c = draw.constants;
+    memcpy(c.to_screen, to_screen, sizeof(c.to_screen));
+    c.has_texture = 1;
+    c.texture_size[0] = (float)width;
+    c.texture_size[1] = (float)height;
+    c.map_u[0] = c.map_v[1] = 1.0f;
+    draw.texture = key;
+    draw.two_sided = true;
+    draw.is_sprite = true;
+    draw.is_main = current_is_main;
+    if (light > 0.0f && current_is_main && to_screen[15] > 0.0f) {
+        const float size = sqrtf(to_screen[0] * to_screen[0] + to_screen[4] * to_screen[4]) * width;
+        current->points.push_back({ { to_screen[12], to_screen[13], to_screen[15] }, size * 2.5f, { light, light * 0.62f, light * 0.28f } });
+    }
+    draw.first = (UINT)current->vertices.size();
+    draw.count = 6;
+    for (int corner : { 0, 1, 2, 2, 1, 3 }) {
+        Vertex to{};
+        to.uv[0] = (float)(corner & 1);
+        to.uv[1] = (float)(corner >> 1);
+        to.position[0] = left + to.uv[0] * width;
+        to.position[1] = top - to.uv[1] * height;
+        to.normal[2] = 1.0f;
+        current->vertices.push_back(to);
+    }
+    current->draws.push_back(draw);
+}
+
+
+//_______________________________________________________________________
+void Space3D_Copy_Picture(SPACE3D_PICTURE from, SPACE3D_PICTURE to) {
+    pictures[to] = pictures[from];
+}
+
+
+//__________________
+void Space3D_Clear() {
+    for (Picture& picture : pictures)
+        picture.Clear();
+    current = nullptr;
+}
+
+
+//________________________________________________
+void Space3D_Set_Modern(bool on) {
+    modern = on;
+}
+
+
+//________________________________________________
+void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& list) {
+
+    for (auto& item : surfaces)
+        for (auto& view : item.second.view)
+            Free(view);
+    surfaces.clear();
+    std::vector<std::shared_ptr<SURFACE_FILES>> to_read;
+    for (const SPACE3D_SURFACE& from : list) {
+        Surface& surface = surfaces[Hash_Pixels(from.pixels, from.row, from.width, from.height)];
+        surface.files = std::make_shared<SURFACE_FILES>();
+        for (int i = 0; i < SURFACE_MAPS; i++)
+            surface.files->path[i] = from.files[i];
+        to_read.push_back(surface.files);
+    }
+    has_surfaces = true;
+    if (!to_read.empty())
+        SurfaceMaps_Read(to_read);
+}
+
+
+//________________________________________________
+bool Space3D_Has_Picture(SPACE3D_PICTURE which) {
+    return pictures[which].has_main && !gpu.failed;
+}
+
+
+//_____________________________________________________________________________________________________________________
+bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
+    ID3D11ShaderResourceView* palette, SPACE3D_PICTURE which, const SPACE3D_LAYERS& layers) {
+
+    const Picture& picture = pictures[which];
+    if (!device || !context || !target || !palette || !Space3D_Has_Picture(which) || picture.width != layers.width || picture.height != layers.height)
+        return false;
+
+    LARGE_INTEGER start, end, frequency;
+    QueryPerformanceCounter(&start);
+
+    if (gpu.device != device) {
+        Destroy_Device_Objects();
+        if (!Create_Device_Objects(device)) {
+            Destroy_Device_Objects();
+            gpu.failed = true;
+            return false;
+        }
+    }
+
+    ID3D11Resource* resource = nullptr;
+    ID3D11Texture2D* texture = nullptr;
+    target->GetResource(&resource);
+    resource->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&texture);
+    resource->Release();
+    if (!texture)
+        return false;
+    D3D11_TEXTURE2D_DESC desc;
+    texture->GetDesc(&desc);
+
+    ID3D11DeviceContext1* context1 = nullptr;
+    bool done = false;
+    if (Prepare_Target(desc) && SUCCEEDED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&context1))) {
+        ID3DDeviceContextState* previous = nullptr;
+        context1->SwapDeviceContextState(gpu.state, &previous);
+        done = Render(context, target, texture, palette, picture, layers);
+        // Let go of the shared picture and palette before the patch's own states come back.
+        context->ClearState();
+        context1->SwapDeviceContextState(previous, nullptr);
+        Free(previous);
+        Free(context1);
+    }
+    texture->Release();
+
+    QueryPerformanceCounter(&end);
+    QueryPerformanceFrequency(&frequency);
+    stat_ms += (double)(end.QuadPart - start.QuadPart) * 1000.0 / frequency.QuadPart;
+    done ? stat_pictures++ : stat_skipped++;
+    return done;
+}
+
+
+//____________________
+void Space3D_Destroy() {
+    Destroy_Device_Objects();
+    images.clear();
+    seen_maps.clear();
+    Space3D_Clear();
+}
+
+
+//_________________________
+const char* Space3D_Stats() {
+
+    static char text[256];
+    size_t triangles = pictures[SPACE3D_NORMAL].vertices.size() / 3;
+    snprintf(text, sizeof(text), "Space3D: %u pictures, %u not drawn, %.2f ms each, last had %u parts and %u triangles, %u textures",
+        stat_pictures, stat_skipped, stat_pictures ? stat_ms / stat_pictures : 0.0, (UINT)pictures[SPACE3D_NORMAL].draws.size(), (UINT)triangles, (UINT)images.size());
+    stat_pictures = stat_skipped = 0;
+    stat_ms = 0.0;
+    return text;
+}

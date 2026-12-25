@@ -1,0 +1,4 @@
+// One triangle that covers the whole picture.
+float4 VS_Space3D_Layer(uint id : SV_VertexID) : SV_Position {
+    return float4(id == 1 ? 3.0f : -1.0f, id == 2 ? -3.0f : 1.0f, 0.0f, 1.0f);
+}

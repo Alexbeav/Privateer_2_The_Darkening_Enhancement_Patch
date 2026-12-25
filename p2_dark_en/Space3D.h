@@ -1,0 +1,59 @@
+#pragma once
+// Draws the 3D part of the space view with the graphics card, in full colour.
+// Knows BRender's structures but no game addresses, so it can be tested on its own.
+
+#include <windows.h>
+#include <d3d11_1.h>
+#include <string>
+#include <vector>
+
+// Pointers to BRender's own values at the moment a model is drawn.
+struct SPACE3D_VIEW {
+    const float* model_to_view;     // 4 rows of 3
+    const float* model_to_screen;   // 4 x 4
+    const BYTE* lights[2];          // active lights, 0x54 bytes each
+    int light_count[2];
+    const BYTE* default_material;
+};
+
+// The 8-bit picture with everything the game itself has drawn, and the 640x480 cockpit picture.
+struct SPACE3D_LAYERS {
+    const BYTE* scene;
+    UINT width;
+    UINT height;
+    const BYTE* hud;
+    UINT hud_left;
+    UINT hud_width;
+};
+
+// Two pictures can be built side by side: the normal one and the one in between.
+enum SPACE3D_PICTURE { SPACE3D_NORMAL, SPACE3D_BETWEEN, SPACE3D_PICTURES };
+
+void Space3D_Scene_Begin(SPACE3D_PICTURE picture, bool is_main, const BYTE* scene, UINT width, UINT height);
+void Space3D_Scene_End(const BYTE* scene);
+void Space3D_Add_Model(const BYTE* model, const BYTE* material, const SPACE3D_VIEW& view);
+// light: how strongly it lights what is near it, 0 for not at all.
+// A flat picture facing the camera. One unit is one of its pixels, with "left" and "top" from the point where it is.
+void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height, float left, float top, const float to_screen[16], float light = 0.0f);
+void Space3D_Copy_Picture(SPACE3D_PICTURE from, SPACE3D_PICTURE to);
+void Space3D_Clear();
+// Shadows, softer dark sides, darker corners and glow.
+void Space3D_Set_Modern(bool on);
+
+// Full-colour pictures from a mod for one of the game's textures, which is known by its pixels.
+struct SPACE3D_SURFACE {
+    const BYTE* pixels;
+    int row;
+    UINT width;
+    UINT height;
+    std::wstring files[4];          // colour, normal, surface, glow. Empty for one the mod does not have.
+};
+// Also makes cockpit glass mirror its surroundings. Both need the modern look.
+void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& surfaces);
+
+bool Space3D_Has_Picture(SPACE3D_PICTURE picture);
+// Returns false if nothing was drawn and the caller should show the original picture.
+bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
+    ID3D11ShaderResourceView* palette, SPACE3D_PICTURE picture, const SPACE3D_LAYERS& layers);
+void Space3D_Destroy();
+const char* Space3D_Stats();
