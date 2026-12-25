@@ -12,6 +12,8 @@ cbuffer Sky : register(b0) {
     float4 cloud_place[SKY_CLOUDS];     // direction, and the cosine of its edge
     float4 cloud_info[SKY_CLOUDS];      // how far inside it the camera is, strength, seed
     float4 cloud_colour[SKY_CLOUDS * 2];
+    float4 sun;             // direction
+    float4 sun_screen;      // see PS_Space3D_Glare
 };
 
 float Hash(float3 p) {

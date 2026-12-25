@@ -82,6 +82,9 @@ struct SPACE3D_SKY { UINT key; int count; SPACE3D_CLOUD clouds[SPACE3D_CLOUDS]; 
 void Space3D_Set_Sky(const SPACE3D_SKY& sky);
 // The camera's axes in the world, right, up and back, 9 numbers. Null: the picture shows no new sky.
 void Space3D_Set_Sky_View(SPACE3D_PICTURE picture, const float* axes, float focal);
+// Where the sun is in the world, null for none, and how strong its glare is. Needs the new sky. The game still draws
+// its own sun in the 8-bit picture, which is then only used to see whether something covers it.
+void Space3D_Set_Sun(SPACE3D_PICTURE picture, const float* direction, float glare);
 
 bool Space3D_Has_Picture(SPACE3D_PICTURE picture);
 // Returns false if nothing was drawn and the caller should show the original picture.

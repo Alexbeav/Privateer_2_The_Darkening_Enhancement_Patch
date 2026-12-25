@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 24
+#define EFFECTS_BUILD 25
 #endif
 #include "Mod_Effects.h"
 
@@ -373,7 +373,8 @@ static void Layer_Run(void* routine, BYTE* space, LAYER_KIND kind, bool in_betwe
         Sky_Before_Stars(space, in_between);
     if (kind == LAYER_MARKERS)
         Effects_Before_Markers(space, layer_width);
-    Layer_Call_Routine(routine, space);
+    if (kind != LAYER_FLARES || !Sky_Has_Sun())
+        Layer_Call_Routine(routine, space);
     if (kind == LAYER_STARS)
         Sky_After_Stars(space);
     if (kind == LAYER_MARKERS)

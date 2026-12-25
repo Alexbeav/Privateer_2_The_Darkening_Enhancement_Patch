@@ -32,6 +32,8 @@
 #include "shaders\compiled_h\PS_Space3D_Sky.h"
 #include "shaders\compiled_h\VS_Space3D_Star.h"
 #include "shaders\compiled_h\PS_Space3D_Star.h"
+#include "shaders\compiled_h\PS_Space3D_Sun.h"
+#include "shaders\compiled_h\PS_Space3D_Glare.h"
 #include "shaders\compiled_h\PS_Space3D_Occlusion.h"
 #include "shaders\compiled_h\PS_Space3D_Darken.h"
 #include "shaders\compiled_h\PS_Space3D_Shrink.h"
@@ -209,12 +211,17 @@ struct Sky_Constants {
     float cloud_place[SPACE3D_CLOUDS][4];
     float cloud_info[SPACE3D_CLOUDS][4];
     float cloud_colour[SPACE3D_CLOUDS * 2][4];
+    float sun[4];
+    float sun_screen[4];
 };
 
 struct Sky_View {
     bool is_set = false;
     float axes[9];
     float focal;
+    bool has_sun = false;
+    float sun[3];
+    float glare;
 };
 
 struct Trail {
@@ -361,6 +368,8 @@ struct Gpu {
     ID3D11PixelShader* ps_sky = nullptr;
     ID3D11VertexShader* vs_star = nullptr;
     ID3D11PixelShader* ps_star = nullptr;
+    ID3D11PixelShader* ps_sun = nullptr;
+    ID3D11PixelShader* ps_glare = nullptr;
     ID3D11Buffer* sky_constants = nullptr;
     ID3D11SamplerState* sky_sampler = nullptr;
     ID3D11BlendState* sky_blend = nullptr;
@@ -561,6 +570,8 @@ bool Create_Sky_Objects(ID3D11Device* device) {
         FAILED(device->CreatePixelShader(pPS_Space3D_Sky_mem, sizeof(pPS_Space3D_Sky_mem), nullptr, &gpu.ps_sky)) ||
         FAILED(device->CreateVertexShader(pVS_Space3D_Star_mem, sizeof(pVS_Space3D_Star_mem), nullptr, &gpu.vs_star)) ||
         FAILED(device->CreatePixelShader(pPS_Space3D_Star_mem, sizeof(pPS_Space3D_Star_mem), nullptr, &gpu.ps_star)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Sun_mem, sizeof(pPS_Space3D_Sun_mem), nullptr, &gpu.ps_sun)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Glare_mem, sizeof(pPS_Space3D_Glare_mem), nullptr, &gpu.ps_glare)) ||
         !Create_Buffer(sizeof(Sky_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.sky_constants))
         return false;
 
@@ -1137,6 +1148,69 @@ void Draw_Models(ID3D11DeviceContext* context, const Picture& picture, bool is_m
 }
 
 
+// How much of the sun is not covered. The game still draws its own small sun in the 8-bit picture, which is not shown,
+// and what covers it changes those pixels.
+//______________________________________________________________________
+float Sun_Visible(const Picture& picture, float x, float y) {
+
+    const std::vector<BYTE>& before = picture.step[0];
+    const std::vector<BYTE>& after = picture.step[3];
+    const int width = (int)picture.width, height = (int)picture.height;
+    if (before.size() != (size_t)width * height || after.size() != before.size())
+        return 0.0f;
+    const int middle_x = (int)((x * 0.5f + 0.5f) * width), middle_y = (int)((0.5f - y * 0.5f) * height), radius = max(height / 60, 4), step = max(radius / 6, 1);
+    int all = 0, seen = 0;
+    for (int to_y = -radius; to_y <= radius; to_y += step)
+        for (int to_x = -radius; to_x <= radius; to_x += step) {
+            const int at_x = middle_x + to_x, at_y = middle_y + to_y;
+            if (at_x < 0 || at_y < 0 || at_x >= width || at_y >= height || !before[at_y * width + at_x])
+                continue;
+            all++;
+            seen += before[at_y * width + at_x] == after[at_y * width + at_x];
+        }
+    return all ? (float)seen / all : 0.0f;
+}
+
+
+// Over the finished picture, under the cockpit.
+//______________________________________________________________________
+void Draw_Glare(ID3D11DeviceContext* context, const Picture& picture, const Sky_View& view, ID3D11RenderTargetView* target) {
+
+    if (!gpu.has_sky || !view.is_set || !sky.key || !view.has_sun || !(view.glare > 0.0f))
+        return;
+    float at[3]{};
+    for (int axis = 0; axis < 3; axis++)
+        for (int k = 0; k < 3; k++)
+            at[axis] += view.sun[k] * view.axes[axis * 3 + k];
+    if (at[2] > -0.05f)
+        return;
+    const float aspect = (float)gpu.target.Width / gpu.target.Height;
+    const float x = -at[0] / at[2] * view.focal, y = -at[1] / at[2] * view.focal;       // x as wide as y is high
+    const float visible = Sun_Visible(picture, x / aspect, y);
+    if (visible <= 0.0f)
+        return;
+
+    Sky_Constants constants{};
+    constants.size[0] = (float)gpu.target.Width;
+    constants.size[1] = (float)gpu.target.Height;
+    constants.sun_screen[0] = x;
+    constants.sun_screen[1] = y;
+    constants.sun_screen[2] = visible * view.glare;
+    if (!Fill_Buffer(context, gpu.sky_constants, &constants, sizeof(constants)))
+        return;
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->IASetInputLayout(nullptr);
+    context->RSSetState(gpu.no_cull);
+    context->OMSetDepthStencilState(gpu.depth_off, 0);
+    context->OMSetBlendState(gpu.sky_blend, nullptr, 0xFFFFFFFF);
+    context->VSSetShader(gpu.vs_layer, nullptr, 0);
+    context->PSSetShader(gpu.ps_glare, nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, &gpu.sky_constants);
+    context->Draw(3, 0);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+
 // Behind everything, over the bottom layer.
 //______________________________________________________________________
 void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
@@ -1192,6 +1266,7 @@ void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
         context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
     }
 
+    memcpy(constants.sun, view.sun, sizeof(view.sun));
     constants.size[0] = (float)gpu.target.Width;
     constants.size[1] = (float)gpu.target.Height;
     if (!Fill_Buffer(context, gpu.sky_constants, &constants, sizeof(constants)))
@@ -1209,6 +1284,12 @@ void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
     context->VSSetShader(gpu.vs_star, nullptr, 0);
     context->PSSetShader(gpu.ps_star, nullptr, 0);
     context->Draw(STAR_COUNT * 6, 0);
+
+    if (view.has_sun && view.sun[0] * view.axes[6] + view.sun[1] * view.axes[7] + view.sun[2] * view.axes[8] < 0.5f) {
+        context->VSSetShader(gpu.vs_layer, nullptr, 0);
+        context->PSSetShader(gpu.ps_sun, nullptr, 0);
+        context->Draw(3, 0);
+    }
 
     context->VSSetShaderResources(0, 1, &none);
     context->PSSetShaderResources(0, 1, &none);
@@ -1257,6 +1338,12 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     const UINT width = picture.width, height = picture.height;
     // Without a distant scene, the picture before the main scene is the bottom layer.
     const BYTE* bottom = picture.has_distant ? picture.step[0].data() : picture.step[2].data();
+    // With the new sky and sun nothing is left to show of it, but the sun the game itself drew.
+    std::vector<BYTE> empty;
+    if (picture.has_distant && gpu.has_sky && sky_view.is_set && sky_view.has_sun && sky.key) {
+        empty.resize((size_t)width * height);
+        bottom = empty.data();
+    }
     if (!Upload_Layer(context, 0, bottom, nullptr, width, height) ||
         !Upload_Layer(context, 2, layers.scene, picture.step[3].data(), width, height) ||
         !Upload_Layer(context, 3, layers.hud, nullptr, 640, 480))
@@ -1311,6 +1398,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         context->ResolveSubresource(gpu.resolved, 0, gpu.colour, 0, gpu.target.Format);
         Draw_Glow(context, target);
         context->RSSetViewports(1, &viewport);
+        Draw_Glare(context, picture, sky_view, target);
         Draw_Layer(context, 2, false, 0, gpu.target.Width);
         Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
         return true;
@@ -1329,6 +1417,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
 
     context->OMSetRenderTargets(1, &target, nullptr);
     context->ResolveSubresource(target_texture, 0, gpu.colour, 0, gpu.target.Format);
+    Draw_Glare(context, picture, sky_view, target);
     Draw_Layer(context, 2, false, 0, gpu.target.Width);
     Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
     return true;
@@ -1390,6 +1479,8 @@ void Destroy_Device_Objects() {
     Free(gpu.ps_sky);
     Free(gpu.vs_star);
     Free(gpu.ps_star);
+    Free(gpu.ps_sun);
+    Free(gpu.ps_glare);
     Free(gpu.sky_constants);
     Free(gpu.sky_sampler);
     Free(gpu.sky_blend);
@@ -1789,6 +1880,23 @@ void Space3D_Set_Sky_View(SPACE3D_PICTURE which, const float* axes, float focal)
     if (axes)
         memcpy(sky_views[which].axes, axes, sizeof(sky_views[which].axes));
     sky_views[which].focal = focal;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Set_Sun(SPACE3D_PICTURE which, const float* direction, float glare) {
+
+    Sky_View& view = sky_views[which];
+    view.has_sun = false;
+    if (!direction)
+        return;
+    const float size = sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+    if (!(size > 0.0f))
+        return;
+    for (int k = 0; k < 3; k++)
+        view.sun[k] = direction[k] / size;
+    view.glare = glare;
+    view.has_sun = true;
 }
 
 

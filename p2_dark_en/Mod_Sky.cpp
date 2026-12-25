@@ -7,6 +7,10 @@
 #include "Mod_Wide.h"
 #include "Space3D.h"
 
+#ifndef EFFECTS_BUILD
+#define EFFECTS_BUILD 25
+#endif
+
 // The original sky is 649 dots at random places and the sun, which is the first of the list. The new one has the
 // Milky Way, always the same stars, and clouds in six regions of the map. Elsewhere those clouds are far away or not seen.
 
@@ -18,6 +22,7 @@
 #define STAR_COUNT 650
 #define STAR_FOCAL 0x4A0F90         // for a picture 480 high
 
+#define FLARES_WANTED 0x52E061      // the game's own setting
 #define NAV_POINTS 226
 #define NAV_POINT_TABLE 0x4CC728
 #define NAV_CURRENT_POINT 0x52E2FC
@@ -25,6 +30,7 @@
 struct STAR { float direction[3]; short colour; short picture; };
 
 static bool sky_on = false;
+static bool sun_on = false;
 static int sky_point = -1;
 static STAR stars_before[STAR_COUNT];
 static STAR* stars_hidden = nullptr;
@@ -96,6 +102,12 @@ void Sky_Before_Stars(BYTE* space, bool in_between) {
     if (!in_between)
         Space3D_Set_Sky_View(SPACE3D_BETWEEN, (const float*)(actor + ACTOR_MATRIX), focal);
 
+    const float* sun = sun_on && stars[0].picture == 0x28 ? stars[0].direction : nullptr;
+    const float glare = *(BYTE*)FLARES_WANTED ? 1.0f : 0.0f;
+    Space3D_Set_Sun(in_between ? SPACE3D_BETWEEN : SPACE3D_NORMAL, sun, glare);
+    if (!in_between)
+        Space3D_Set_Sun(SPACE3D_BETWEEN, sun, glare);
+
     // The game leaves out a star without a direction.
     memcpy(stars_before, stars, sizeof(stars_before));
     for (int i = 0; i < STAR_COUNT; i++)
@@ -115,6 +127,13 @@ void Sky_After_Stars(BYTE* space) {
 
 
 //____________________________________________________________
+bool Sky_Has_Sun() {
+    return sun_on && Sky_Is_On();
+}
+
+
+//____________________________________________________________
 void Modifications_Sky() {
+    sun_on = EFFECTS_BUILD >= 25 && ConfigReadInt(L"SPACE", L"NEW_SUN", CONFIG_SPACE_NEW_SUN) == 1;
     sky_on = ConfigReadInt(L"SPACE", L"NEW_SKY", CONFIG_SPACE_NEW_SKY) == 1;
 }
