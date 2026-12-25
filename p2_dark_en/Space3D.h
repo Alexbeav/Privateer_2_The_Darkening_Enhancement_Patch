@@ -68,6 +68,9 @@ struct SPACE3D_FLASH {
     float tint[3];
     float seed;                     // 0 to 1
 };
+struct SPACE3D_SPECK { float place[3]; float strength; float tint[3]; };
+// Dust: a short streak for each speck, all in the same direction (length 1). "length" is that of the streaks.
+void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE3D_SPECK* specks, int count, const float direction[3], float length);
 bool Space3D_Is_Main();             // between the start and end of the main scene
 void Space3D_Add_Bolt(const float model_to_screen[16], const float eye[3], const SPACE3D_BOLT& bolt, float seed, bool gives_light);
 void Space3D_Add_Flash(const float model_to_screen[16], const float eye[3], const SPACE3D_FLASH& flash);

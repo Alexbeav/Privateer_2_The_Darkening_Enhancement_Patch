@@ -2255,6 +2255,48 @@ void Space3D_Add_Smoke(const float to_screen[16], const float eye[3], const SPAC
 }
 
 
+//____________________________________________________________________________________________________
+void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE3D_SPECK* specks, int count, const float direction[3], float length) {
+
+    if (!current || !current_is_main || count < 1 || current->vertices.size() + count * 12 > MAX_VERTICES)
+        return;
+    Trail trail{};
+    memcpy(trail.to_screen, to_screen, sizeof(trail.to_screen));
+    trail.first = (UINT)current->vertices.size();
+    for (int i = 0; i < count; i++) {
+        const SPACE3D_SPECK& speck = specks[i];
+        const float* at = speck.place;
+        if (!(Half_Screen_At(to_screen, at) > 0.0f))
+            continue;       // behind the camera
+        const float pixel = Pixel_At(to_screen, at);
+        const float half = max(0.018f, pixel * 1.1f), reach = max(length, pixel * 2.5f) * 0.5f;
+        const float ray[3]{ at[0] - eye[0], at[1] - eye[1], at[2] - eye[2] };
+        const float* d = direction;
+        float side[3]{ d[1] * ray[2] - d[2] * ray[1], d[2] * ray[0] - d[0] * ray[2], d[0] * ray[1] - d[1] * ray[0] };
+        const float size = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+        if (!(size > 0.0f))
+            continue;
+        Vertex corner[3][2]{};
+        for (int along = 0; along < 3; along++)
+            for (int across = 0; across < 2; across++) {
+                Vertex& vertex = corner[along][across];
+                for (int k = 0; k < 3; k++) {
+                    vertex.position[k] = at[k] + d[k] * reach * (along - 1) + side[k] / size * half * (across * 2 - 1);
+                    vertex.normal[k] = speck.tint[k];
+                }
+                vertex.uv[0] = across * 2.0f - 1.0f;
+                vertex.uv[1] = along == 1 ? speck.strength : 0.0f;
+            }
+        for (int k = 0; k < 2; k++)
+            for (const Vertex& vertex : { corner[k][0], corner[k][1], corner[k + 1][0], corner[k + 1][0], corner[k][1], corner[k + 1][1] })
+                current->vertices.push_back(vertex);
+    }
+    trail.count = (UINT)current->vertices.size() - trail.first;
+    if (trail.count)
+        current->trails.push_back(trail);
+}
+
+
 //_______________________________________________________________________
 void Space3D_Copy_Picture(SPACE3D_PICTURE from, SPACE3D_PICTURE to) {
     pictures[to] = pictures[from];

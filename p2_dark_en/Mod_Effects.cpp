@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 26
+#define EFFECTS_BUILD 28
 #endif
 
 #include <cmath>
@@ -84,6 +84,7 @@ static bool range_mark_on = true;
 static bool threat_mark_on = true;
 static bool engines_on = true;
 static bool weapons_on = true;
+static bool dust_on = true;
 
 // The game's own series of pictures: first picture, how many.
 struct SERIES { int first; int count; };
@@ -186,6 +187,12 @@ static std::vector<SMOKE_TRAIL> smokes;
 // How the camera sees points given in the axes of the ship it is on.
 struct CAMERA { bool is_known; bool is_new; int ship; float to_screen[16]; float eye[3]; };
 static CAMERA smoke_camera;
+
+// Dust stands still in space: some places in a cube, repeated all around the camera.
+#define DUST_COUNT 24
+#define DUST_CUBE 32.0f
+struct DUST { int ship; VEC last; VEC movement; VEC offset; float speed; };   // "offset" is how far the zero point has moved
+static DUST dust;
 static int last_origin[3];
 static DWORD random_state = 0x2F6E2B1;
 
@@ -498,14 +505,105 @@ static void Find_Camera(const BYTE* actor) {
 }
 
 
+//____________________________________________________________
+static void Update_Dust(const BYTE* space, VEC shift) {
+
+    const int ship = Read<int>(space, SPACE_VIEW_SHIP);
+    const VEC* position = ship >= 0 && ship < SHIP_COUNT ? Read<const VEC*>(space + SHIP_RECORD + ship * SHIP_SIZE, REC_POSITION) : nullptr;
+    dust.offset = dust.offset + shift;
+    for (float* part : { &dust.offset.x, &dust.offset.y, &dust.offset.z })
+        *part = fmodf(*part, DUST_CUBE);
+    if (!position)
+        return;
+    dust.movement = *position - (dust.last - shift);
+    if (ship != dust.ship || !(Length(dust.movement) < 200.0f))
+        dust.movement = {};
+    dust.ship = ship;
+    dust.last = *position;
+    const int player = Read<int>(space, SPACE_PLAYER);
+    const float top_speed = player >= 0 && player < SHIP_COUNT ? *(float*)(0x4C6924 + Read<WORD>(space + SHIP_RECORD + player * SHIP_SIZE, REC_TYPE) * 0x48) : 0.0f;
+    dust.speed = top_speed > 0.0f ? min(Length(dust.movement) / top_speed, 1.0f) : 0.0f;
+}
+
+
+//____________________________________________________________
+static float Smooth_Step(float from, float to, float x) {
+    x = max(0.0f, min((x - from) / (to - from), 1.0f));
+    return x * x * (3.0f - 2.0f * x);
+}
+
+
+// From the middle of a cube, whichever copy is near.
+//____________________________________________________________
+static float Wrap_Dust(float x) {
+    x = fmodf(x, DUST_CUBE);
+    return (x < 0.0f ? x + DUST_CUBE : x) - DUST_CUBE * 0.5f;
+}
+
+
+// v: matrix of the ship the camera is on.
+//____________________________________________________________
+static void Draw_Dust(const VEC* v) {
+
+    static struct { VEC place; float strength; bool is_warm; } spots[DUST_COUNT];
+    static bool is_made = false;
+    if (!is_made) {
+        is_made = true;
+        DWORD state = 7;
+        const auto next = [&state] { state = state * 1664525 + 1013904223; return (state >> 8) / 16777216.0f; };
+        for (int i = 0; i < DUST_COUNT; i++) {
+            auto& spot = spots[i];
+            // One in each of 3 x 2 x 4 parts, so that no side of the cube is empty.
+            spot.place = { (i % 3 + next()) / 3.0f * DUST_CUBE, (i / 3 % 2 + next()) / 2.0f * DUST_CUBE, (i / 6 + next()) / 4.0f * DUST_CUBE };
+            spot.is_warm = next() >= 0.72f;
+            spot.strength = 0.45f + 0.55f * next();
+        }
+    }
+    const float* eye = smoke_camera.eye;
+    const VEC camera = v[3] + v[0] * eye[0] + v[1] * eye[1] + v[2] * eye[2] + dust.offset;
+    static SPACE3D_SPECK specks[DUST_COUNT * 27];
+    int count = 0;
+    for (const auto& spot : spots) {
+        const VEC nearest{ Wrap_Dust(spot.place.x - camera.x), Wrap_Dust(spot.place.y - camera.y), Wrap_Dust(spot.place.z - camera.z) };
+        for (int cell = 0; cell < 27; cell++) {
+            const VEC way = nearest + VEC{ cell % 3 - 1.0f, cell / 3 % 3 - 1.0f, cell / 9 - 1.0f } * DUST_CUBE;
+            const float distance = Length(way);
+            const float strength = spot.strength * (0.45f + 0.75f * dust.speed) * Smooth_Step(1.2f, 4.0f, distance) * (1.0f - Smooth_Step(30.0f, 47.0f, distance));
+            if (strength < 0.01f)
+                continue;
+            SPACE3D_SPECK& speck = specks[count++];
+            for (int k = 0; k < 3; k++)
+                speck.place[k] = eye[k] + Dot(way, v[k]);
+            speck.strength = strength;
+            static const float tints[2][3]{ { 0.62f, 0.72f, 0.88f }, { 0.90f, 0.76f, 0.58f } };
+            memcpy(speck.tint, tints[spot.is_warm], sizeof(speck.tint));
+        }
+    }
+    const float length = Length(dust.movement);
+    const VEC way = length > 0.001f ? dust.movement * (1.0f / length) : v[2];
+    const float direction[3]{ Dot(way, v[0]), Dot(way, v[1]), Dot(way, v[2]) };
+    Space3D_Add_Dust(smoke_camera.to_screen, eye, specks, count, direction, length * 0.8f);
+}
+
+
+// The game's own dust is left out while this is drawn. Until the camera is known, the game's own shows.
+//____________________________________________________________
+bool Effects_Has_Dust() {
+    return dust_on && Wide_3D_Is_On() && smoke_camera.is_known;
+}
+
+
 // Drawn apart from the missiles, so smoke stays when its missile is out of the picture or gone.
 //____________________________________________________________
 void Effects_Scene_End() {
 
     const bool is_main = Space3D_Is_Main();
-    if (is_main && current_space && !smokes.empty() && smoke_camera.is_known && smoke_camera.ship == Read<int>(current_space, SPACE_VIEW_SHIP)) {
-        const BYTE* from = Read<const BYTE*>(current_space + SHIP_RECORD + smoke_camera.ship * SHIP_SIZE, REC_ACTOR);
+    const int ship = is_main && current_space ? Read<int>(current_space, SPACE_VIEW_SHIP) : -1;
+    if (ship >= 0 && ship < SHIP_COUNT && smoke_camera.is_known) {
+        const BYTE* from = Read<const BYTE*>(current_space + SHIP_RECORD + ship * SHIP_SIZE, REC_ACTOR);
         const VEC* v = from ? (const VEC*)(from + ACTOR_MATRIX) : nullptr;
+        if (v && dust_on)
+            Draw_Dust(v);
         for (const SMOKE_TRAIL& smoke : smokes) {
             if (!v)
                 break;
@@ -678,11 +776,10 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     if (Wide_3D_Is_On()) {
         if (engines_on || (weapons_on && Is_Missile(type)))
             Draw_Engines(index, actor);
-        if (weapons_on) {
+        if (weapons_on)
             Draw_Flashes(index);
-            if (!smoke_camera.is_new)
-                Find_Camera(actor);
-        }
+        if (!smoke_camera.is_new)
+            Find_Camera(actor);
     }
 
     const int frame = Read<short>(record, REC_FRAME);
@@ -910,6 +1007,8 @@ void Effects_Update(BYTE* space) {
         flashes.clear();
         smokes.clear();
         smoke_camera = {};
+        dust = {};
+        dust.ship = -1;
         memset(engine_states, 0, sizeof(engine_states));
         wrecks.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
@@ -963,6 +1062,7 @@ void Effects_Update(BYTE* space) {
         Show_Old_Flames(!Wide_3D_Is_On() || !is_ship || !engine_states[player].engines);
     }
 
+    Update_Dust(space, shift);
     if (weapons_on) {
         for (size_t i = 0; i < flashes.size();) {
             HIT_FLASH& flash = flashes[i];
@@ -1381,6 +1481,7 @@ void Modifications_Effects() {
 
     range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
     threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
+    dust_on = EFFECTS_BUILD >= 28 && ConfigReadInt(L"SPACE", L"NEW_DUST", CONFIG_SPACE_NEW_DUST) != 0;
     weapons_on = EFFECTS_BUILD >= 26 && ConfigReadInt(L"SPACE", L"NEW_WEAPONS", CONFIG_SPACE_NEW_WEAPONS) != 0;
     engines_on = EFFECTS_BUILD >= 23 && ConfigReadInt(L"SPACE", L"ENGINE_GLOW", CONFIG_SPACE_ENGINE_GLOW) != 0;
 #if EFFECTS_BUILD < 10

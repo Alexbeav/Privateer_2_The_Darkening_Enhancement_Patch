@@ -10,6 +10,8 @@ void Effects_Update(BYTE* space);
 
 // For the new 3D graphics. True if the object was a shot, which is then drawn.
 bool Effects_Draw_Shot(const BYTE* actor);
+// The dust is drawn by the renderer.
+bool Effects_Has_Dust();
 // Before the end of each 3D scene.
 void Effects_Scene_End();
 
