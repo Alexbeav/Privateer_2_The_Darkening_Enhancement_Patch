@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 28
+#define EFFECTS_BUILD 29
 #endif
 #include "Mod_Effects.h"
 
@@ -202,7 +202,7 @@ void Wide_3D_Scene_Begin(bool is_main, bool in_between) {
 void Wide_3D_Scene_End(bool in_between) {
     if (!Wide_3D_Is_On())
         return;
-    Effects_Scene_End();
+    Effects_Scene_End(in_between);
     Space3D_Scene_End(in_between ? Smooth_Colour() : wide_colour);
 }
 

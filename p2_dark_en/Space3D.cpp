@@ -13,6 +13,7 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <future>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +33,10 @@
 #include "shaders\compiled_h\PS_Space3D_Bolt.h"
 #include "shaders\compiled_h\PS_Space3D_Flash.h"
 #include "shaders\compiled_h\PS_Space3D_Smoke.h"
+#include "shaders\compiled_h\VS_Space3D_Blast.h"
+#include "shaders\compiled_h\PS_Space3D_Explosion.h"
+#include "shaders\compiled_h\PS_Space3D_Debris_Smoke.h"
+#include "Blast.h"
 #include "shaders\compiled_h\PS_Space3D_Sky_Bake.h"
 #include "shaders\compiled_h\PS_Space3D_Sky.h"
 #include "shaders\compiled_h\VS_Space3D_Star.h"
@@ -274,6 +279,8 @@ struct Surface {
     std::shared_ptr<SURFACE_FILES> files;
     ID3D11ShaderResourceView* view[SURFACE_MAPS]{};
     int next = 0;                   // the next one to give to the graphics card
+    bool is_asked = false;          // being read, or done
+    bool is_wanted = false;         // something with this texture was drawn
 };
 
 // The pictures of one planet, only in memory while it is seen.
@@ -308,6 +315,9 @@ struct Picture {
     std::vector<Flame> flames;
     std::vector<Flame> bolts;           // these two give the numbers in Flame another meaning, see Space3D_Weapon.hlsli
     std::vector<Flame> flashes;
+    std::vector<Flame> blasts;
+    std::vector<Trail> blast_smoke;
+    std::vector<Trail> splinters;
     int bolt_lights = 0;
     std::vector<Trail> trails;
     std::vector<Point_Light> points;    // position still on the screen: x, y, w
@@ -329,6 +339,9 @@ struct Picture {
         planets.clear();
         bolts.clear();
         flashes.clear();
+        blasts.clear();
+        blast_smoke.clear();
+        splinters.clear();
         bolt_lights = 0;
         trails.clear();
         has_lens = false;
@@ -420,6 +433,14 @@ struct Gpu {
     ID3D11PixelShader* ps_bolt = nullptr;
     ID3D11PixelShader* ps_flash = nullptr;
     ID3D11PixelShader* ps_smoke = nullptr;
+    // For explosions.
+    ID3D11VertexShader* vs_blast = nullptr;
+    ID3D11PixelShader* ps_blast = nullptr;
+    ID3D11PixelShader* ps_blast_smoke = nullptr;
+    ID3D11BlendState* blast_blend[2]{};     // the shader itself says how much of what is behind still shows
+    ID3D11SamplerState* noise_sampler = nullptr;
+    ID3D11ShaderResourceView* noise = nullptr;
+    bool has_blasts = false;
     ID3D11Buffer* flame_constants = nullptr;
     ID3D11BlendState* flame_blend[2]{};     // without and with the glow that alpha feeds
     ID3D11BlendState* trail_blend[2]{};
@@ -752,6 +773,61 @@ bool Create_Engine_Objects(ID3D11Device* device) {
 }
 
 
+// The noise takes a moment to make, so that is done aside. Never freed: its end must not wait for a thread while the game closes.
+//______________________________________________________________________
+const std::vector<uint8_t>& Blast_Noise(bool only_start) {
+    static auto* noise = new std::shared_future<std::vector<uint8_t>>(std::async(std::launch::async, Blast::Noise));
+    static const std::vector<uint8_t> none;
+    return only_start ? none : noise->get();
+}
+
+
+//______________________________________________________________________
+bool Create_Blast_Objects(ID3D11Device* device) {
+
+    Blast_Noise(true);
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = to.SrcBlendAlpha = D3D11_BLEND_ONE;
+    to.DestBlend = D3D11_BLEND_SRC1_COLOR;
+    to.DestBlendAlpha = D3D11_BLEND_SRC1_ALPHA;
+    for (int i = 0; i < 2; i++) {
+        to.RenderTargetWriteMask = i ? D3D11_COLOR_WRITE_ENABLE_ALL : D3D11_COLOR_WRITE_ENABLE_ALL & ~D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        if (FAILED(device->CreateBlendState(&blend, &gpu.blast_blend[i])))
+            return false;
+    }
+    return SUCCEEDED(device->CreateVertexShader(pVS_Space3D_Blast_mem, sizeof(pVS_Space3D_Blast_mem), nullptr, &gpu.vs_blast)) &&
+        SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Explosion_mem, sizeof(pPS_Space3D_Explosion_mem), nullptr, &gpu.ps_blast)) &&
+        SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Debris_Smoke_mem, sizeof(pPS_Space3D_Debris_Smoke_mem), nullptr, &gpu.ps_blast_smoke)) &&
+        SUCCEEDED(device->CreateSamplerState(&sampler, &gpu.noise_sampler));
+}
+
+
+//______________________________________________________________________
+bool Upload_Noise(ID3D11DeviceContext* context) {
+
+    if (gpu.noise)
+        return true;
+    const UINT size = Blast::NOISE_SIZE;
+    const D3D11_TEXTURE3D_DESC desc{ size, size, size, 0, DXGI_FORMAT_R8G8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, D3D11_RESOURCE_MISC_GENERATE_MIPS };
+    ID3D11Texture3D* volume = nullptr;
+    if (FAILED(gpu.device->CreateTexture3D(&desc, nullptr, &volume)))
+        return false;
+    if (SUCCEEDED(gpu.device->CreateShaderResourceView(volume, nullptr, &gpu.noise))) {
+        context->UpdateSubresource(volume, 0, nullptr, Blast_Noise(false).data(), size * 2, size * size * 2);
+        context->GenerateMips(gpu.noise);
+    }
+    volume->Release();
+    return gpu.noise != nullptr;
+}
+
+
 //____________________________________
 bool Create_Device_Objects(ID3D11Device* device) {
 
@@ -807,6 +883,7 @@ bool Create_Device_Objects(ID3D11Device* device) {
         return false;
     gpu.has_modern = Create_Modern_Objects(device);
     gpu.has_engines = Create_Engine_Objects(device);
+    gpu.has_blasts = gpu.has_engines && Create_Blast_Objects(device);
     gpu.has_planets = gpu.has_engines && Create_Planet_Objects(device);
     gpu.has_sky = Create_Sky_Objects(device);
     return true;
@@ -979,13 +1056,31 @@ ID3D11ShaderResourceView* Create_Surface_View(const SURFACE_PICTURE& picture, DX
 }
 
 
+// One texture at a time: its pictures take 90 MB until they are on the graphics card. What is in sight goes first.
+//______________________________________________________________________
+void Read_Next_Surface() {
+    Surface* next = nullptr;
+    for (auto& item : surfaces)
+        if (!item.second.is_asked && (!next || (item.second.is_wanted && !next->is_wanted)))
+            next = &item.second;
+    if (!next)
+        return;
+    next->is_asked = true;
+    SurfaceMaps_Read({ next->files });
+}
+
+
 // Gives at most one picture to the graphics card for each picture drawn, so the game does not stop for them.
 //_________________________________________________
 void Upload_Surfaces() {
 
+    bool is_busy = false;
     for (auto& item : surfaces) {
         Surface& surface = item.second;
-        if (surface.next == SURFACE_MAPS || !surface.files->is_read.load(std::memory_order_acquire))
+        if (!surface.is_asked || surface.next == SURFACE_MAPS)
+            continue;
+        is_busy = true;
+        if (!surface.files->is_read.load(std::memory_order_acquire))
             continue;
         SURFACE_PICTURE& picture = surface.files->picture[surface.next];
         const bool is_colour = surface.next == SURFACE_COLOUR || surface.next == SURFACE_GLOW;
@@ -1002,6 +1097,8 @@ void Upload_Surfaces() {
         surface.next++;
         return;
     }
+    if (!is_busy)
+        Read_Next_Surface();
 }
 
 
@@ -1038,6 +1135,7 @@ const Surface* Get_Surface(uint64_t texture) {
     auto found = has_surfaces ? surfaces.find(texture) : surfaces.end();
     if (found == surfaces.end())
         return nullptr;
+    found->second.is_wanted = true;
     for (ID3D11ShaderResourceView* view : found->second.view)
         if (!view)
             return nullptr;
@@ -1468,10 +1566,50 @@ void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
 }
 
 
+// Burning pieces, then fire and smoke, then splinters.
+//______________________________________________________________________
+void Draw_Blasts(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
+
+    if (!gpu.has_blasts || picture.blasts.empty() || !Upload_Noise(context))
+        return;
+    ID3D11ShaderResourceView* old_view = nullptr;
+    ID3D11SamplerState* old_sampler = nullptr;
+    context->PSGetShaderResources(0, 1, &old_view);
+    context->PSGetSamplers(0, 1, &old_sampler);
+    context->PSSetShaderResources(0, 1, &gpu.noise);
+    context->PSSetSamplers(0, 1, &gpu.noise_sampler);
+    context->RSSetState(gpu.no_clip);
+    const auto draw_ribbons = [&](const std::vector<Trail>& ribbons, ID3D11PixelShader* shader) {
+        context->IASetInputLayout(gpu.input);
+        context->VSSetShader(gpu.vs_trail, nullptr, 0);
+        context->PSSetShader(shader, nullptr, 0);
+        context->OMSetBlendState(gpu.trail_blend[feeds_glow], nullptr, 0xFFFFFFFF);
+        for (const Trail& ribbon : ribbons)
+            if (Fill_Buffer(context, gpu.flame_constants, ribbon.to_screen, sizeof(ribbon.to_screen)))
+                context->Draw(ribbon.count, ribbon.first);
+    };
+    draw_ribbons(picture.blast_smoke, gpu.ps_blast_smoke);
+
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(gpu.vs_blast, nullptr, 0);
+    context->PSSetShader(gpu.ps_blast, nullptr, 0);
+    context->OMSetBlendState(gpu.blast_blend[feeds_glow], nullptr, 0xFFFFFFFF);
+    for (const Flame& box : picture.blasts)
+        if (Fill_Buffer(context, gpu.flame_constants, &box, sizeof(box)))
+            context->Draw(36, 0);
+
+    draw_ribbons(picture.splinters, gpu.ps_trail);
+    context->PSSetShaderResources(0, 1, &old_view);
+    context->PSSetSamplers(0, 1, &old_sampler);
+    Free(old_view);
+    Free(old_sampler);
+}
+
+
 //______________________________________________________________________
 void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
 
-    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty() && picture.bolts.empty() && picture.flashes.empty()))
+    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty() && picture.bolts.empty() && picture.flashes.empty() && picture.blasts.empty()))
         return;
     context->OMSetDepthStencilState(gpu.depth_read, 0);
     context->RSSetState(gpu.no_cull);
@@ -1491,6 +1629,7 @@ void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool fee
             if (trail.is_smoke == is_smoke && Fill_Buffer(context, gpu.flame_constants, trail.to_screen, sizeof(trail.to_screen)))
                 context->Draw(trail.count, trail.first);
     }
+    Draw_Blasts(context, picture, feeds_glow);
 
     context->RSSetState(gpu.no_clip);
     context->IASetInputLayout(nullptr);
@@ -1607,7 +1746,6 @@ void Destroy_Device_Objects() {
 
     for (auto& image : images)
         Free(image.second.view);
-    std::vector<std::shared_ptr<SURFACE_FILES>> again;
     for (auto& item : surfaces) {
         Surface& surface = item.second;
         for (auto& view : surface.view)
@@ -1620,10 +1758,8 @@ void Destroy_Device_Objects() {
             files->path[i] = surface.files->path[i];
         surface.files = files;
         surface.next = 0;
-        again.push_back(files);
+        surface.is_asked = false;
     }
-    if (!again.empty())
-        SurfaceMaps_Read(again);
     for (int i = 0; i < 4; i++) {
         Free(gpu.layer_view[i]);
         Free(gpu.layer[i]);
@@ -1656,6 +1792,13 @@ void Destroy_Device_Objects() {
     Free(gpu.ps_bolt);
     Free(gpu.ps_flash);
     Free(gpu.ps_smoke);
+    Free(gpu.vs_blast);
+    Free(gpu.ps_blast);
+    Free(gpu.ps_blast_smoke);
+    Free(gpu.blast_blend[0]);
+    Free(gpu.blast_blend[1]);
+    Free(gpu.noise_sampler);
+    Free(gpu.noise);
     Free(gpu.flame_constants);
     for (int i = 0; i < 2; i++) {
         Free(gpu.flame_blend[i]);
@@ -2256,6 +2399,73 @@ void Space3D_Add_Smoke(const float to_screen[16], const float eye[3], const SPAC
 
 
 //____________________________________________________________________________________________________
+static Trail Add_Corners(const float to_screen[16], const float centre[3], const std::vector<float>& from) {
+
+    Trail trail{};
+    memcpy(trail.to_screen, to_screen, sizeof(trail.to_screen));
+    trail.first = (UINT)current->vertices.size();
+    if (current->vertices.size() + from.size() / 8 > MAX_VERTICES)
+        return trail;
+    for (size_t i = 0; i + 8 <= from.size(); i += 8)
+        current->vertices.push_back({ { from[i] + centre[0], from[i + 1] + centre[1], from[i + 2] + centre[2] }, { from[i + 3], from[i + 4] }, { from[i + 5], from[i + 6], from[i + 7] } });
+    trail.count = (UINT)current->vertices.size() - trail.first;
+    return trail;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Blast(const float to_screen[16], const float eye[3], const SPACE3D_BLAST& blast) {
+
+    if (!current || !current_is_main || !(blast.radius > 0.0f) || blast.age < 0.0f)
+        return;
+    const float* s = to_screen;
+    const float across = sqrtf(s[0] * s[0] + s[4] * s[4] + s[8] * s[8]), ahead = sqrtf(s[3] * s[3] + s[7] * s[7] + s[11] * s[11]);
+    if (!(across > 0.0f))
+        return;
+    const float pixel = 2.0f * ahead / (across * max((float)current->width, 640.0f));      // at distance 1
+    for (const Blast::Part& part : Blast::Parts(blast.radius, blast.is_missile, blast.seed)) {
+        const float age = blast.age - part.start;
+        if (age < 0.0f || age > Blast::Life(part.radius, blast.is_missile))
+            continue;
+        const float centre[3]{ blast.place[0] + part.at.x, blast.place[1] + part.at.y, blast.place[2] + part.at.z };
+        const Blast::Vec from{ eye[0] - centre[0], eye[1] - centre[1], eye[2] - centre[2] };
+        if (part.is_first) {
+            std::vector<float> corners;
+            if (!blast.is_missile) {
+                Blast::Smoking_Pieces(corners, part.radius, part.seed, age, from);
+                current->blast_smoke.push_back(Add_Corners(to_screen, centre, corners));
+                corners.clear();
+            }
+            Blast::Splinters(corners, part.radius, blast.is_missile, part.seed, age, from, pixel);
+            current->splinters.push_back(Add_Corners(to_screen, centre, corners));
+        }
+        Flame box{};
+        memcpy(box.to_screen, to_screen, sizeof(box.to_screen));
+        for (int k = 0; k < 4; k++)
+            box.to_screen[12 + k] += centre[0] * s[k] + centre[1] * s[4 + k] + centre[2] * s[8 + k];
+        box.eye[0] = from.x;
+        box.eye[1] = from.y;
+        box.eye[2] = from.z;
+        box.time = age;
+        box.size[0] = part.radius;
+        box.size[1] = Blast::Pace(part.radius);
+        box.thrust = blast.is_missile ? 1.0f : 0.0f;
+        box.burner = part.is_first ? 0.0f : 1.0f;
+        box.seed = part.seed;
+        box.pad0 = 1.0f;
+        memcpy(box.tint, blast.sun, sizeof(box.tint));
+        for (int k = 0; k < 3; k++) {
+            box.box_high[k] = Blast::Box(part.radius);
+            box.box_low[k] = -box.box_high[k];
+        }
+        current->blasts.push_back(box);
+        const Blast::Glow glow = Blast::Light(part.radius, age);
+        Add_Light(to_screen, centre, glow.reach, glow.colour, 1.0f);
+    }
+}
+
+
+//____________________________________________________________________________________________________
 void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE3D_SPECK* specks, int count, const float direction[3], float length) {
 
     if (!current || !current_is_main || count < 1 || current->vertices.size() + count * 12 > MAX_VERTICES)
@@ -2357,17 +2567,14 @@ void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& list) {
         for (auto& view : item.second.view)
             Free(view);
     surfaces.clear();
-    std::vector<std::shared_ptr<SURFACE_FILES>> to_read;
     for (const SPACE3D_SURFACE& from : list) {
         Surface& surface = surfaces[Hash_Pixels(from.pixels, from.row, from.width, from.height)];
         surface.files = std::make_shared<SURFACE_FILES>();
         for (int i = 0; i < SURFACE_MAPS; i++)
             surface.files->path[i] = from.files[i];
-        to_read.push_back(surface.files);
     }
     has_surfaces = true;
-    if (!to_read.empty())
-        SurfaceMaps_Read(to_read);
+    Read_Next_Surface();
 }
 
 

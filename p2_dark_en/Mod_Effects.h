@@ -13,7 +13,7 @@ bool Effects_Draw_Shot(const BYTE* actor);
 // The dust is drawn by the renderer.
 bool Effects_Has_Dust();
 // Before the end of each 3D scene.
-void Effects_Scene_End();
+void Effects_Scene_End(bool in_between = false);
 
 // Around the game's own drawing of the target markers. "width" is that of the picture they are drawn on.
 void Effects_Before_Markers(BYTE* space, int width);

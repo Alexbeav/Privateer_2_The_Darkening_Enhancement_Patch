@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 28
+#define EFFECTS_BUILD 29
 #endif
 
 #include <cmath>
@@ -11,6 +11,8 @@
 #include "Mod_Effects.h"
 #include "Mod_Wide.h"
 #include "Space3D.h"
+#include "Blast.h"
+#include <algorithm>
 #include "configTools.h"
 #include "memwrite.h"
 #include "modifications.h"
@@ -85,6 +87,7 @@ static bool threat_mark_on = true;
 static bool engines_on = true;
 static bool weapons_on = true;
 static bool dust_on = true;
+static bool blasts_on = true;
 
 // The game's own series of pictures: first picture, how many.
 struct SERIES { int first; int count; };
@@ -196,8 +199,14 @@ static DUST dust;
 static int last_origin[3];
 static DWORD random_state = 0x2F6E2B1;
 
-struct WRECK { VEC position; float radius; int age; };
+struct WRECK { VEC position; float radius; int age; VEC movement; bool is_missile; };
 static std::vector<WRECK> wrecks;
+
+// These go on when the game's own explosion has ended.
+struct BLAST { VEC position; VEC movement; float radius; int age; float seed; bool is_missile; };
+static std::vector<BLAST> blasts;
+#define MAX_BLASTS 24
+#define UPDATES_PER_SECOND 30.0f
 
 struct PICTURE {
     std::vector<BYTE> pixels;
@@ -593,9 +602,12 @@ bool Effects_Has_Dust() {
 }
 
 
+static void Draw_Blasts(const VEC* v, bool in_between);
+
+
 // Drawn apart from the missiles, so smoke stays when its missile is out of the picture or gone.
 //____________________________________________________________
-void Effects_Scene_End() {
+void Effects_Scene_End(bool in_between) {
 
     const bool is_main = Space3D_Is_Main();
     const int ship = is_main && current_space ? Read<int>(current_space, SPACE_VIEW_SHIP) : -1;
@@ -604,6 +616,8 @@ void Effects_Scene_End() {
         const VEC* v = from ? (const VEC*)(from + ACTOR_MATRIX) : nullptr;
         if (v && dust_on)
             Draw_Dust(v);
+        if (v && blasts_on)
+            Draw_Blasts(v, in_between);
         for (const SMOKE_TRAIL& smoke : smokes) {
             if (!v)
                 break;
@@ -759,6 +773,43 @@ static void Draw_Engines(int index, const BYTE* actor) {
 }
 
 
+//____________________________________________________________
+static bool Has_New_Blasts() {
+    return blasts_on && Wide_3D_Is_On();
+}
+
+
+// v: matrix of the ship the camera is on.
+//____________________________________________________________
+static void Draw_Blasts(const VEC* v, bool in_between) {
+
+    // From the ship's place, but along the axes of the world.
+    float to_screen[16];
+    const float* s = smoke_camera.to_screen;
+    for (int k = 0; k < 4; k++) {
+        const VEC column = v[0] * s[k] + v[1] * s[4 + k] + v[2] * s[8 + k];
+        to_screen[k] = column.x;
+        to_screen[4 + k] = column.y;
+        to_screen[8 + k] = column.z;
+        to_screen[12 + k] = s[12 + k];
+    }
+    const VEC eye = v[0] * smoke_camera.eye[0] + v[1] * smoke_camera.eye[1] + v[2] * smoke_camera.eye[2];
+    const BYTE* light = Read<const BYTE*>(current_space, 0x2442C);
+    const VEC sun = light ? Read<VEC>(light, ACTOR_MATRIX + 24) : VEC{ 0.0f, 1.0f, 0.0f };
+
+    std::vector<std::pair<float, SPACE3D_BLAST>> order;
+    for (const BLAST& blast : blasts) {
+        // In the picture between two updates it has come half as far.
+        const VEC place = blast.position - (in_between && blast.age ? blast.movement * 0.5f : VEC{}) - v[3];
+        const float age = max(blast.age - (in_between ? 0.5f : 0.0f), 0.0f) / UPDATES_PER_SECOND;
+        order.push_back({ Length(place - eye), { { place.x, place.y, place.z }, blast.radius, age, blast.seed, blast.is_missile, { sun.x, sun.y, sun.z } } });
+    }
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& blast : order)
+        Space3D_Add_Blast(to_screen, &eye.x, blast.second);
+}
+
+
 // Called for every ship, wreck, explosion or other object the game draws, after its model. BRender's matrices are for that object.
 //____________________________________________________________
 static void __cdecl Effects_Draw_Object(const BYTE* actor) {
@@ -785,7 +836,8 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     const int frame = Read<short>(record, REC_FRAME);
     if (frame != -1 && Wide_Is_Active()) {
         const bool is_explosion = type == TYPE_EXPLOSION || type == TYPE_WARP;
-        Draw_Picture(frame, {}, (is_explosion ? max(ship.blast_radius, 3.0f) : 4.0f) * 3.4f / 96.0f, 0.0f, 0.35f);
+        if (type != TYPE_EXPLOSION || !Has_New_Blasts())
+            Draw_Picture(frame, {}, (is_explosion ? max(ship.blast_radius, 3.0f) : 4.0f) * 3.4f / 96.0f, 0.0f, 0.35f);
     }
 
     const float* m = (const float*)(actor + ACTOR_MATRIX);
@@ -933,7 +985,49 @@ static void Show_Damage(int index, const BYTE* record, SHIP_STATE& ship) {
 
 
 //____________________________________________________________
-static void Start_Explosion(int index, SHIP_STATE& ship, WORD previous_type) {
+static void Add_Blast(VEC position, float radius, VEC movement, bool is_missile) {
+
+    if (is_missile) {
+        // It goes along with what was hit.
+        movement = {};
+        float nearest = 1e30f;
+        for (const SHIP_STATE& ship : ships) {
+            const float distance = ship.type && ship.type != TYPE_EXPLOSION && ship.type != TYPE_WARP && ship.radius > 0.0f && !Is_Missile(ship.type) ? Length(ship.position - position) : 1e30f;
+            if (distance < nearest && distance < ship.radius * 1.5f + 3.0f) {
+                nearest = distance;
+                movement = ship.movement;
+            }
+        }
+    }
+    // The game can make more than one for the same ship.
+    for (const BLAST& blast : blasts)
+        if (!is_missile && !blast.is_missile && blast.age < 3 && Length(blast.position - position) < radius && blast.radius >= radius * 0.9f)
+            return;
+    if (blasts.size() >= MAX_BLASTS)
+        blasts.erase(blasts.begin());
+    blasts.push_back({ position, movement, radius, 0, Random(), is_missile });
+}
+
+
+//____________________________________________________________
+static void Update_Blasts(VEC shift) {
+    for (size_t i = 0; i < blasts.size();) {
+        BLAST& blast = blasts[i];
+        blast.position = blast.position - shift + blast.movement;
+        blast.age++;
+        float life = 0.0f;
+        for (const Blast::Part& part : Blast::Parts(blast.radius, blast.is_missile, blast.seed))
+            life = max(life, part.start + Blast::Life(part.radius, blast.is_missile));
+        if (blast.age > life * UPDATES_PER_SECOND)
+            blasts.erase(blasts.begin() + i);
+        else
+            i++;
+    }
+}
+
+
+//____________________________________________________________
+static void Start_Explosion(int index, SHIP_STATE& ship, WORD previous_type, VEC movement) {
 
     if (ship.type == TYPE_WARP) {
         // It is made where the ship is, and the ship itself stays in the list. No fire: nothing blew up.
@@ -943,20 +1037,28 @@ static void Start_Explosion(int index, SHIP_STATE& ship, WORD previous_type) {
                 ship.blast_radius = min(ships[i].radius * 1.5f, 80.0f);
         return;
     }
+    bool is_missile = Is_Missile(previous_type);
     if (previous_type && ship.radius > 0.0f)
         ship.blast_radius = ship.radius;
     else {
+        // The ship is already gone from the list. A missile which hit it may have ended at the same moment.
         ship.blast_radius = 4.0f;
         float nearest = 1e30f;
         for (const WRECK& wreck : wrecks) {
-            const float distance = Length(wreck.position - ship.position);
-            if (distance < nearest && distance < wreck.radius * 4.0f + 10.0f) {
+            const float distance = Length(wreck.position - ship.position) + (wreck.is_missile ? 1000.0f : 0.0f);
+            if (distance < nearest && distance < wreck.radius * 4.0f + (wreck.is_missile ? 1010.0f : 10.0f)) {
                 nearest = distance;
                 ship.blast_radius = wreck.radius;
+                movement = wreck.movement;
+                is_missile = wreck.is_missile;
             }
         }
     }
     ship.blast_radius = min(ship.blast_radius, 80.0f);
+    if (Has_New_Blasts()) {
+        Add_Blast(ship.position, is_missile ? 1.5f : max(ship.blast_radius, 1.0f), movement, is_missile);
+        return;
+    }
     if (!damage_on || ship.blast_radius < 2.0f)
         return;
     // More bursts around the first.
@@ -1011,6 +1113,7 @@ void Effects_Update(BYTE* space) {
         dust.ship = -1;
         memset(engine_states, 0, sizeof(engine_states));
         wrecks.clear();
+        blasts.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
     }
     // The game moves its zero point along with the player.
@@ -1027,6 +1130,7 @@ void Effects_Update(BYTE* space) {
 
     bool is_new[SHIP_COUNT]{};
     WORD previous_types[SHIP_COUNT]{};
+    VEC previous_movement[SHIP_COUNT];
     bool jumped[SHIP_COUNT]{};
     for (int i = 0; i < SHIP_COUNT; i++) {
         const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
@@ -1035,10 +1139,11 @@ void Effects_Update(BYTE* space) {
         const VEC* position = Read<const VEC*>(record, REC_POSITION);
         const VEC previous = ship.position - shift;
         previous_types[i] = ship.type;
+        previous_movement[i] = ship.movement;
         is_new[i] = type != ship.type;
         if (is_new[i]) {
             if (ship.type && ship.radius > 0.0f)
-                wrecks.push_back({ previous, ship.radius, 0 });
+                wrecks.push_back({ previous, ship.radius, 0, ship.movement, Is_Missile(ship.type) });
             ship.type = type;
             memset(ship.has_mark, 0, sizeof(ship.has_mark));
         }
@@ -1063,6 +1168,7 @@ void Effects_Update(BYTE* space) {
     }
 
     Update_Dust(space, shift);
+    Update_Blasts(shift);
     if (weapons_on) {
         for (size_t i = 0; i < flashes.size();) {
             HIT_FLASH& flash = flashes[i];
@@ -1102,8 +1208,8 @@ void Effects_Update(BYTE* space) {
         const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
         if (ship.type == TYPE_EXPLOSION || ship.type == TYPE_WARP) {
             if (is_new[i])
-                Start_Explosion(i, ship, previous_types[i]);
-            if (is_new[i] && weapons_on && Wide_3D_Is_On() && Is_Missile(previous_types[i]))
+                Start_Explosion(i, ship, previous_types[i], previous_movement[i]);
+            if (is_new[i] && weapons_on && Wide_3D_Is_On() && !blasts_on && Is_Missile(previous_types[i]))
                 Add_Flash(i, {}, {}, 4.0f, 27, SPACE3D_FLASH_WARHEAD, 1);
             ship.radius = 0.0f;
             continue;
@@ -1481,6 +1587,7 @@ void Modifications_Effects() {
 
     range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
     threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
+    blasts_on = EFFECTS_BUILD >= 29 && ConfigReadInt(L"SPACE", L"NEW_EXPLOSIONS", CONFIG_SPACE_NEW_EXPLOSIONS) != 0;
     dust_on = EFFECTS_BUILD >= 28 && ConfigReadInt(L"SPACE", L"NEW_DUST", CONFIG_SPACE_NEW_DUST) != 0;
     weapons_on = EFFECTS_BUILD >= 26 && ConfigReadInt(L"SPACE", L"NEW_WEAPONS", CONFIG_SPACE_NEW_WEAPONS) != 0;
     engines_on = EFFECTS_BUILD >= 23 && ConfigReadInt(L"SPACE", L"ENGINE_GLOW", CONFIG_SPACE_ENGINE_GLOW) != 0;

@@ -68,6 +68,17 @@ struct SPACE3D_FLASH {
     float tint[3];
     float seed;                     // 0 to 1
 };
+// An explosion. Everything in the axes of the world.
+struct SPACE3D_BLAST {
+    float place[3];
+    float radius;                   // of what blew up
+    float age;                      // in seconds
+    float seed;                     // 0 to 1
+    bool is_missile;
+    float sun[3];                   // towards the sun, length 1
+};
+// Add the farthest first.
+void Space3D_Add_Blast(const float to_screen[16], const float eye[3], const SPACE3D_BLAST& blast);
 struct SPACE3D_SPECK { float place[3]; float strength; float tint[3]; };
 // Dust: a short streak for each speck, all in the same direction (length 1). "length" is that of the streaks.
 void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE3D_SPECK* specks, int count, const float direction[3], float length);
