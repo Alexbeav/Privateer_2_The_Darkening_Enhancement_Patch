@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace P2Launcher
+{
+    public partial class MainWindow : Window
+    {
+        static readonly string[] pages = { "Play", "Video", "Gameplay", "Controls", "Mods" };
+        readonly Game game;
+        readonly ModList mods;
+        string page = "";
+
+        public MainWindow()
+        {
+            InitializeComponent();
+            string[] arguments = Environment.GetCommandLineArgs();
+            game = new Game(AppDomain.CurrentDomain.BaseDirectory);
+            Try(game.Prepare);
+            mods = new ModList(game);
+            foreach (string name in pages)
+            {
+                var tab = new Button { Content = name, HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8), FontSize = 16 };
+                tab.Click += (s, e) => Show(name);
+                Tabs.Children.Add(tab);
+            }
+            AllowDrop = true;
+            Drop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddMods(files); };
+            Activated += (s, e) => { if (page == "Mods") { mods.Load(); Show(page); } };
+            string first = arguments.FirstOrDefault(a => a.StartsWith("/page:", StringComparison.OrdinalIgnoreCase));
+            Show(pages.FirstOrDefault(p => first != null && p.Equals(first.Substring(6), StringComparison.OrdinalIgnoreCase)) ?? "Play");
+        }
+
+        Brush Colour(string name) => (Brush)FindResource(name);
+
+        /// <summary>Runs something that may fail on a locked file, and says so in the corner.</summary>
+        bool Try(Action action)
+        {
+            try
+            {
+                action();
+                return true;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception || error is InvalidOperationException)
+            {
+                Say("That did not work: " + error.Message + (error is UnauthorizedAccessException || (error as System.ComponentModel.Win32Exception)?.NativeErrorCode == 5 ?
+                    " Windows does not allow changes in the game's folder. Try running the launcher as administrator." : ""), true);
+                return false;
+            }
+        }
+
+        void Say(string text, bool isProblem = false)
+        {
+            Status.Text = text;
+            Status.Foreground = Colour(isProblem ? "Warn" : "Muted");
+        }
+
+        void Show(string name)
+        {
+            double at = name == page ? Scroll.VerticalOffset : 0;
+            page = name;
+            foreach (Button tab in Tabs.Children)
+            {
+                bool isThis = (string)tab.Content == name;
+                tab.Background = Colour(isThis ? "Button" : "Panel");
+                tab.BorderBrush = Colour(isThis ? "Edge" : "Line");
+            }
+            Page.Children.Clear();
+            Page.Children.Add(new TextBlock { Text = name == "Play" ? "Ready to fly" : name, FontSize = 28, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 14) });
+            switch (name)
+            {
+                case "Play": ShowPlay(); break;
+                case "Video": ShowVideo(); break;
+                case "Gameplay": ShowGameplay(); break;
+                case "Controls": ShowControls(); break;
+                case "Mods": ShowMods(); break;
+            }
+            Scroll.ScrollToVerticalOffset(at);
+        }
+
+        TextBlock Text(string text, string colour = "Muted", double size = 14, double below = 0) =>
+            new TextBlock { Text = text, Foreground = Colour(colour), FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, below) };
+
+        void Heading(string text) => Page.Children.Add(new TextBlock { Text = text, Foreground = Colour("Orange"), FontSize = 15, Margin = new Thickness(2, 16, 0, 8) });
+
+        /// <summary>One setting: name and explanation on the left, the switch or list on the right.</summary>
+        void Row(string name, string about, FrameworkElement control)
+        {
+            AutomationProperties.SetName(control, name);
+            AutomationProperties.SetHelpText(control, about);
+            control.VerticalAlignment = VerticalAlignment.Center;
+            control.Margin = new Thickness(18, 0, 0, 0);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var words = new StackPanel();
+            words.Children.Add(Text(name, "Text", 15.5));
+            if (about != "")
+                words.Children.Add(Text(about, "Muted", 13));
+            grid.Children.Add(words);
+            Grid.SetColumn(control, 1);
+            grid.Children.Add(control);
+            Page.Children.Add(new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 11, 16, 11), Margin = new Thickness(0, 0, 0, 7) });
+        }
+
+        void Switch(string name, string about, string section, string key, bool otherwise, bool isUserFile = false, string on = "1", string off = "0")
+        {
+            string file = isUserFile ? game.UserIni : game.MainIni;
+            var box = new CheckBox { IsChecked = Game.Read(file, section, key, otherwise ? on : off) == on, IsEnabled = File.Exists(file) };
+            box.Click += (s, e) =>
+            {
+                if (Try(() => Game.Write(file, section, key, box.IsChecked == true ? on : off)))
+                    Say("Saved.");
+                else
+                    box.IsChecked = !box.IsChecked;
+            };
+            Row(name, box.IsEnabled ? about : about + " Start the game once to be able to change this.", box);
+        }
+
+        void Choice(string name, string about, IList<string> choices, int chosen, Action<int> save, bool isEnabled = true)
+        {
+            var list = new ComboBox { ItemsSource = choices, SelectedIndex = chosen, IsEnabled = isEnabled };
+            bool isBack = false;
+            list.SelectionChanged += (s, e) =>
+            {
+                if (isBack)
+                    return;
+                if (Try(() => save(list.SelectedIndex)))
+                {
+                    chosen = list.SelectedIndex;
+                    Say("Saved.");
+                    return;
+                }
+                isBack = true;
+                list.SelectedIndex = chosen;
+                isBack = false;
+            };
+            // The wheel scrolls the page, and does not change a setting on the way.
+            list.PreviewMouseWheel += (s, e) =>
+            {
+                if (list.IsDropDownOpen)
+                    return;
+                e.Handled = true;
+                Scroll.ScrollToVerticalOffset(Scroll.VerticalOffset - e.Delta);
+            };
+            Row(name, isEnabled ? about : about + " Start the game once to be able to change this.", list);
+        }
+
+        void ShowPlay()
+        {
+            bool isReady = game.IsFound && game.HasPatch;
+            var play = new Button { Content = "Play", FontSize = 26, FontWeight = FontWeights.SemiBold, Padding = new Thickness(64, 12, 64, 12), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 22), IsEnabled = isReady, IsDefault = true };
+            play.Click += (s, e) =>
+            {
+                if (Try(() => game.Start().Dispose()))
+                    Close();
+            };
+            Page.Children.Add(play);
+            if (!game.IsFound)
+                Page.Children.Add(Text("DARK.EXE is not here. Put the launcher in the game's Windows folder, next to DARK.EXE.", "Warn", 15, 12));
+            else if (!game.HasPatch)
+                Page.Children.Add(Text("The enhancement patch, p2den.dll, is missing from this folder.", "Warn", 15, 12));
+            if (!isReady)
+                return;
+            bool on(string key) => Game.Read(game.MainIni, "SPACE", key, "0") == "1";
+            Heading("Your set-up");
+            Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + Game.Read(game.MainIni, "SPACE", "WIDE_WIDTH", "1920") + " x " + Game.Read(game.MainIni, "SPACE", "WIDE_HEIGHT", "1080") : "original 4:3") +
+                (on("SMOOTH") ? ", 60 fps" : ", 30 fps") + (on("NEW_3D") ? ", new 3D graphics" : ", original 3D graphics"), "Text", 15, 6));
+            var active = mods.Mods.Where(m => m.IsOn && m.Problem == "").Select(m => m.Name).ToList();
+            Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
+            foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Problem != ""))
+                Page.Children.Add(Text(mod.Name + " will be skipped. " + mod.Problem, "Warn", 14, 4));
+            Heading("In the game");
+            Page.Children.Add(Text("Alt+O in space: options     Alt+J: controllers     Alt+Enter: window or full screen", "Muted", 14));
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+            public short SpecVersion, DriverVersion, Size, DriverExtra;
+            public int Fields, X, Y, Orientation, FixedOutput;
+            public short Color, Duplex, YResolution, TTOption, Collate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Form;
+            public short LogPixels;
+            public int BitsPerPel, Width, Height, Flags, Frequency, a, b, c, d, e, f, g, h;
+        }
+        [DllImport("user32", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE result);
+
+        void ShowVideo()
+        {
+            Heading("Display");
+            int mode = Game.Read(game.UserIni, "MAIN", "WINDOWED", "0") == "1" ? 2 : Game.Read(game.UserIni, "MAIN", "BORDERLESS", "0") == "1" ? 1 : 0;
+            Choice("Display mode", "Full screen stays on top and shrinks when you switch away. Borderless stays in place behind other windows.", new[] { "Full screen", "Borderless", "Window" }, mode, i =>
+            {
+                if (i < 2)
+                    Game.Write(game.UserIni, "MAIN", "BORDERLESS", i.ToString());
+                Game.Write(game.UserIni, "MAIN", "WINDOWED", i == 2 ? "1" : "0");
+            }, File.Exists(game.UserIni));
+            int read(string key, int otherwise) => int.TryParse(Game.Read(game.MainIni, "SPACE", key, ""), out int n) ? n : otherwise;
+            var now = (Width: read("WIDE_WIDTH", 1920), Height: read("WIDE_HEIGHT", 1080));
+            var sizes = new List<(int Width, int Height)> { now };
+            var screen = new DEVMODE { Size = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+            for (int i = 0; EnumDisplaySettings(null, i, ref screen); i++)
+                if (screen.Height >= 720 && screen.Width > screen.Height && !sizes.Contains((screen.Width, screen.Height)))
+                    sizes.Add((screen.Width, screen.Height));
+            sizes = sizes.OrderBy(s => s.Width * s.Height).ThenBy(s => s.Width).ToList();
+            Choice("Resolution", "How finely widescreen space flight is drawn. Higher is sharper, but more work for the processor.", sizes.Select(s => s.Width + " x " + s.Height).ToList(), sizes.IndexOf(now), i =>
+            {
+                Game.Write(game.MainIni, "SPACE", "WIDE_WIDTH", sizes[i].Width.ToString());
+                Game.Write(game.MainIni, "SPACE", "WIDE_HEIGHT", sizes[i].Height.ToString());
+            });
+            Heading("Space flight");
+            Switch("Widescreen", "Fill a wide screen in space. Rooms and menus stay 4:3.", "SPACE", "WIDE", false);
+            Switch("60 frames a second", "Smooth movement in space. The game's own speed stays the same.", "SPACE", "SMOOTH", false);
+            Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
+            Heading("Picture");
+            Switch("Smooth the cockpit gauges", "Softens the gauges when they are enlarged. Off shows square pixels.", "MAIN", "ENABLE_LINEAR_UPSCALING_HUD", true);
+            Switch("Smooth rooms and menus", "The same for pictures outside space flight.", "MAIN", "ENABLE_LINEAR_UPSCALING_GUI", true);
+            Heading("Films");
+            Switch("Interlace lines", "Shows the original films with dark lines, as in 1996.", "MOVIES", "SHOW_ORIGINAL_MOVIES_INTERLACED", true);
+            Switch("Subtitles", "Only for replacement films which come with them.", "MAIN", "SUBS_ENABLED", false);
+        }
+
+        // A setting kept as a number from 0 up.
+        void Level(string name, string about, string[] choices, string file, string section, string key, string otherwise)
+        {
+            int now;
+            if (!int.TryParse(Game.Read(file, section, key, otherwise), out now) || now < 0 || now >= choices.Length)
+                now = int.Parse(otherwise);
+            Choice(name, about, choices, now, i => Game.Write(file, section, key, i.ToString()));
+        }
+
+        void ShowGameplay()
+        {
+            Heading("Combat");
+            Level("Aim assist", "Turns your shots towards the target when they would pass close to it. Large helps from furthest away.", new[] { "Off", "Small", "Medium", "Large" }, game.MainIni, "SPACE", "AIM_ASSIST", "0");
+            Switch("Gun range mark", "A ring around the lead marker while your guns can reach the target. Green for all guns, yellow for some.", "SPACE", "GUN_RANGE_MARK", true);
+            Switch("Danger mark", "Five bars under your target and every ship hunting you. More bars: fewer hits from its guns destroy your ship. No bars lit: no guns.", "SPACE", "THREAT_MARK", true);
+            Switch("Modern lighting", "Shadows, softer dark sides, darker corners and glow. Explosions light up ships near them. Needs the new 3D graphics.", "SPACE", "MODERN_LIGHT", true);
+            Switch("Detailed ship surfaces", "Bumps, metal, glass and lights on ships that a mod has these for. Needs modern lighting.", "SPACE", "SURFACE_MAPS", true);
+            Switch("Show damage on ships", "Hits on bare hull throw sparks. A failing side smokes, then burns.", "SPACE", "DAMAGE_EFFECTS", true);
+            Heading("Enemies");
+            Level("Hostility", "How often gangs attack by chance. Below Original only one gang comes at a time. Missions and the story are not changed.", new[] { "Original", "Calmer", "Quiet" }, game.MainIni, "SPACE", "HOSTILITY", "0");
+            Switch("Wealth makes enemies tougher", "As in the original. Off leaves it to your kills and the story. Changes at your next landing.", "SPACE", "WEALTH_RAISES_ENEMIES", true);
+            Heading("Story and flying");
+            Switch("Courses use system jumps", "The autopilot and the map take a system jump when that is shorter. Each costs 200 credits, as always.", "SPACE", "GATE_ROUTES", true);
+            Switch("Short story waits", "The next part of the story comes after one minute, instead of a long wait.", "MAIN", "SHORT_STORY_WAITS", false);
+            Switch("Side missions from the whole game", "Random missions are not held back by how far the story is.", "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", false);
+            Switch("Bank when turning", "The ship rolls into a turn. Off steers and rolls separately.", "SPACE", "ALT_FLIGHT_MODE", true, true);
+            Switch("Full speed after the afterburner", "As in the original. Off returns to the speed you had set.", "SPACE", "MAX_SPEED_AFTER_AFTERBURNER_JUMPING", false, true);
+        }
+
+        void ShowControls()
+        {
+            Page.Children.Add(Text("Map sticks, pads, mouse buttons and keys here, without starting the game. It is the same screen as Alt+J in the game.", "Muted", 15, 14));
+            bool isReady = false;
+            Try(() => isReady = game.IsFound && game.HasControls());
+            var open = new Button { Content = "Set up controllers and keys", FontSize = 17, Padding = new Thickness(26, 10, 26, 10), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = isReady };
+            open.Click += (s, e) => Try(() =>
+            {
+                Process process = game.Start("/controls");
+                IsEnabled = false;
+                Say("The controller window is open.");
+                process.EnableRaisingEvents = true;
+                void done() => Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    if (IsEnabled)
+                        return;
+                    IsEnabled = true;
+                    Activate();
+                    Show("Controls");
+                    Say("The controller window is closed.");
+                    process.Dispose();
+                }));
+                process.Exited += (a, b) => done();
+                if (process.HasExited)
+                    done();
+            });
+            Page.Children.Add(open);
+            if (!isReady)
+                Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("The patch in this folder cannot do that yet. Press Alt+J in the game instead.", "Warn") });
+            Heading("Flying with a stick");
+            Level("Dead zone", "How far the stick moves before the ship turns. Use the least that keeps the ship still when you let go.", Enumerable.Range(0, 11).Select(i => (i * 3.125).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%").ToArray(), game.UserIni, "MAIN", "DEAD_ZONE", "1");
+            Heading("Flying with the mouse");
+            Switch("Pull back to climb", "Swaps up and down for the mouse in space.", "MOUSE", "INVERT_Y_AXIS", false, true);
+            Switch("Ctrl turns faster", "With the keyboard, Ctrl speeds up turning. Off makes Ctrl slow it down.", "SPACE", "ROTATION_SPEED_KEY_REVERSE_ACTION", false, true);
+        }
+
+        void AddMods(IEnumerable<string> files)
+        {
+            foreach (string file in files)
+            {
+                if (!file.EndsWith(".p2mod", StringComparison.OrdinalIgnoreCase))
+                {
+                    Say(Path.GetFileName(file) + " is not a .p2mod file.", true);
+                    continue;
+                }
+                string target = Path.Combine(game.ModsFolder, Path.GetFileName(file));
+                if (File.Exists(target) && MessageBox.Show(this, Path.GetFileName(file) + " is already installed. Replace it?", Title, MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                    continue;
+                if (Try(() => mods.Add(file)))
+                    Say("Added " + Path.GetFileName(file) + ".");
+            }
+            Show("Mods");
+        }
+
+        void ShowMods()
+        {
+            Page.Children.Add(Text("Changes apply the next time the game starts. If two mods change the same thing, the lower one wins.", "Muted", 14, 12));
+            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            var add = new Button { Content = "Add a mod", Margin = new Thickness(0, 0, 8, 0) };
+            add.Click += (s, e) =>
+            {
+                var ask = new Microsoft.Win32.OpenFileDialog { Filter = "Privateer 2 mods|*.p2mod", Multiselect = true };
+                if (ask.ShowDialog(this) == true)
+                    AddMods(ask.FileNames);
+            };
+            var folder = new Button { Content = "Open the mods folder" };
+            folder.Click += (s, e) => Try(() => { Directory.CreateDirectory(game.ModsFolder); Process.Start("explorer.exe", "\"" + game.ModsFolder + "\"").Dispose(); });
+            bar.Children.Add(add);
+            bar.Children.Add(folder);
+            Page.Children.Add(bar);
+            if (mods.Mods.Count == 0)
+                Page.Children.Add(Text("No mods yet. Drop a .p2mod file on this window to add one.", "Text", 15));
+            foreach (Mod mod in mods.Mods)
+                Page.Children.Add(ModCard(mod));
+        }
+
+        FrameworkElement ModCard(Mod mod)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var picture = ReadPicture(mod.Preview);
+            if (picture != null)
+                grid.Children.Add(new Image { Source = picture, Width = 128, MaxHeight = 80, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Top });
+            var words = new StackPanel();
+            words.Children.Add(Text((mod.Name + "  " + mod.Version).Trim(), mod.IsOn ? "Text" : "Muted", 16.5));
+            words.Children.Add(Text((mod.Author == "" ? "" : "by " + mod.Author + ",  ") + mod.FileName, "Muted", 12.5, 3));
+            if (mod.Description != "")
+                words.Children.Add(Text(mod.Description, mod.IsOn ? "Text" : "Muted", 13.5));
+            string clash = mods.Clashes(mod);
+            if (mod.Problem != "")
+                words.Children.Add(Text("This mod will be skipped. " + mod.Problem, "Warn", 13));
+            else if (clash != "")
+                words.Children.Add(Text(clash, "Warn", 13));
+            Grid.SetColumn(words, 1);
+            grid.Children.Add(words);
+
+            var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+            int at = mods.Mods.IndexOf(mod);
+            Button arrow(string text, string name, int by, bool isEnabled)
+            {
+                var button = new Button { Content = text, Padding = new Thickness(11, 3, 11, 3), Margin = new Thickness(0, 0, 6, 0), IsEnabled = isEnabled, ToolTip = name };
+                AutomationProperties.SetName(button, name + ": " + mod.Name);
+                button.Click += (s, e) => { if (Try(() => mods.Move(mod, by))) Say("Saved."); Show("Mods"); };
+                return button;
+            }
+            side.Children.Add(arrow("\u2191", "Move up", -1, at > 0));
+            side.Children.Add(arrow("\u2193", "Move down", 1, at < mods.Mods.Count - 1));
+            var box = new CheckBox { IsChecked = mod.IsOn, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            AutomationProperties.SetName(box, mod.Name);
+            box.Click += (s, e) =>
+            {
+                mod.IsOn = box.IsChecked == true;
+                if (Try(mods.Save))
+                    Say("Saved.");
+                else
+                    mod.IsOn = !mod.IsOn;
+                Show("Mods");
+            };
+            side.Children.Add(box);
+            Grid.SetColumn(side, 2);
+            grid.Children.Add(side);
+            return new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour(mod.IsOn ? "Edge" : "Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8) };
+        }
+
+        static BitmapSource ReadPicture(byte[] data)
+        {
+            if (data == null)
+                return null;
+            try
+            {
+                var picture = new BitmapImage();
+                picture.BeginInit();
+                picture.StreamSource = new MemoryStream(data);
+                picture.DecodePixelWidth = 256;
+                picture.CacheOption = BitmapCacheOption.OnLoad;
+                picture.EndInit();
+                return picture;
+            }
+            catch (Exception error) when (error is NotSupportedException || error is IOException || error is ArgumentException || error is FormatException)
+            {
+                return null;
+            }
+        }
+    }
+}

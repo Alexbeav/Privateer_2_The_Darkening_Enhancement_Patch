@@ -1,0 +1,89 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace P2Launcher
+{
+    /// <summary>The game folder and the patch's settings files. The rules follow configTools.cpp.</summary>
+    public class Game
+    {
+        public readonly string Folder;
+        public string Exe => Path.Combine(Folder, "DARK.EXE");
+        public string Patch => Path.Combine(Folder, "p2den.dll");
+        /// <summary>Settings for the whole installation.</summary>
+        public string MainIni => Path.Combine(Folder, "p2_dark_en.ini");
+        /// <summary>Settings the game itself changes, one set per Windows user where the patch keeps them apart.</summary>
+        public string UserIni => Path.Combine(DataFolder, "p2_dark_en_ingame.ini");
+        public string ModsFolder => Path.Combine(Folder, "mods");
+        public string ModsIni => Path.Combine(DataFolder, "mods", "mods.ini");
+        public bool IsFound => File.Exists(Exe);
+        public bool HasPatch => File.Exists(Patch);
+
+        public Game(string folder) { Folder = folder.TrimEnd('\\'); }
+
+        public string DataFolder
+        {
+            get
+            {
+                int aware = int.TryParse(Read(MainIni, "MAIN", "UAC_AWARE", "1"), out int value) ? value : 1;
+                string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                bool isInPrograms = programs != "" && Folder.IndexOf(programs, StringComparison.Ordinal) >= 0;
+                if (aware == 2 || (aware == 1 && isInPrograms))
+                    return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "p2_dark_en");
+                return Folder;
+            }
+        }
+
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern int GetPrivateProfileString(string section, string key, string otherwise, StringBuilder result, int size, string file);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool WritePrivateProfileString(string section, string key, string value, string file);
+
+        public static string Read(string file, string section, string key, string otherwise)
+        {
+            var text = new StringBuilder(1024);
+            GetPrivateProfileString(section, key, otherwise, text, text.Capacity, file);
+            return text.ToString();
+        }
+
+        /// <summary>Changes one line and keeps everything else, including comments.</summary>
+        public static void Write(string file, string section, string key, string value)
+        {
+            if (!WritePrivateProfileString(section, key, value, file))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        /// <summary>Has the patch write its settings file with the defaults, if there is none yet.</summary>
+        public void Prepare()
+        {
+            if (!IsFound || !HasPatch || File.Exists(MainIni))
+                return;
+            using (Process process = Start("/build_config"))
+                process.WaitForExit(15000);
+        }
+
+        /// <summary>True if this patch can show the controller screen on its own. An older one would start the game instead.</summary>
+        public bool HasControls()
+        {
+            if (!HasPatch)
+                return false;
+            byte[] data = File.ReadAllBytes(Patch), text = Encoding.Unicode.GetBytes("/controls\0");
+            for (int i = 0; i + text.Length <= data.Length; i += 2)
+            {
+                int k = 0;
+                while (k < text.Length && data[i + k] == text[k])
+                    k++;
+                if (k == text.Length)
+                    return true;
+            }
+            return false;
+        }
+
+        public Process Start(string arguments = "") =>
+            Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
+    }
+}
