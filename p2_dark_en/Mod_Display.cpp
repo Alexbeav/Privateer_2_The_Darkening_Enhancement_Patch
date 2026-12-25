@@ -31,11 +31,13 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "input.h"
 #include "input_config.h"
 #include "Mod_Wide.h"
+#include "Mod_NavMap.h"
 #include "Mod_Smooth.h"
 
 #define WIN_MODE_STYLE  WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 
 bool is_windowed = false;
+static bool is_borderless = false;     //used when not windowed
 
 BOOL clip_cursor = FALSE;
 bool is_cursor_clipped = false;
@@ -244,6 +246,7 @@ static BOOL Window_Setup(HWND hwnd) {
     
     if (ConfigReadInt_InGame(L"MAIN", L"WINDOWED", CONFIG_MAIN_WINDOWED))
         is_windowed = true;
+    is_borderless = ConfigReadInt_InGame(L"MAIN", L"BORDERLESS", CONFIG_MAIN_BORDERLESS) == 1;
     
     if (is_windowed) {
         Debug_Info("Window Setup: Windowed");
@@ -269,9 +272,9 @@ static BOOL Window_Setup(HWND hwnd) {
         SetWindowPlacement(hwnd, &winPlace);
     }
     else {
-        Debug_Info("Window Setup: Fullscreen");
+        Debug_Info(is_borderless ? "Window Setup: Borderless" : "Window Setup: Fullscreen");
         SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP);
-        SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0);
+        SetWindowPos(hwnd, is_borderless ? HWND_NOTOPMOST : 0, 0, 0, 0, 0, 0);
         ShowWindow(hwnd, SW_MAXIMIZE);
     }
 
@@ -346,7 +349,7 @@ static void __declspec(naked) setup_window(void) {
 void SetWindowActivation(BOOL isActive) {
 
     //When game window loses focus, fullscreen mode needs to temporarily be put into windowed mode in order to appear on the taskbar and alt-tab display.
-    if (!is_windowed) {
+    if (!is_windowed && !is_borderless) {
         if (isActive == FALSE) {//Convert to windowed mode when app loses focus.
             SetWindowLongPtr(*p_p2_hWinMain, GWL_EXSTYLE, 0);
             SetWindowLongPtr(*p_p2_hWinMain, GWL_STYLE, WIN_MODE_STYLE | WS_VISIBLE);
@@ -425,10 +428,39 @@ static void Toggle_WindowMode(HWND hwnd) {
         Debug_Info("Toggle_WindowMode: Fullscreen");
         SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP);
         //SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0);
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, is_borderless ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
         ShowWindow(hwnd, SW_MAXIMIZE);
     }
     Display_Dx_Present();
+}
+
+
+void P2_Active_App(BOOL activate);
+static bool is_asking_to_quit = false;
+
+// For Alt+F4 and for closing the window. The game itself waits while the question is open.
+//_______________________________
+static void Ask_To_Quit(HWND hwnd) {
+
+    if (is_asking_to_quit || hWin_Config_Control)
+        return;
+    is_asking_to_quit = true;
+    P2_Active_App(FALSE);
+    ClipCursor(nullptr);
+    is_cursor_clipped = false;
+    ShowCursor(TRUE);
+    const bool quit = MessageBoxW(hwnd, L"Quit Privateer 2?\n\nAnything since your last save is lost.", L"Privateer 2", MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDOK;
+    ShowCursor(FALSE);
+    P2_Active_App(TRUE);
+    if (quit) {
+        // The game may have been writing a saved game when it was stopped. Let it finish.
+        ShowWindow(hwnd, SW_HIDE);
+        Sleep(500);
+        Debug_Info("Closed by the player");
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    memset(p2_keyboard_state_main, 0, 256);
+    is_asking_to_quit = false;
 }
 
 
@@ -500,6 +532,9 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
 
     static bool is_in_sizemove = false;
     static bool is_cursor_hidden = true;
+
+    if (NavMap_Window_Message(hwnd, uMsg, wParam, lParam))
+        return 0;
 
     switch (uMsg)
     {
@@ -686,6 +721,10 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
                     Toggle_WindowMode(hwnd);
                     return 0;
                 }
+                else if (wParam == VK_F4) {
+                    Ask_To_Quit(hwnd);
+                    return 0;
+                }
                 else if (wParam == 'J') {
                     if (is_cursor_clipped)
                         ClipCursor(nullptr);
@@ -835,9 +874,7 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
 
     case WM_CLOSE:
         Debug_Info("WM_CLOSE");
-       *p_p2_game_exit_flag = 1;
-        //window_close_state = TRUE;
-        //break;
+        Ask_To_Quit(hwnd);
         return 0;
     case WM_DESTROY:
         // Clean up window-specific data objects. 
@@ -848,7 +885,7 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
         break;
     case WM_ACTIVATEAPP:
         SetWindowActivation(wParam);
-        if (hWin_Config_Control)
+        if (hWin_Config_Control || is_asking_to_quit)
             return 0;
         if (wParam == FALSE) {
             Debug_Info("WM_ACTIVATEAPP false");
@@ -1710,7 +1747,7 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
         BYTE* p_smooth_buff = nullptr;
         LONG smooth_pitch = 0;
         double compose_start = Smooth_Now_Ms();
-        if (surface_space2D->Lock((VOID**)&p_smooth_buff, &smooth_pitch) == S_OK) {
+        if (!Wide_3D_Show(p_p2_main_image_buffer->buff, true) && surface_space2D->Lock((VOID**)&p_smooth_buff, &smooth_pitch) == S_OK) {
             Wide_Compose(p_p2_main_image_buffer->buff, p_smooth_buff, smooth_pitch, true);
             surface_space2D->Unlock();
         }
@@ -1719,45 +1756,47 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
         Display_Dx_Present(PRESENT_TYPE::space);
     }
 
-    BYTE* p_space_buff = nullptr;
-    LONG space_pitch = 0;
+    if (!Wide_3D_Show(p_p2_main_image_buffer->buff, false)) {
+        BYTE* p_space_buff = nullptr;
+        LONG space_pitch = 0;
 
-    if (surface_space2D->Lock((VOID**)&p_space_buff, &space_pitch) != S_OK)
-        return;
+        if (surface_space2D->Lock((VOID**)&p_space_buff, &space_pitch) != S_OK)
+            return;
 
-    LONG space_right = (LONG)surface_space2D->GetWidth() - 1;
-    LONG space_bottom = (LONG)surface_space2D->GetHeight() - 1;
+        LONG space_right = (LONG)surface_space2D->GetWidth() - 1;
+        LONG space_bottom = (LONG)surface_space2D->GetHeight() - 1;
 
-    LONG sub_left = 0;
-    LONG sub_top = 0;
-    DWORD sub_width = 640;
-    DWORD sub_height = 480;
+        LONG sub_left = 0;
+        LONG sub_top = 0;
+        DWORD sub_width = 640;
+        DWORD sub_height = 480;
 
-    IMAGE_BUFFER* img_buff = p_p2_main_image_buffer;
-    DWORD from_width = img_buff->right - img_buff->left + 1;
-    //DWORD  from_height = img_buff->bottom - img_buff->top + 1;
+        IMAGE_BUFFER* img_buff = p_p2_main_image_buffer;
+        DWORD from_width = img_buff->right - img_buff->left + 1;
+        //DWORD  from_height = img_buff->bottom - img_buff->top + 1;
 
-    BYTE* from_buff = img_buff->buff;
-    BYTE* to_buff = p_space_buff;
+        BYTE* from_buff = img_buff->buff;
+        BYTE* to_buff = p_space_buff;
 
-    if (Wide_Is_Active())
-        Wide_Compose(from_buff, to_buff, space_pitch);
-    else {
-        from_buff += sub_top * from_width + sub_left;
-        to_buff += sub_top * space_pitch + sub_left;
-        for (DWORD y = 0; y < sub_height; y++) {
-            for (DWORD x = 0; x < sub_width; x++)
-                to_buff[x] = from_buff[x];
+        if (Wide_Is_Active())
+            Wide_Compose(from_buff, to_buff, space_pitch);
+        else {
+            from_buff += sub_top * from_width + sub_left;
+            to_buff += sub_top * space_pitch + sub_left;
+            for (DWORD y = 0; y < sub_height; y++) {
+                for (DWORD x = 0; x < sub_width; x++)
+                    to_buff[x] = from_buff[x];
 
-            to_buff += space_pitch;
-            from_buff += from_width;
+                to_buff += space_pitch;
+                from_buff += from_width;
+            }
         }
+
+        surface_space2D->Unlock();
     }
 
-    surface_space2D->Unlock();
-
     if (current_pro_type != PROFILE_TYPE::GUI || clear_after_space_draw) {
-        memset(img_buff->buff, 0, 640 * 480);
+        memset(p_p2_main_image_buffer->buff, 0, 640 * 480);
         Wide_Clear_All();
     }
 
@@ -1866,7 +1905,14 @@ static void __declspec(naked) cursor_clipper_options_screen(void) {
         popad
         //mov current_pro_type, PROFILE_GUI
         mov clip_cursor, FALSE
+        push eax
         call p_p2_options_screen
+        pop eax
+        pushad
+        push eax
+        call Wide_Options_Closed
+        add esp, 0x4
+        popad
         mov clip_cursor, TRUE
         //mov current_pro_type, PROFILE_SPACE
         pushad
@@ -1891,7 +1937,15 @@ static void __declspec(naked) cursor_clipper_navigation_screen(void) {
         //mov current_pro_type, PROFILE_GUI
         mov clear_after_space_draw, TRUE
         mov clip_cursor, FALSE
+        push eax
+        push eax
+        call NavMap_Show
+        add esp, 0x4
+        test eax, eax
+        pop eax
+        jnz new_map_shown
         call p_p2_navigation_screen
+    new_map_shown:
         mov clip_cursor, TRUE
         mov clear_after_space_draw, FALSE
         //mov current_pro_type, PROFILE_SPACE

@@ -24,6 +24,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <wrl/client.h>
 #include <wincodec.h>
 
+#include "Space3D.h"
 #include "Display_DX11.h"
 
 #include "modifications.h"
@@ -392,6 +393,8 @@ DrawSurface8_RT* Get_Space2D_Surface() {
 }
 
 
+RenderTarget* surface_nav_map = nullptr;
+
 //________________________________________________
 void Display_Dx_Present(PRESENT_TYPE present_type) {
     if (is_resizing)
@@ -414,6 +417,10 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     if (present_type == PRESENT_TYPE::space) {
         if (surface_space2D) 
             surface_space2D->Display();
+    }
+    else if (present_type == PRESENT_TYPE::nav_map) {
+        if (surface_nav_map)
+            surface_nav_map->Display(pd3d_PS_Basic_Tex_32);
     }
     else {
         if (present_type == PRESENT_TYPE::movie) {
@@ -817,6 +824,7 @@ void Shader_Main_Destroy() {
 //_______________________
 void Display_Dx_Destroy() {
 
+    Space3D_Destroy();
     Palette_Destroy();
     Surfaces_Destroy();
     RenderTargets_Destroy();

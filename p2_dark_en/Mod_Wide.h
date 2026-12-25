@@ -4,5 +4,12 @@ void Modifications_Wide();
 
 bool Wide_Is_Active();
 void Wide_End();
+void __cdecl Wide_Options_Closed(BYTE* space);
 void Wide_Clear_All();
+void Wide_3D_Scene_Begin(bool is_main, bool in_between);
+void Wide_3D_Scene_End(bool in_between);
+void Wide_3D_Copy_To_In_Between();
+bool Wide_3D_Is_On();
+// Draws the finished picture with the graphics card. Returns false if Wide_Compose should be used.
+bool Wide_3D_Show(const BYTE* hud, bool in_between);
 void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between = false);

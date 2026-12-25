@@ -1,4 +1,5 @@
-// Optional in-between frames for space flight, set with SMOOTH=1 in the [SPACE] section. Needs the wide view.
+// Optional in-between frames for space flight. Switched on the options screen (Alt+O) or with SMOOTH in the [SPACE]
+// section. Drawn through the buffers in Mod_Wide.cpp.
 //
 // The flight loop moves everything a fixed amount per drawn frame, so drawing it faster would speed up the game.
 // Instead the game keeps its own rate, and each BRender scene is drawn a second time with every actor placed half
@@ -14,6 +15,8 @@
 #include "memwrite.h"
 #include "configTools.h"
 #include "Mod_Smooth.h"
+#include "Mod_Wide.h"
+#include "Space3D.h"
 
 // BRender actor offsets
 #define ACTOR_NEXT 0x00
@@ -62,7 +65,6 @@ struct SCENE {
     bool valid = false;
 };
 
-static bool smooth_enabled = false;
 static bool smooth_active = false;
 static bool frame_ready = false;
 static bool copy_rest = false;
@@ -163,10 +165,9 @@ static void Smooth_Forget_Poses() {
 //____________________________________________________________________________
 bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour) {
 
-    if (!smooth_enabled)
-        return false;
-
-    if (!smooth_colour) {
+    if (!smooth_colour || width != smooth_width || height != smooth_height) {
+        delete[] smooth_colour;
+        delete[] smooth_depth;
         smooth_colour = new (std::nothrow) BYTE[width * height];
         smooth_depth = new (std::nothrow) WORD[width * height];
         if (!smooth_colour || !smooth_depth) {
@@ -375,6 +376,7 @@ static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_c
 //____________________________________________________________________________________________
 static void __cdecl Smooth_Scene_Before(BYTE* world, BYTE* camera, void* colour, void* depth) {
 
+    Wide_3D_Scene_Begin(world != *p_background_world, false);
     if (!smooth_active)
         return;
     arg_world = world;
@@ -395,6 +397,7 @@ static void __cdecl Smooth_Scene_Before(BYTE* world, BYTE* camera, void* colour,
 //______________________________________
 static void __cdecl Smooth_Scene_After() {
 
+    Wide_3D_Scene_End(false);
     if (!smooth_active || !arg_world)
         return;
     BYTE* world = arg_world;
@@ -480,11 +483,13 @@ static void __cdecl Smooth_Scene_After() {
 
         for (auto& entry : begin_types)
             entry.first[ACTOR_TYPE] = entry.second;
+        Wide_3D_Scene_Begin(is_main, true);
         Scene_Begin(world, arg_camera, arg_colour, arg_depth);
         for (POSE& pose : poses)
             pose.actor[ACTOR_TYPE] = pose.type;
         Scene_Add(world);
         Scene_End();
+        Wide_3D_Scene_End(true);
 
         for (size_t i = 0; i < poses.size(); i++)
             if (usable[i])
@@ -503,6 +508,7 @@ static void __cdecl Smooth_Scene_After() {
     }
     else {
         memcpy(smooth_colour, scene_colour, smooth_width * smooth_height);
+        Wide_3D_Copy_To_In_Between();
         copy_rest = true;
     }
 
@@ -528,6 +534,8 @@ static void __cdecl Smooth_Scene_After() {
         Debug_Info("Smooth: %u updates, normal scene %.2f ms, in-between %.2f ms (max %.2f), not blended %u, late %u of %u frames, %u actors, stars/dust/markers %.2f ms, merging %.2f ms",
             stat_updates, stat_scene / stat_updates, stat_extra / stat_updates, stat_extra_max, stat_copied, stat_late, stat_waits, count,
             stat_replay / stat_updates, stat_compose / stat_updates);
+        if (Wide_3D_Is_On())
+            Debug_Info("%s", Space3D_Stats());
         stat_replay = stat_compose = 0.0;
         stat_updates = stat_copied = stat_waits = stat_late = 0;
         stat_scene = stat_extra = stat_extra_max = 0.0;
@@ -737,14 +745,11 @@ static void __declspec(naked) scene_end_hook(void) {
 }
 
 
-// Only called when the wide view is on, as it draws to buffers of that size.
+// The hooks do nothing until Smooth_Begin is called.
 //__________________________
 void Modifications_Smooth() {
 
-    if (ConfigReadInt(L"SPACE", L"SMOOTH", CONFIG_SPACE_SMOOTH) != 1)
-        return;
     QueryPerformanceFrequency(&timer_frequency);
-    smooth_enabled = true;
 
     FuncReplace32(0x453B56, 0x018F02, (DWORD)&marker_rand_hook);
     FuncReplace32(0x453EAF, 0xFFFE87F4, (DWORD)&marker_sound_hook);

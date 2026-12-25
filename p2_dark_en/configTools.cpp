@@ -24,6 +24,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "configTools.h"
 #include "version.h"
 #include "input.h"
+#include "input_config.h"
 
 #include <iomanip>
 using namespace std;
@@ -72,14 +73,27 @@ static BOOL Build_Config() {
     config_stream << "NO_CD=" << CONFIG_MAIN_NO_CD << endl;
     config_stream << "NO_CD_UNRESTRICTED_MISSIONS=" << CONFIG_MAIN_NO_CD_UNRESTRICTED_MISSIONS << endl;
 
+    config_stream << "SHORT_STORY_WAITS=" << CONFIG_MAIN_SHORT_STORY_WAITS << endl;
+
     config_stream << "CYCLE_HZ_GUI=" << CONFIG_MAIN_CYCLE_HZ_GUI << endl;
 
 
     config_stream << endl << "[SPACE]" << endl;
     config_stream << "CYCLE_HZ_SPACE=" << CONFIG_SPACE_CYCLE_HZ_SPACE << endl;
+    config_stream << "WIDE=" << CONFIG_SPACE_WIDE << endl;
     config_stream << "WIDE_WIDTH=" << CONFIG_SPACE_WIDE_WIDTH << endl;
     config_stream << "WIDE_HEIGHT=" << CONFIG_SPACE_WIDE_HEIGHT << endl;
     config_stream << "SMOOTH=" << CONFIG_SPACE_SMOOTH << endl;
+    config_stream << "NEW_3D=" << CONFIG_SPACE_NEW_3D << endl;
+    config_stream << "DAMAGE_EFFECTS=" << CONFIG_SPACE_DAMAGE_EFFECTS << endl;
+    config_stream << "AIM_ASSIST=" << CONFIG_SPACE_AIM_ASSIST << endl;
+    config_stream << "GUN_RANGE_MARK=" << CONFIG_SPACE_GUN_RANGE_MARK << endl;
+    config_stream << "THREAT_MARK=" << CONFIG_SPACE_THREAT_MARK << endl;
+    config_stream << "HOSTILITY=" << CONFIG_SPACE_HOSTILITY << endl;
+    config_stream << "WEALTH_RAISES_ENEMIES=" << CONFIG_SPACE_WEALTH_RAISES_ENEMIES << endl;
+    config_stream << "GATE_ROUTES=" << CONFIG_SPACE_GATE_ROUTES << endl;
+    config_stream << "MODERN_LIGHT=" << CONFIG_SPACE_MODERN_LIGHT << endl;
+    config_stream << "SURFACE_MAPS=" << CONFIG_SPACE_SURFACE_MAPS << endl;
     config_stream << "ALT_FLIGHT_MODE" << CONFIG_SPACE_ALT_FLIGHT_MODE << endl;
     config_stream << "ROTATION_SPEED_KEY_REVERSE_ACTION" << CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION << endl;
     config_stream << "MAX_SPEED_AFTER_AFTERBURNER_JUMPING=" << CONFIG_SPACE_MAX_SPEED_AFTER_AFTERBURNER_JUMPING << endl;
@@ -201,17 +215,42 @@ static BOOL Update_Config() {
     val = ConfigReadInt(L"MAIN", L"NO_CD_UNRESTRICTED_MISSIONS", CONFIG_MAIN_NO_CD_UNRESTRICTED_MISSIONS);
     ConfigWriteInt(L"MAIN", L"NO_CD_UNRESTRICTED_MISSIONS", val);
  
+    val = ConfigReadInt(L"MAIN", L"SHORT_STORY_WAITS", CONFIG_MAIN_SHORT_STORY_WAITS);
+    ConfigWriteInt(L"MAIN", L"SHORT_STORY_WAITS", val);
+
     val = ConfigReadInt(L"MAIN", L"CYCLE_HZ_GUI", CONFIG_MAIN_CYCLE_HZ_GUI);
     ConfigWriteInt(L"MAIN", L"CYCLE_HZ_GUI", val);
 
     val = ConfigReadInt(L"SPACE", L"CYCLE_HZ_SPACE", CONFIG_SPACE_CYCLE_HZ_SPACE);
     ConfigWriteInt(L"SPACE", L"CYCLE_HZ_SPACE", val);
+    val = ConfigReadInt(L"SPACE", L"WIDE", ConfigReadInt(L"SPACE", L"WIDE_WIDTH", 0) > 0 ? 1 : CONFIG_SPACE_WIDE);
+    ConfigWriteInt(L"SPACE", L"WIDE", val);
     val = ConfigReadInt(L"SPACE", L"WIDE_WIDTH", CONFIG_SPACE_WIDE_WIDTH);
     ConfigWriteInt(L"SPACE", L"WIDE_WIDTH", val);
     val = ConfigReadInt(L"SPACE", L"WIDE_HEIGHT", CONFIG_SPACE_WIDE_HEIGHT);
     ConfigWriteInt(L"SPACE", L"WIDE_HEIGHT", val);
     val = ConfigReadInt(L"SPACE", L"SMOOTH", CONFIG_SPACE_SMOOTH);
     ConfigWriteInt(L"SPACE", L"SMOOTH", val);
+    val = ConfigReadInt(L"SPACE", L"NEW_3D", CONFIG_SPACE_NEW_3D);
+    ConfigWriteInt(L"SPACE", L"NEW_3D", val);
+    val = ConfigReadInt(L"SPACE", L"DAMAGE_EFFECTS", CONFIG_SPACE_DAMAGE_EFFECTS);
+    ConfigWriteInt(L"SPACE", L"DAMAGE_EFFECTS", val);
+    val = ConfigReadInt(L"SPACE", L"AIM_ASSIST", CONFIG_SPACE_AIM_ASSIST);
+    ConfigWriteInt(L"SPACE", L"AIM_ASSIST", val);
+    val = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK);
+    ConfigWriteInt(L"SPACE", L"GUN_RANGE_MARK", val);
+    val = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK);
+    ConfigWriteInt(L"SPACE", L"THREAT_MARK", val);
+    val = ConfigReadInt(L"SPACE", L"HOSTILITY", CONFIG_SPACE_HOSTILITY);
+    ConfigWriteInt(L"SPACE", L"HOSTILITY", val);
+    val = ConfigReadInt(L"SPACE", L"WEALTH_RAISES_ENEMIES", CONFIG_SPACE_WEALTH_RAISES_ENEMIES);
+    ConfigWriteInt(L"SPACE", L"WEALTH_RAISES_ENEMIES", val);
+    val = ConfigReadInt(L"SPACE", L"GATE_ROUTES", CONFIG_SPACE_GATE_ROUTES);
+    ConfigWriteInt(L"SPACE", L"GATE_ROUTES", val);
+    val = ConfigReadInt(L"SPACE", L"MODERN_LIGHT", CONFIG_SPACE_MODERN_LIGHT);
+    ConfigWriteInt(L"SPACE", L"MODERN_LIGHT", val);
+    val = ConfigReadInt(L"SPACE", L"SURFACE_MAPS", CONFIG_SPACE_SURFACE_MAPS);
+    ConfigWriteInt(L"SPACE", L"SURFACE_MAPS", val);
     val = ConfigReadInt(L"SPACE", L"ALT_FLIGHT_MODE", CONFIG_SPACE_ALT_FLIGHT_MODE);
     ConfigWriteInt(L"SPACE", L"ALT_FLIGHT_MODE", val);
     val = ConfigReadInt(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION);
@@ -546,6 +585,10 @@ void Check_Command_Line_Overrides() {
             ExitProcess(0);
         }
     }
+    bool is_controls_only = false;
+    for (int i = 1; i < nArgs; i++)
+        if (_wcsicmp(szArglist[i], L"/controls") == 0)
+            is_controls_only = true;
     LocalFree(szArglist);
 
     if (ConfigReadInt(L"MAIN", L"ENABLE_DATA_EXECUTION_PREVENTION", CONFIG_MAIN_ENABLE_DATA_EXECUTION_PREVENTION)) {
@@ -554,6 +597,11 @@ void Check_Command_Line_Overrides() {
     }
 
     Check_Config_Files_Exist();
+
+    if (is_controls_only) {
+        JoyConfig_Only();
+        ExitProcess(0);
+    }
 }
 
 

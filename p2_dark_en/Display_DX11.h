@@ -108,6 +108,7 @@ enum class PRESENT_TYPE : LONG {
     gui = 0,
     movie = 1,
     space = 2,
+    nav_map = 4,
     //video_hd = 3,
 };
 
@@ -454,6 +455,9 @@ public:
     }
     ID3D11ShaderResourceView* GetShaderResourceView() {
         return pTex_shaderResourceView;
+    };
+    ID3D11RenderTargetView* GetTextureRenderTargetView() {
+        return pTex_renderTargetView;
     };
     void SetRenderTarget(ID3D11DepthStencilView* depthStencilView) {
         pD3DDevContext->OMSetRenderTargets(1, &pTex_renderTargetView, depthStencilView);
@@ -1199,6 +1203,8 @@ private:
 extern UINT clientWidth;
 extern UINT clientHeight;
 
+extern PAL_DX* main_pal;
+extern RenderTarget* surface_nav_map;
 extern DrawSurface8_RT* surface_gui;
 extern DrawSurface* surface_space3D;
 extern DrawSurface8_RT* surface_space2D;

@@ -22,11 +22,17 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include "pch.h"
 
+#include <map>
+#include <mutex>
+#include <string>
+
 #include "Display_DX11.h"
 #include "modifications.h"
 #include "memwrite.h"
 #include "configTools.h"
 #include "dark.h"
+#include "ModPack.h"
+#include "version.h"
 
 UINT midi_device_id = 0;
 
@@ -210,10 +216,95 @@ void Modifications_Run_Game_From_Any_DIR() {
 }
 
 
+//_____________________________________________________
+static void Log_Mods(bool is_error, const char* text) {
+    if (is_error)
+        Debug_Info_Error("%s", text);
+    else
+        Debug_Info("%s", text);
+}
+
+
+//_____________________________________________________________________
+// Returns the path of a mod's copy of a game file, or nullptr if no mod changes it.
+// Mods are read the first time the game opens a file, not while the DLL is still loading.
+static MODPACK_FEATURES mod_features;
+
+static std::map<std::string, std::wstring> mod_files;
+
+static const wchar_t* Get_Mod_File(const char* file_name) {
+    static std::once_flag once;
+
+    std::call_once(once, [] {
+        std::wstring game = GetAppPath(), data = GetAppDataPath();
+        std::wstring mods = game + L"\\mods";
+        if (GetFileAttributes(mods.c_str()) == INVALID_FILE_ATTRIBUTES)
+            return;
+        data = data.empty() ? mods : data + L"\\mods";
+        CreateDirectory(data.c_str(), nullptr);
+        CreateDirectory((data + L"\\cache").c_str(), nullptr);
+        const unsigned version = VERSION_MAJOR * 1000000 + VERSION_MINOR * 1000 + VERSION_REVISION;
+        try {
+            mod_files = ModPack_Build(game, mods, data + L"\\mods.ini", data + L"\\cache", version, Log_Mods, &mod_features);
+        }
+        catch (const std::exception& error) {
+            Debug_Info_Error("Mods: loading failed, using the original files: %s", error.what());
+            mod_files.clear();
+            mod_features.clear();
+        }
+    });
+
+    if (mod_files.empty() || !file_name)
+        return nullptr;
+    std::string name(file_name);
+    for (char& c : name)
+        c = (char)tolower((unsigned char)c);
+    auto file = mod_files.find(name);
+    return file == mod_files.end() ? nullptr : file->second.c_str();
+}
+
+
+//_______________________________________________________________
+const MODPACK_SETTINGS* Get_Mod_Feature(const char* feature) {
+    Get_Mod_File(nullptr);
+    auto found = mod_features.find(feature);
+    return found == mod_features.end() ? nullptr : &found->second;
+}
+
+
+//______________________________________________________
+std::map<std::string, std::wstring> Get_Mod_Pictures() {
+    Get_Mod_File(nullptr);
+    std::map<std::string, std::wstring> pictures;
+    for (const auto& file : mod_files)
+        if (file.first.size() > 4 && !file.first.compare(file.first.size() - 4, 4, ".png"))
+            pictures.insert(file);
+    return pictures;
+}
+
+
+//______________________________________________________
+std::wstring Get_Game_File_Path(const char* file_name) {
+    if (const wchar_t* mod_file = Get_Mod_File(file_name))
+        return mod_file;
+    return GetAppPath() + std::wstring(L"\\") + std::wstring(file_name, file_name + strlen(file_name));
+}
+
+
 //____________________________________________________________________________________________________________________________________________________________________________________________________________________________
 static HANDLE __stdcall CreateFile_UAC(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile) {
 
         //Debug_Info("CreateFile_UAC: %s, acc: %X, Disposition: %X", lpFileName, dwDesiredAccess, dwCreationDisposition);
+        if (dwDesiredAccess == GENERIC_READ && dwCreationDisposition == OPEN_EXISTING) {
+            if (const wchar_t* mod_file = Get_Mod_File(lpFileName)) {
+                HANDLE handle = CreateFile(mod_file, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+                if (handle != INVALID_HANDLE_VALUE) {
+                    Debug_Info("Mods: opened the changed copy of %s", lpFileName);
+                    return handle;
+                }
+                Debug_Info_Error("Mods: cannot open the changed copy of %s, using the original", lpFileName);
+            }
+        }
         std::wstring path = GetAppDataPath();
         if (!path.empty()) {
             path.append(L"\\");
@@ -303,8 +394,35 @@ static int __stdcall MessageBox_Exit(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption,
 void* p_message_box_exit = &MessageBox_Exit;
 
 
+// All ships, their textures and BRender's work space share one fixed 2.7 MB block. Detailed models fill it, and the
+// game does not check for that. This makes it 8 MB larger, and the game's main block, which it comes from, 11 MB.
+//_______________________________
+static void More_Model_Memory() {
+
+    static const struct {
+        DWORD address;
+        DWORD original;
+        DWORD larger;
+    } sizes[]{
+        { 0x4114AC, 0x900000, 0x1400000 },
+        { 0x4114E8, 0x900000, 0x1400000 },
+        { 0x411513, 0x900000, 0x1400000 },
+        { 0x411522, 0x900000, 0x1400000 },
+        { 0x41152C, 0x8FFFCC, 0x13FFFCC },
+        { 0x438160, 0x2B8031, 0xAB8031 },
+        { 0x438193, 0x2B8031, 0xAB8031 },
+    };
+    // Skip values which have already been changed in the game's file.
+    for (auto& size : sizes)
+        if (*(DWORD*)size.address != size.larger)
+            MemWrite32(size.address, size.original, size.larger);
+}
+
+
 //__________________________
 void Modifications_General() {
+
+    More_Model_Memory();
 
     //-----------------------UAC-Patch---------------------------
     MemWrite32(0x497824, 0x57031C, (DWORD)&p_create_file_uac);
