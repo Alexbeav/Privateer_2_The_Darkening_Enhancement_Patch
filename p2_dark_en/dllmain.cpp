@@ -25,6 +25,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "dark.h"
 #include "memwrite.h"
 #include "Mod_Strafe.h"
+#include "Mod_Landing.h"
 #include "Mod_Effects.h"
 #include "Mod_Enemies.h"
 #include "Mod_Route.h"
@@ -42,6 +43,7 @@ static void Initialize() {
     Modifications_Wide();
     Modifications_General();
     Modifications_Strafe();
+    Modifications_Landing();
     Modifications_Effects();
     Modifications_Enemies();
     Modifications_Route();

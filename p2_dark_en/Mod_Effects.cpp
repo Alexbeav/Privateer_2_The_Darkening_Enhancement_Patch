@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 30
+#define EFFECTS_BUILD 33
 #endif
 
 #include <cmath>
@@ -148,6 +148,14 @@ struct POSE {
 };
 
 #define TRAIL_POSES 22
+
+// A longer move in one update is a new place. On arrival the game puts the player at the new point and one update later
+// 200 units back, less its speed.
+#if EFFECTS_BUILD >= 31
+#define JUMP_LENGTH 100.0f
+#else
+#define JUMP_LENGTH 200.0f
+#endif
 
 struct ENGINE_STATE {
     const ENGINE_SHIP* engines;     // null for what has none
@@ -525,7 +533,7 @@ static void Update_Dust(const BYTE* space, VEC shift) {
     if (!position)
         return;
     dust.movement = *position - (dust.last - shift);
-    if (ship != dust.ship || !(Length(dust.movement) < 200.0f))
+    if (ship != dust.ship || !(Length(dust.movement) < JUMP_LENGTH))
         dust.movement = {};
     dust.ship = ship;
     dust.last = *position;
@@ -1151,7 +1159,7 @@ void Effects_Update(BYTE* space) {
             continue;
         ship.movement = *position - previous;
         ship.position = *position;
-        jumped[i] = is_new[i] || !(Length(ship.movement) < 200.0f);
+        jumped[i] = is_new[i] || !(Length(ship.movement) < JUMP_LENGTH);
         if (jumped[i])
             ship.movement = {};
     }
