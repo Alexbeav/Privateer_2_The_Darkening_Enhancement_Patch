@@ -28,6 +28,7 @@
 #include "shaders\compiled_h\PS_Space3D_Flame.h"
 #include "shaders\compiled_h\VS_Space3D_Trail.h"
 #include "shaders\compiled_h\PS_Space3D_Trail.h"
+#include "shaders\compiled_h\PS_Space3D_Planet.h"
 #include "shaders\compiled_h\PS_Space3D_Bolt.h"
 #include "shaders\compiled_h\PS_Space3D_Flash.h"
 #include "shaders\compiled_h\PS_Space3D_Smoke.h"
@@ -81,6 +82,8 @@
 
 #define MAX_LIGHTS 8
 #define MAX_VERTICES 3000000
+#define PLANET_RADIUS 5.0f
+#define MAX_PLANET_MAPS 3           // about 45 MB each
 #define SAMPLES 4
 // The shadow map holds one ship in its first quarter and 12 smaller ones in the rest.
 #define SHADOW_SIZE 4096
@@ -201,6 +204,31 @@ struct Flame {
     float pad1;
 };
 
+// Same layout as in PS_Space3D_Planet.hlsl. The first part is that of Flame.
+struct Planet {
+    float to_screen[16];
+    float eye[3];
+    float time;
+    float size[2];
+    float cloud_turn;
+    float glow_by_day;
+    float box_low[3];
+    float seed;
+    float box_high[3];
+    float air_height;
+    float air[3];
+    float air_strength;
+    float light[3];
+    float pad;
+    float cloud_colour[3];
+    float pad2;
+};
+
+struct Planet_Draw {
+    Planet constants;
+    int maps;
+};
+
 // Same layout as Space3D_Sky.hlsli
 struct Sky_Constants {
     float right[4];
@@ -248,6 +276,15 @@ struct Surface {
     int next = 0;                   // the next one to give to the graphics card
 };
 
+// The pictures of one planet, only in memory while it is seen.
+struct Planet_Maps {
+    std::wstring path[SURFACE_MAPS];
+    std::shared_ptr<SURFACE_FILES> files;       // null until they are wanted
+    ID3D11ShaderResourceView* view[SURFACE_MAPS]{};
+    int next = 0;
+    UINT last_used = 0;
+};
+
 struct Draw {
     Constants constants;
     UINT first;
@@ -267,6 +304,7 @@ struct Picture {
     std::vector<Vertex> vertices;
     std::vector<Draw> draws;
     std::vector<Ship> ships;
+    std::vector<Planet_Draw> planets;   // in the distant scene
     std::vector<Flame> flames;
     std::vector<Flame> bolts;           // these two give the numbers in Flame another meaning, see Space3D_Weapon.hlsli
     std::vector<Flame> flashes;
@@ -288,6 +326,7 @@ struct Picture {
         ships.clear();
         points.clear();
         flames.clear();
+        planets.clear();
         bolts.clear();
         flashes.clear();
         bolt_lights = 0;
@@ -306,6 +345,19 @@ struct Seen_Map {
 Picture pictures[SPACE3D_PICTURES];
 Sky_View sky_views[SPACE3D_PICTURES];
 SPACE3D_SKY sky{};
+std::vector<Planet_Maps> planet_maps;
+
+//_________________________________________________
+void Let_Go(Planet_Maps& maps) {
+    for (auto& view : maps.view) {
+        if (view)
+            view->Release();
+        view = nullptr;
+    }
+    maps.files = nullptr;
+    maps.next = 0;
+}
+
 Picture* current = nullptr;
 bool current_is_main = false;
 
@@ -375,6 +427,12 @@ struct Gpu {
     ID3D11RasterizerState* no_clip = nullptr;
 
     // For the sky.
+    bool has_planets = false;
+    ID3D11PixelShader* ps_planet = nullptr;
+    ID3D11Buffer* planet_constants = nullptr;
+    ID3D11BlendState* planet_blend = nullptr;
+    ID3D11SamplerState* planet_sampler = nullptr;
+
     bool has_sky = false;
     UINT sky_key = 0;                       // the sky the cube holds
     ID3D11PixelShader* ps_sky_bake = nullptr;
@@ -621,6 +679,33 @@ bool Create_Sky_Objects(ID3D11Device* device) {
 
 
 //______________________________________________________________________
+bool Create_Planet_Objects(ID3D11Device* device) {
+
+    // The air lets through what is behind it. Alpha feeds the glow, which a planet only covers.
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = D3D11_BLEND_ONE;
+    to.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    to.DestBlend = to.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    to.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D11_FILTER_ANISOTROPIC;
+    sampler.MaxAnisotropy = 8;
+    sampler.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+    sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+
+    return SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Planet_mem, sizeof(pPS_Space3D_Planet_mem), nullptr, &gpu.ps_planet)) &&
+        SUCCEEDED(device->CreateBlendState(&blend, &gpu.planet_blend)) &&
+        SUCCEEDED(device->CreateSamplerState(&sampler, &gpu.planet_sampler)) &&
+        Create_Buffer(sizeof(Planet), D3D11_BIND_CONSTANT_BUFFER, &gpu.planet_constants);
+}
+
+
+//______________________________________________________________________
 bool Create_Engine_Objects(ID3D11Device* device) {
 
     if (FAILED(device->CreateVertexShader(pVS_Space3D_Flame_mem, sizeof(pVS_Space3D_Flame_mem), nullptr, &gpu.vs_flame)) ||
@@ -722,6 +807,7 @@ bool Create_Device_Objects(ID3D11Device* device) {
         return false;
     gpu.has_modern = Create_Modern_Objects(device);
     gpu.has_engines = Create_Engine_Objects(device);
+    gpu.has_planets = gpu.has_engines && Create_Planet_Objects(device);
     gpu.has_sky = Create_Sky_Objects(device);
     return true;
 }
@@ -916,6 +1002,32 @@ void Upload_Surfaces() {
         surface.next++;
         return;
     }
+}
+
+
+// One picture of one planet at a time, as above.
+//_________________________________________________
+void Upload_Planets() {
+
+    for (Planet_Maps& maps : planet_maps) {
+        if (!gpu.has_planets || !maps.files || maps.next == SURFACE_MAPS || !maps.files->is_read.load(std::memory_order_acquire))
+            continue;
+        SURFACE_PICTURE& picture = maps.files->picture[maps.next];
+        if (!picture.sizes.empty())
+            maps.view[maps.next] = Create_Surface_View(picture, DXGI_FORMAT_R8G8B8A8_UNORM);
+        picture = {};
+        maps.next++;
+        return;
+    }
+}
+
+
+//_________________________________________________
+bool Is_Ready(const Planet_Maps& maps) {
+    for (ID3D11ShaderResourceView* view : maps.view)
+        if (!view)
+            return false;
+    return true;
 }
 
 
@@ -1164,6 +1276,47 @@ void Draw_Models(ID3D11DeviceContext* context, const Picture& picture, bool is_m
 }
 
 
+// After the other models of the distant scene: the air lies over what is behind it.
+//______________________________________________________________________
+void Draw_Planets(ID3D11DeviceContext* context, const Picture& picture) {
+
+    if (!gpu.has_planets || picture.planets.empty())
+        return;
+    std::vector<const Planet_Draw*> order;
+    for (const Planet_Draw& planet : picture.planets)
+        order.push_back(&planet);
+    std::sort(order.begin(), order.end(), [](const Planet_Draw* a, const Planet_Draw* b) { return a->constants.to_screen[15] > b->constants.to_screen[15]; });
+
+    ID3D11ShaderResourceView* old_views[SURFACE_MAPS]{};
+    ID3D11SamplerState* old_sampler = nullptr;
+    context->PSGetShaderResources(0, SURFACE_MAPS, old_views);
+    context->PSGetSamplers(0, 1, &old_sampler);
+    context->IASetInputLayout(nullptr);
+    context->RSSetState(gpu.no_clip);
+    context->OMSetDepthStencilState(gpu.depth_on, 0);
+    context->OMSetBlendState(gpu.planet_blend, nullptr, 0xFFFFFFFF);
+    context->VSSetShader(gpu.vs_flame, nullptr, 0);
+    context->PSSetShader(gpu.ps_planet, nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, &gpu.planet_constants);
+    context->PSSetConstantBuffers(0, 1, &gpu.planet_constants);
+    context->PSSetSamplers(0, 1, &gpu.planet_sampler);
+    for (const Planet_Draw* planet : order) {
+        if ((size_t)planet->maps >= planet_maps.size() || !Is_Ready(planet_maps[planet->maps]))
+            continue;
+        context->PSSetShaderResources(0, SURFACE_MAPS, planet_maps[planet->maps].view);
+        if (Fill_Buffer(context, gpu.planet_constants, &planet->constants, sizeof(planet->constants)))
+            context->Draw(36, 0);
+    }
+    context->PSSetShaderResources(0, SURFACE_MAPS, old_views);
+    context->PSSetSamplers(0, 1, &old_sampler);
+    for (ID3D11ShaderResourceView* view : old_views)
+        if (view)
+            view->Release();
+    Free(old_sampler);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+
 // How much of the sun is not covered. The game still draws its own small sun in the 8-bit picture, which is not shown,
 // and what covers it changes those pixels.
 //______________________________________________________________________
@@ -1388,6 +1541,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     }
 
     const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, (float)gpu.target.Width, (float)gpu.target.Height, 0.0f, 1.0f };
+    Upload_Planets();
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->PSSetShaderResources(2, 1, &palette);
@@ -1408,6 +1562,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         Draw_Sky(context, sky_view);
         if (picture.has_distant) {
             Draw_Models(context, picture, false, &shadows);
+            Draw_Planets(context, picture);
             Draw_Layer(context, 1, false, 0, gpu.target.Width, true);
             context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
         }
@@ -1432,6 +1587,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     Draw_Sky(context, sky_view);
     if (picture.has_distant) {
         Draw_Models(context, picture, false);
+        Draw_Planets(context, picture);
         Draw_Layer(context, 1, false, 0, gpu.target.Width);
         context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
     }
@@ -1491,6 +1647,12 @@ void Destroy_Device_Objects() {
     Free(gpu.ps_flame);
     Free(gpu.vs_trail);
     Free(gpu.ps_trail);
+    Free(gpu.ps_planet);
+    Free(gpu.planet_constants);
+    Free(gpu.planet_blend);
+    Free(gpu.planet_sampler);
+    for (Planet_Maps& maps : planet_maps)
+        Let_Go(maps);
     Free(gpu.ps_bolt);
     Free(gpu.ps_flash);
     Free(gpu.ps_smoke);
@@ -1811,6 +1973,76 @@ static bool Add_Light(const float s[16], const float place[3], float reach, cons
         return false;
     current->points.push_back({ { place[0] * s[0] + place[1] * s[4] + place[2] * s[8] + s[12], place[0] * s[1] + place[1] * s[5] + place[2] * s[9] + s[13], w },
         reach * w / half_screen, { colour[0] * strength, colour[1] * strength, colour[2] * strength } });
+    return true;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Set_Planets(const std::vector<SPACE3D_PLANET_FILES>& files) {
+
+    for (Planet_Maps& maps : planet_maps)
+        Let_Go(maps);
+    planet_maps.assign(files.size(), {});
+    for (size_t i = 0; i < files.size(); i++)
+        for (int k = 0; k < SURFACE_MAPS; k++)
+            planet_maps[i].path[k] = files[i].path[k];
+}
+
+
+//____________________________________________________________________________________________________
+bool Space3D_Add_Planet(const SPACE3D_VIEW& view, const SPACE3D_PLANET& from) {
+
+    if (!current || current_is_main || from.number < 0 || (size_t)from.number >= planet_maps.size() || planet_maps[from.number].path[0].empty())
+        return false;
+    Planet_Maps& maps = planet_maps[from.number];
+    static const float middle[3]{};
+    const float half_screen = Half_Screen_At(view.model_to_screen, middle);
+    maps.last_used = frame_number;
+    if (!Is_Ready(maps)) {
+        // The old model does until the pictures are there, and for a planet which is only a dot.
+        if (!maps.files && half_screen > 0.0f && PLANET_RADIUS / half_screen * current->width * 0.5f > 4.0f) {
+            Planet_Maps* oldest = nullptr;
+            int count = 0;
+            for (Planet_Maps& other : planet_maps)
+                if (other.files) {
+                    count++;
+                    if (frame_number - other.last_used > 60 && (!oldest || other.last_used < oldest->last_used))
+                        oldest = &other;
+                }
+            if (count >= MAX_PLANET_MAPS) {
+                if (!oldest)
+                    return false;
+                Let_Go(*oldest);
+            }
+            maps.files = std::make_shared<SURFACE_FILES>();
+            for (int k = 0; k < SURFACE_MAPS; k++)
+                maps.files->path[k] = maps.path[k];
+            SurfaceMaps_Read({ maps.files });
+        }
+        return false;
+    }
+
+    Find_Lens(view);
+    Planet_Draw draw{};
+    Planet& planet = draw.constants;
+    draw.maps = from.number;
+    memcpy(planet.to_screen, view.model_to_screen, sizeof(planet.to_screen));
+    Space3D_Eye(view.model_to_view, planet.eye);
+    planet.size[0] = PLANET_RADIUS;
+    planet.size[1] = 0.045f;
+    planet.cloud_turn = from.cloud_turn;
+    planet.glow_by_day = from.glow_by_day;
+    planet.air_height = from.air_height;
+    planet.air_strength = from.air_strength;
+    memcpy(planet.air, from.air, sizeof(planet.air));
+    memcpy(planet.cloud_colour, from.cloud_colour, sizeof(planet.cloud_colour));
+    const float length = sqrtf(from.light[0] * from.light[0] + from.light[1] * from.light[1] + from.light[2] * from.light[2]);
+    for (int k = 0; k < 3; k++) {
+        planet.light[k] = length > 0.0f ? from.light[k] / length : 0.0f;
+        planet.box_high[k] = PLANET_RADIUS + from.air_height * 6.0f;
+        planet.box_low[k] = -planet.box_high[k];
+    }
+    current->planets.push_back(draw);
     return true;
 }
 

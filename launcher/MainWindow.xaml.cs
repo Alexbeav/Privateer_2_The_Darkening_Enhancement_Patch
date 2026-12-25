@@ -251,6 +251,7 @@ namespace P2Launcher
             Switch("New sky", "Sharp stars, the Milky Way, and coloured clouds in six regions of the map. Needs the new 3D graphics.", "SPACE", "NEW_SKY", true);
             Switch("New sun", "A sharp sun with soft glare and lens rings. Needs the new sky.", "SPACE", "NEW_SUN", true);
             Switch("New weapon effects", "Laser bolts, hit flashes, missile flames and smoke. Needs the new 3D graphics.", "SPACE", "NEW_WEAPONS", true);
+            Switch("New planets", "Planets with clouds, air and city lights. Needs the new 3D graphics and the Detailed planets mod.", "SPACE", "NEW_PLANETS", true);
             Switch("Engine glow and trails", "Every ship's engines glow with its speed and leave a short trail. Replaces the old afterburner flames. Needs the new 3D graphics.", "SPACE", "ENGINE_GLOW", true);
             Switch("Show damage on ships", "Hits on bare hull throw sparks. A failing side smokes, then burns.", "SPACE", "DAMAGE_EFFECTS", true);
             Heading("Enemies");

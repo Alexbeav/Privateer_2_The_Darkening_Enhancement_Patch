@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 26
+#define EFFECTS_BUILD 27
 #endif
 #include "Mod_Effects.h"
 
@@ -150,6 +150,8 @@ static void Find_Surfaces() {
     std::vector<std::string> names;
     std::vector<SPACE3D_SURFACE> surfaces;
     for (const auto& picture : Get_Mod_Pictures()) {
+        if (!picture.first.compare(0, strlen(MODPACK_PLANET), MODPACK_PLANET))
+            continue;
         const size_t dot = picture.first.find('.');
         const std::string name = picture.first.substr(0, dot);
         size_t which = std::find(names.begin(), names.end(), name) - names.begin();
@@ -240,7 +242,8 @@ static void __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BY
     view.light_count[0] = *(WORD*)0x55E558;
     view.light_count[1] = *(WORD*)0x55E55A;
     view.default_material = *(const BYTE**)0x55EAD0;
-    Space3D_Add_Model(model, material, view);
+    if (!Sky_Draw_Planet(actor, view))
+        Space3D_Add_Model(model, material, view);
 }
 
 

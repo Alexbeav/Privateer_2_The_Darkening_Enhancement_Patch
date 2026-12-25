@@ -91,6 +91,22 @@ struct SPACE3D_SURFACE {
 // Also makes cockpit glass mirror its surroundings. Both need the modern look.
 void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& surfaces);
 
+// The planets of the distant scene, by number. Colour, normal, surface and glow of each, longitude x latitude.
+struct SPACE3D_PLANET_FILES { std::wstring path[4]; };
+void Space3D_Set_Planets(const std::vector<SPACE3D_PLANET_FILES>& files);
+struct SPACE3D_PLANET {
+    int number;
+    float light[3];                 // towards the sun, in the planet's axes
+    float cloud_turn;               // in radians, on top of the planet's own turn
+    float air[3];
+    float air_strength;
+    float air_height;
+    float cloud_colour[3];
+    float glow_by_day;              // 0 for city lights, 1 for lava
+};
+// False if the model should be drawn instead, also while the pictures are being read.
+bool Space3D_Add_Planet(const SPACE3D_VIEW& view, const SPACE3D_PLANET& planet);
+
 // The sky behind everything: stars, the Milky Way and clouds. Made again when "key" changes. Key 0 is no sky.
 #define SPACE3D_CLOUDS 3
 struct SPACE3D_CLOUD {

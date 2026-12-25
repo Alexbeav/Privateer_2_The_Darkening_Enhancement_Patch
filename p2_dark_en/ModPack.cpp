@@ -1,6 +1,7 @@
 // Mod files (.p2mod): a zip holding mod.json and files\. Mods hold data only.
 //   files/NAME.EXT          replaces a game file
 //   files/ARCHIVE/name.iff  replaces or adds one file inside ARCHIVE.IFF or ARCHIVE.BIG
+//   files/PLANETS/NAME.KIND.png  the same four kinds for a planet of the space view, laid out as longitude x latitude
 //   files/HD/TEXTURE.KIND.png  full-colour surface for a texture. KIND is color, normal, surface or glow
 // Original game files are only read. Merged copies go to the cache folder.
 
@@ -362,18 +363,18 @@ const char* Resolve_Name(const string& entry, const wstring& game_dir, string& k
         return nullptr;
     }
     string member = path.substr(slash + 1);
-    if (!Is_Plain_Name(file) || !Is_Plain_Name(member) || member.size() > MAX_MEMBER_NAME || Extension(member) != (file == "hd" ? "png" : "iff"))
+    if (!Is_Plain_Name(file) || !Is_Plain_Name(member) || member.size() > MAX_MEMBER_NAME || Extension(member) != (file == "hd" || file == "planets" ? "png" : "iff"))
         return "has a name that is not allowed";
     if (file == "spacetex" && member.size() - 4 > MAX_TEXTURE_BASE)
         return "has a name longer than 11 letters, the game's limit for textures";
-    if (file == "hd") {
+    if (file == "hd" || file == "planets") {
         const size_t dot = member.find('.');
         const string kind = dot == string::npos ? "" : member.substr(dot);
         if (kind != ".color.png" && kind != ".normal.png" && kind != ".surface.png" && kind != ".glow.png")
             return "should end in .color.png, .normal.png, .surface.png or .glow.png";
         if (dot > MAX_TEXTURE_BASE)
             return "has a name longer than 11 letters, the game's limit for textures";
-        key = member;
+        key = file == "hd" ? member : MODPACK_PLANET + member;
         return nullptr;
     }
     for (const char* extension : { ".iff", ".big" }) {

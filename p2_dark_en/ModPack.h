@@ -1,4 +1,7 @@
 #pragma once
+
+// Planet pictures get this in front of their name.
+#define MODPACK_PLANET "planet_"
 // Reads .p2mod files and builds the replacement game files. Has no ties to the game, so it can be tested on its own.
 
 #include <map>
