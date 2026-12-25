@@ -68,6 +68,21 @@ struct SPACE3D_SURFACE {
 // Also makes cockpit glass mirror its surroundings. Both need the modern look.
 void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& surfaces);
 
+// The sky behind everything: stars, the Milky Way and clouds. Made again when "key" changes. Key 0 is no sky.
+#define SPACE3D_CLOUDS 3
+struct SPACE3D_CLOUD {
+    float direction[3];
+    float edge;                     // cosine of how far it reaches around its direction
+    float inside;                   // 0 to 1, how much of it is all around
+    float strength;
+    float seed;
+    float colour[2][3];
+};
+struct SPACE3D_SKY { UINT key; int count; SPACE3D_CLOUD clouds[SPACE3D_CLOUDS]; };
+void Space3D_Set_Sky(const SPACE3D_SKY& sky);
+// The camera's axes in the world, right, up and back, 9 numbers. Null: the picture shows no new sky.
+void Space3D_Set_Sky_View(SPACE3D_PICTURE picture, const float* axes, float focal);
+
 bool Space3D_Has_Picture(SPACE3D_PICTURE picture);
 // Returns false if nothing was drawn and the caller should show the original picture.
 bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,

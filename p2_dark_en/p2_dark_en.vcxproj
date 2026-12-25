@@ -166,6 +166,7 @@
     <ClInclude Include="NavMap.h" />
     <ClInclude Include="Space3D.h" />
     <ClInclude Include="engines.h" />
+    <ClInclude Include="Mod_Sky.h" />
     <ClInclude Include="SpaceTexture.h" />
     <ClInclude Include="SurfaceMaps.h" />
     <ClInclude Include="miniz\miniz.h" />
@@ -209,6 +210,7 @@
     <ClCompile Include="Mod_Effects.cpp" />
     <ClCompile Include="Mod_Enemies.cpp" />
     <ClCompile Include="Mod_Route.cpp" />
+    <ClCompile Include="Mod_Sky.cpp" />
     <ClCompile Include="NavMap.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -301,6 +303,22 @@
       <ShaderType>Pixel</ShaderType>
       <ShaderModel>5.0</ShaderModel>
     </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Sky_Bake.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Sky.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="shaders\VS_Space3D_Star.hlsl">
+      <ShaderType>Vertex</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="shaders\PS_Space3D_Star.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+    </FxCompile>
     <FxCompile Include="shaders\PS_Space3D_Occlusion.hlsl">
       <ShaderType>Pixel</ShaderType>
       <ShaderModel>5.0</ShaderModel>
@@ -330,6 +348,7 @@
     <None Include="shaders\shaderPixel_Main.hlsli" />
     <None Include="shaders\Space3D.hlsli" />
     <None Include="shaders\Space3D_Trail.hlsli" />
+    <None Include="shaders\Space3D_Sky.hlsli" />
     <None Include="shaders\Space3D_Screen.hlsli" />
     <None Include="shaders\shaderVertex_Main.hlsli" />
   </ItemGroup>

@@ -14,13 +14,14 @@
 #include "configTools.h"
 #include "dark.h"
 #include "Mod_Wide.h"
+#include "Mod_Sky.h"
 #include "Mod_Smooth.h"
 #include "Space3D.h"
 #include "SpaceTexture.h"
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 23
+#define EFFECTS_BUILD 24
 #endif
 #include "Mod_Effects.h"
 
@@ -367,10 +368,14 @@ static void Layer_Call_Routine(void* routine, BYTE* space) {
 
 
 //_______________________________________________________________
-static void Layer_Run(void* routine, BYTE* space, LAYER_KIND kind) {
+static void Layer_Run(void* routine, BYTE* space, LAYER_KIND kind, bool in_between) {
+    if (kind == LAYER_STARS)
+        Sky_Before_Stars(space, in_between);
     if (kind == LAYER_MARKERS)
         Effects_Before_Markers(space, layer_width);
     Layer_Call_Routine(routine, space);
+    if (kind == LAYER_STARS)
+        Sky_After_Stars(space);
     if (kind == LAYER_MARKERS)
         Effects_After_Markers(space, layer_width, Layer_Line);
 }
@@ -395,7 +400,7 @@ static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
         Smooth_Before_Draw(kind, space);
 
     Layer_Begin(with_scene, wide_colour);
-    Layer_Run(routine, space, kind);
+    Layer_Run(routine, space, kind, false);
     Layer_End();
     Layer_Merge(wide_colour);
 
@@ -403,7 +408,7 @@ static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
         return;
     if (Smooth_Replay_Begin(kind, space)) {
         Layer_Begin(with_scene, in_between);
-        Layer_Run(routine, space, kind);
+        Layer_Run(routine, space, kind, true);
         Layer_End();
         Smooth_Replay_End(kind, space);
     }
@@ -1011,6 +1016,8 @@ void Modifications_Wide() {
     const bool is_modern = EFFECTS_BUILD >= 21 && ConfigReadInt(L"SPACE", L"MODERN_LIGHT", CONFIG_SPACE_MODERN_LIGHT) == 1;
     Space3D_Set_Modern(is_modern);
     want_surfaces = EFFECTS_BUILD >= 22 && is_modern && ConfigReadInt(L"SPACE", L"SURFACE_MAPS", CONFIG_SPACE_SURFACE_MAPS) == 1;
+    if (EFFECTS_BUILD >= 24)
+        Modifications_Sky();
     Wide_Choose_Size();
 
     // One minute at the rate the game updates in space.

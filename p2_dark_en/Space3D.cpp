@@ -28,6 +28,10 @@
 #include "shaders\compiled_h\PS_Space3D_Flame.h"
 #include "shaders\compiled_h\VS_Space3D_Trail.h"
 #include "shaders\compiled_h\PS_Space3D_Trail.h"
+#include "shaders\compiled_h\PS_Space3D_Sky_Bake.h"
+#include "shaders\compiled_h\PS_Space3D_Sky.h"
+#include "shaders\compiled_h\VS_Space3D_Star.h"
+#include "shaders\compiled_h\PS_Space3D_Star.h"
 #include "shaders\compiled_h\PS_Space3D_Occlusion.h"
 #include "shaders\compiled_h\PS_Space3D_Darken.h"
 #include "shaders\compiled_h\PS_Space3D_Shrink.h"
@@ -78,6 +82,8 @@
 #define SHADOW_SHIPS 13
 #define GLOW_SIZES 5
 #define MAX_POINT_LIGHTS 8
+#define SKY_SIZE 1280       // each side of the cube
+#define STAR_COUNT 9000
 
 namespace {
 
@@ -190,6 +196,27 @@ struct Flame {
     float pad1;
 };
 
+// Same layout as Space3D_Sky.hlsli
+struct Sky_Constants {
+    float right[4];
+    float up[4];
+    float back[4];
+    float focal[2];
+    float size[2];
+    UINT face;
+    UINT cloud_count;
+    float pad[2];
+    float cloud_place[SPACE3D_CLOUDS][4];
+    float cloud_info[SPACE3D_CLOUDS][4];
+    float cloud_colour[SPACE3D_CLOUDS * 2][4];
+};
+
+struct Sky_View {
+    bool is_set = false;
+    float axes[9];
+    float focal;
+};
+
 struct Trail {
     float to_screen[16];
     UINT first;
@@ -260,6 +287,8 @@ struct Seen_Map {
 };
 
 Picture pictures[SPACE3D_PICTURES];
+Sky_View sky_views[SPACE3D_PICTURES];
+SPACE3D_SKY sky{};
 Picture* current = nullptr;
 bool current_is_main = false;
 
@@ -324,6 +353,19 @@ struct Gpu {
     ID3D11BlendState* trail_blend[2]{};
     ID3D11DepthStencilState* depth_read = nullptr;
     ID3D11RasterizerState* no_clip = nullptr;
+
+    // For the sky.
+    bool has_sky = false;
+    UINT sky_key = 0;                       // the sky the cube holds
+    ID3D11PixelShader* ps_sky_bake = nullptr;
+    ID3D11PixelShader* ps_sky = nullptr;
+    ID3D11VertexShader* vs_star = nullptr;
+    ID3D11PixelShader* ps_star = nullptr;
+    ID3D11Buffer* sky_constants = nullptr;
+    ID3D11SamplerState* sky_sampler = nullptr;
+    ID3D11BlendState* sky_blend = nullptr;
+    ID3D11RenderTargetView* sky_side[6]{};
+    ID3D11ShaderResourceView* sky_view = nullptr;
 
     // For the newer lighting.
     bool has_modern = false;
@@ -513,6 +555,48 @@ bool Create_Modern_Objects(ID3D11Device* device) {
 
 
 //______________________________________________________________________
+bool Create_Sky_Objects(ID3D11Device* device) {
+
+    if (FAILED(device->CreatePixelShader(pPS_Space3D_Sky_Bake_mem, sizeof(pPS_Space3D_Sky_Bake_mem), nullptr, &gpu.ps_sky_bake)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Sky_mem, sizeof(pPS_Space3D_Sky_mem), nullptr, &gpu.ps_sky)) ||
+        FAILED(device->CreateVertexShader(pVS_Space3D_Star_mem, sizeof(pVS_Space3D_Star_mem), nullptr, &gpu.vs_star)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Star_mem, sizeof(pPS_Space3D_Star_mem), nullptr, &gpu.ps_star)) ||
+        !Create_Buffer(sizeof(Sky_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.sky_constants))
+        return false;
+
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    // Over the sun, which is already there, the sky adds almost nothing.
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+    to.DestBlend = to.SrcBlendAlpha = to.DestBlendAlpha = D3D11_BLEND_ONE;
+    to.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(device->CreateSamplerState(&sampler, &gpu.sky_sampler)) || FAILED(device->CreateBlendState(&blend, &gpu.sky_blend)))
+        return false;
+
+    const D3D11_TEXTURE2D_DESC desc{ SKY_SIZE, SKY_SIZE, 1, 6, DXGI_FORMAT_R16G16B16A16_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_TEXTURECUBE };
+    ID3D11Texture2D* cube = nullptr;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &cube)))
+        return false;
+    bool is_made = SUCCEEDED(device->CreateShaderResourceView(cube, nullptr, &gpu.sky_view));
+    for (UINT i = 0; i < 6; i++) {
+        D3D11_RENDER_TARGET_VIEW_DESC side{ desc.Format, D3D11_RTV_DIMENSION_TEXTURE2DARRAY };
+        side.Texture2DArray.FirstArraySlice = i;
+        side.Texture2DArray.ArraySize = 1;
+        is_made = is_made && SUCCEEDED(device->CreateRenderTargetView(cube, &side, &gpu.sky_side[i]));
+    }
+    cube->Release();
+    return is_made;
+}
+
+
+//______________________________________________________________________
 bool Create_Engine_Objects(ID3D11Device* device) {
 
     if (FAILED(device->CreateVertexShader(pVS_Space3D_Flame_mem, sizeof(pVS_Space3D_Flame_mem), nullptr, &gpu.vs_flame)) ||
@@ -611,6 +695,7 @@ bool Create_Device_Objects(ID3D11Device* device) {
         return false;
     gpu.has_modern = Create_Modern_Objects(device);
     gpu.has_engines = Create_Engine_Objects(device);
+    gpu.has_sky = Create_Sky_Objects(device);
     return true;
 }
 
@@ -1052,6 +1137,87 @@ void Draw_Models(ID3D11DeviceContext* context, const Picture& picture, bool is_m
 }
 
 
+// Behind everything, over the bottom layer.
+//______________________________________________________________________
+void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
+
+    if (!gpu.has_sky || !view.is_set || !sky.key)
+        return;
+    Sky_Constants constants{};
+    for (int k = 0; k < 3; k++) {
+        constants.right[k] = view.axes[k];
+        constants.up[k] = view.axes[3 + k];
+        constants.back[k] = view.axes[6 + k];
+    }
+    constants.focal[0] = view.focal * gpu.target.Height / gpu.target.Width;
+    constants.focal[1] = view.focal;
+    constants.cloud_count = sky.count;
+    for (int i = 0; i < sky.count; i++) {
+        const SPACE3D_CLOUD& cloud = sky.clouds[i];
+        for (int k = 0; k < 3; k++) {
+            constants.cloud_place[i][k] = cloud.direction[k];
+            constants.cloud_colour[i * 2][k] = cloud.colour[0][k];
+            constants.cloud_colour[i * 2 + 1][k] = cloud.colour[1][k];
+        }
+        constants.cloud_place[i][3] = cloud.edge;
+        constants.cloud_info[i][0] = cloud.inside;
+        constants.cloud_info[i][1] = cloud.strength;
+        constants.cloud_info[i][2] = cloud.seed;
+    }
+
+    context->IASetInputLayout(nullptr);
+    context->RSSetState(gpu.no_cull);
+    context->OMSetDepthStencilState(gpu.depth_off, 0);
+    context->VSSetShader(gpu.vs_layer, nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, &gpu.sky_constants);
+    context->PSSetConstantBuffers(0, 1, &gpu.sky_constants);
+    ID3D11ShaderResourceView* none = nullptr;
+    context->PSSetShaderResources(0, 1, &none);
+
+    if (gpu.sky_key != sky.key) {
+        const D3D11_VIEWPORT side{ 0.0f, 0.0f, (float)SKY_SIZE, (float)SKY_SIZE, 0.0f, 1.0f };
+        context->RSSetViewports(1, &side);
+        context->PSSetShader(gpu.ps_sky_bake, nullptr, 0);
+        constants.size[0] = constants.size[1] = (float)SKY_SIZE;
+        for (UINT i = 0; i < 6; i++) {
+            constants.face = i;
+            if (!Fill_Buffer(context, gpu.sky_constants, &constants, sizeof(constants)))
+                return;
+            context->OMSetRenderTargets(1, &gpu.sky_side[i], nullptr);
+            context->Draw(3, 0);
+        }
+        gpu.sky_key = sky.key;
+        const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, (float)gpu.target.Width, (float)gpu.target.Height, 0.0f, 1.0f };
+        context->RSSetViewports(1, &viewport);
+        context->OMSetRenderTargets(1, &gpu.colour_view, gpu.depth_view);
+    }
+
+    constants.size[0] = (float)gpu.target.Width;
+    constants.size[1] = (float)gpu.target.Height;
+    if (!Fill_Buffer(context, gpu.sky_constants, &constants, sizeof(constants)))
+        return;
+    ID3D11SamplerState* previous = nullptr;
+    context->PSGetSamplers(0, 1, &previous);
+    context->OMSetBlendState(gpu.sky_blend, nullptr, 0xFFFFFFFF);
+    context->PSSetShaderResources(0, 1, &gpu.sky_view);
+    context->PSSetSamplers(0, 1, &gpu.sky_sampler);
+    context->PSSetShader(gpu.ps_sky, nullptr, 0);
+    context->Draw(3, 0);
+
+    context->VSSetShaderResources(0, 1, &gpu.sky_view);
+    context->VSSetSamplers(0, 1, &gpu.sky_sampler);
+    context->VSSetShader(gpu.vs_star, nullptr, 0);
+    context->PSSetShader(gpu.ps_star, nullptr, 0);
+    context->Draw(STAR_COUNT * 6, 0);
+
+    context->VSSetShaderResources(0, 1, &none);
+    context->PSSetShaderResources(0, 1, &none);
+    context->PSSetSamplers(0, 1, &previous);
+    Free(previous);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+
 //______________________________________________________________________
 void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
 
@@ -1086,7 +1252,7 @@ void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool fee
 
 //_____________________________________________________________________________________________________________________
 bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11Texture2D* target_texture,
-    ID3D11ShaderResourceView* palette, const Picture& picture, const SPACE3D_LAYERS& layers) {
+    ID3D11ShaderResourceView* palette, const Picture& picture, const Sky_View& sky_view, const SPACE3D_LAYERS& layers) {
 
     const UINT width = picture.width, height = picture.height;
     // Without a distant scene, the picture before the main scene is the bottom layer.
@@ -1129,6 +1295,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         Upload_Surfaces();
         context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
         Draw_Layer(context, 0, true, 0, gpu.target.Width, true);
+        Draw_Sky(context, sky_view);
         if (picture.has_distant) {
             Draw_Models(context, picture, false, &shadows);
             Draw_Layer(context, 1, false, 0, gpu.target.Width, true);
@@ -1151,6 +1318,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
 
     context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
     Draw_Layer(context, 0, true, 0, gpu.target.Width);
+    Draw_Sky(context, sky_view);
     if (picture.has_distant) {
         Draw_Models(context, picture, false);
         Draw_Layer(context, 1, false, 0, gpu.target.Width);
@@ -1218,6 +1386,16 @@ void Destroy_Device_Objects() {
     }
     Free(gpu.depth_read);
     Free(gpu.no_clip);
+    Free(gpu.ps_sky_bake);
+    Free(gpu.ps_sky);
+    Free(gpu.vs_star);
+    Free(gpu.ps_star);
+    Free(gpu.sky_constants);
+    Free(gpu.sky_sampler);
+    Free(gpu.sky_blend);
+    for (auto& side : gpu.sky_side)
+        Free(side);
+    Free(gpu.sky_view);
     Free(gpu.vs_shadow);
     Free(gpu.ps_modern);
     Free(gpu.ps_surface);
@@ -1598,6 +1776,22 @@ void Space3D_Clear() {
 }
 
 
+//____________________________________________________________________________________________________
+void Space3D_Set_Sky(const SPACE3D_SKY& to) {
+    sky = to;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Set_Sky_View(SPACE3D_PICTURE which, const float* axes, float focal) {
+
+    sky_views[which].is_set = axes != nullptr;
+    if (axes)
+        memcpy(sky_views[which].axes, axes, sizeof(sky_views[which].axes));
+    sky_views[which].focal = focal;
+}
+
+
 //________________________________________________
 void Space3D_Set_Modern(bool on) {
     modern = on;
@@ -1666,7 +1860,7 @@ bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Re
     if (Prepare_Target(desc) && SUCCEEDED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&context1))) {
         ID3DDeviceContextState* previous = nullptr;
         context1->SwapDeviceContextState(gpu.state, &previous);
-        done = Render(context, target, texture, palette, picture, layers);
+        done = Render(context, target, texture, palette, picture, sky_views[which], layers);
         // Let go of the shared picture and palette before the patch's own states come back.
         context->ClearState();
         context1->SwapDeviceContextState(previous, nullptr);
