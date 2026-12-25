@@ -1,0 +1,1003 @@
+#include "pch.h"
+
+#ifndef EFFECTS_BUILD
+#define EFFECTS_BUILD 21
+#endif
+
+#include <cmath>
+#include <vector>
+#include <unordered_map>
+
+#include "Mod_Effects.h"
+#include "Mod_Wide.h"
+#include "Space3D.h"
+#include "configTools.h"
+#include "memwrite.h"
+#include "modifications.h"
+
+// The game shows an explosion by copying a small picture to the place on its 640x480 screen where the exploding object
+// is. In a larger view that place is usually outside those 640x480 pixels, so the explosion was not seen. Here the
+// same pictures are put in the 3D scene instead, with a size that depends on the distance.
+// The same is used for hits on a ship's hull and for sparks, smoke and fire on damaged ships.
+
+#define SHIP_COUNT 0x95
+#define SHIP_SIZE 0x3A0
+#define SHIP_RECORD 0x11E8          // start of the first ship's record in the space structure
+#define SPACE_ORIGIN 0x278A4
+#define SPACE_PLAYER 0x2785C
+#define SPACE_VIEW_SHIP 0x27858
+#define SPACE_NO_MARKERS 0x278D0
+
+// in a ship's record
+#define REC_TYPE 0x00
+#define REC_ACTOR 0x28
+#define REC_TARGET 0x30
+#define REC_POSITION 0x94
+#define REC_SPEED 0xCC              // forward speed
+#define REC_SCREEN_X 0xEA
+#define REC_SCREEN_Y 0xEC
+#define REC_FRAME 0xEE
+#define REC_SHIELDS 0xF6
+#define REC_HULL 0xFE
+#define REC_STATE 0x106
+#define STATE_DYING 0x20
+#define STATE_NO_GUNS 0x04
+#define REC_GUNS 0x188              // 8 kinds of shot, 8 bytes apart, -1 after the last
+#define REC_ON_SCREEN 0x398
+
+#define ACTOR_VISIBLE 0x12
+#define ACTOR_MODEL 0x18
+#define ACTOR_MATRIX 0x2C           // rows right, up, back, position
+#define MODEL_RADIUS 0x28
+#define MODEL_BOUNDS 0x2C           // smallest x, y, z then largest
+#define MODEL_VERTEX_COUNT 0x44
+#define MODEL_VERTICES 0x4C
+#define VERTEX_SIZE 0x28
+
+#define TYPE_EXPLOSION 0x42
+#define TYPE_WARP 0x43              // the flash when a ship jumps away
+
+#define SHOT_SIZE 0x1C
+#define PLAYER_SHOTS 0x42
+
+#define MODEL_TYPES 0x80
+#define MAX_PARTICLES 1200
+
+static void* p_draw_shape = (void*)0x41305A;
+static void* p_add_effect = (void*)0x4401C4;
+static void* p_fire_shot = (void*)0x44CBB8;
+static void* p_shot_fired = (void*)0x46A280;
+static void* p_after_model = (void*)0x44BEE6;
+
+static bool damage_on = true;
+static int aim_level = AIM_OFF;
+static bool range_mark_on = true;
+static bool threat_mark_on = true;
+
+// The game's own series of pictures: first picture, how many.
+struct SERIES { int first; int count; };
+static const SERIES FIRE[]{ { 537, 17 }, { 491, 19 }, { 455, 16 } };
+static const SERIES SPARKS{ 472, 18 };
+static const SERIES SMALL_SPARKS{ 421, 13 };
+static const SERIES SMOKE[]{ { 528, 8 }, { 443, 8 } };
+static const SERIES FLASH{ 435, 19 };
+
+// Width of the sparks of a hit on bare hull and of a damaged side, as part of the ship's size.
+#if EFFECTS_BUILD >= 19
+static const float HIT_SPARKS = 0.3f, HIT_SMALL_SPARKS = 0.45f, STRAY_SPARKS = 0.2f;
+#else
+static const float HIT_SPARKS = 0.9f, HIT_SMALL_SPARKS = 1.3f, STRAY_SPARKS = 0.4f;
+#endif
+
+struct VEC { float x, y, z; };
+static VEC operator+(VEC a, VEC b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+static VEC operator-(VEC a, VEC b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+static VEC operator*(VEC a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+static float Dot(VEC a, VEC b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static float Length(VEC a) { return sqrtf(Dot(a, a)); }
+static VEC Cross(VEC a, VEC b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+
+struct PARTICLE {
+    int ship;
+    bool on_hull;           // place is in the ship's own axes, else in world axes from the ship's position
+    VEC place;
+    VEC speed;              // per update
+    SERIES series;
+    int age;                // below 0: not started
+    int updates_per_picture;
+    float pixel_size;       // size of one picture pixel in the world
+    float growth;           // per update
+    float angle;
+};
+
+struct SHIP_STATE {
+    WORD type;
+    float radius;
+    float blast_radius;     // for explosions
+    VEC position;
+    VEC movement;
+    short hull[4];
+    bool has_mark[4];
+    VEC mark[4];            // the last place hit on each side
+    int since_smoke[4];
+};
+
+static SHIP_STATE ships[SHIP_COUNT];
+static std::vector<PARTICLE> particles;
+static const BYTE* current_space = nullptr;
+static int last_origin[3];
+static DWORD random_state = 0x2F6E2B1;
+
+struct WRECK { VEC position; float radius; int age; };
+static std::vector<WRECK> wrecks;
+
+struct PICTURE {
+    std::vector<BYTE> pixels;
+    int width, height, left, top;
+};
+static std::unordered_map<int, PICTURE> pictures_by_number;
+static const BYTE* pictures_from = nullptr;
+
+
+//____________________________________________________________
+template <typename T> static T Read(const void* from, int offset) {
+    T value;
+    memcpy(&value, (const BYTE*)from + offset, sizeof(T));
+    return value;
+}
+
+
+//_____________________
+static float Random() {
+    random_state = random_state * 1664525u + 1013904223u;
+    return (random_state >> 8) / 16777216.0f;
+}
+
+
+//_____________________________________________________
+static VEC Random_Vec(float size) {
+    return VEC{ Random() - 0.5f, Random() - 0.5f, Random() - 0.5f } * (size * 2.0f);
+}
+
+
+//____________________________________________________________
+static int Max_Hull(WORD type) {
+    return type < 0x8F && *(BYTE*)(0x4C6919 + type * 0x48) ? *(short*)(0x4C6952 + type * 0x48) : 0;
+}
+
+
+//____________________________________________________________
+static const BYTE* Actor_Model(const BYTE* record) {
+    const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
+    return actor ? Read<const BYTE*>(actor, ACTOR_MODEL) : nullptr;
+}
+
+
+// Unpacks one of the game's pictures. Colour 0 is see-through. One empty pixel is kept on each edge.
+//____________________________________________________________
+static const PICTURE* Get_Picture(int number) {
+
+    const BYTE* shapes = *(const BYTE**)0x51F9F4;
+    if (!shapes || number < 0 || number >= Read<int>(shapes, 4))
+        return nullptr;
+    if (shapes != pictures_from) {
+        pictures_by_number.clear();
+        pictures_from = shapes;
+    }
+    auto found = pictures_by_number.find(number);
+    if (found != pictures_by_number.end())
+        return found->second.pixels.empty() ? nullptr : &found->second;
+
+    PICTURE& picture = pictures_by_number[number];
+    const BYTE* shape = shapes + Read<int>(shapes, 8 + number * 8);
+    const int left = Read<int>(shape, 8), top = Read<int>(shape, 12), right = Read<int>(shape, 16), bottom = Read<int>(shape, 20);
+    picture.width = right - left + 3;
+    picture.height = bottom - top + 3;
+    picture.left = left - 1;
+    picture.top = top - 1;
+    if (picture.width < 3 || picture.height < 3 || picture.width > 1024 || picture.height > 1024)
+        return nullptr;
+    picture.pixels.assign(picture.width * picture.height, 0);
+
+    struct { BYTE* pixels; int right; int bottom; int more[4]; } image{ picture.pixels.data(), picture.width - 1, picture.height - 1 };
+    struct { void* image; int left; int top; int right; int bottom; } rect{ &image, 0, 0, picture.width - 1, picture.height - 1 };
+    // Without noting the area as changed on the screen.
+    const DWORD note_areas = *(DWORD*)0x4B60F0;
+    *(DWORD*)0x4B60F0 = 0;
+    ((int(__cdecl*)(void*, const void*, int, int, int))p_draw_shape)(&rect, shapes, number, 1 - left, 1 - top);
+    *(DWORD*)0x4B60F0 = note_areas;
+    return &picture;
+}
+
+
+// Where a point in a model's own axes is on the screen, from BRender's matrix for that model.
+struct PLACE {
+    float x, y, z, w;
+    float scale_x, scale_y, scale_z;
+};
+
+//____________________________________________________________
+static PLACE Project(VEC point) {
+
+    const float* m = (const float*)0x55D668;
+    PLACE place;
+    place.x = point.x * m[0] + point.y * m[4] + point.z * m[8] + m[12];
+    place.y = point.x * m[1] + point.y * m[5] + point.z * m[9] + m[13];
+    place.z = point.x * m[2] + point.y * m[6] + point.z * m[10] + m[14];
+    place.w = point.x * m[3] + point.y * m[7] + point.z * m[11] + m[15];
+    const VEC column_x{ m[0], m[4], m[8] }, column_y{ m[1], m[5], m[9] }, column_z{ m[2], m[6], m[10] }, column_w{ m[3], m[7], m[11] };
+    const float depth = max(Dot(column_w, column_w), 1e-12f);
+    place.scale_x = sqrtf(Dot(column_x, column_x) / depth);
+    place.scale_y = sqrtf(Dot(column_y, column_y) / depth);
+    place.scale_z = Dot(column_z, column_w) / depth;
+    return place;
+}
+
+
+// Copies a picture into the game's own 8-bit view, for the original 3D graphics.
+//____________________________________________________________
+static void Copy_Picture(const PICTURE& picture, const PLACE& place, float pixel_size) {
+
+    BYTE* pixels = *(BYTE**)0x51F9D4;
+    const int row_bytes = *(WORD*)0x51F9E0, width = *(WORD*)0x51F9E8, height = *(WORD*)0x51F9EA;
+    if (!pixels || !width || !height)
+        return;
+    const float x = (place.x / place.w * 0.5f + 0.5f) * width, y = (0.5f - place.y / place.w * 0.5f) * height;
+    const float scale_x = pixel_size * place.scale_x / place.w * width * 0.5f, scale_y = pixel_size * place.scale_y / place.w * height * 0.5f;
+    if (!(scale_x > 0.0f && scale_y > 0.0f && fabsf(x) < 1e6f && fabsf(y) < 1e6f && scale_x < 1e3f && scale_y < 1e3f))
+        return;
+    const int left = max((int)floorf(x + picture.left * scale_x), 0), right = min((int)ceilf(x + (picture.left + picture.width) * scale_x), width);
+    const int top = max((int)floorf(y + picture.top * scale_y), 0), bottom = min((int)ceilf(y + (picture.top + picture.height) * scale_y), height);
+    if (left >= right || top >= bottom)
+        return;
+    for (int to_y = top; to_y < bottom; to_y++) {
+        const int from_y = (int)floorf((to_y + 0.5f - y) / scale_y) - picture.top;
+        if (from_y < 0 || from_y >= picture.height)
+            continue;
+        for (int to_x = left; to_x < right; to_x++) {
+            const int from_x = (int)floorf((to_x + 0.5f - x) / scale_x) - picture.left;
+            if (from_x < 0 || from_x >= picture.width)
+                continue;
+            const BYTE pixel = picture.pixels[from_y * picture.width + from_x];
+            if (pixel)
+                pixels[to_y * row_bytes + to_x] = pixel;
+        }
+    }
+    // Without the wide view, the game only clears the areas it knows have changed.
+    int& count = *(int*)0x4B60FC;
+    if (!Wide_Is_Active() && *(DWORD*)0x4B60F0 && count < 0x320) {
+        const int area[4]{ left, top, right - 1, bottom - 1 };
+        memcpy(*(BYTE**)0x4B9300 + count * 16, area, sizeof(area));
+        count++;
+    }
+}
+
+
+//____________________________________________________________
+static bool Is_Smoke(int number) {
+    for (const SERIES& series : SMOKE)
+        if (number >= series.first && number < series.first + series.count)
+            return true;
+    return false;
+}
+
+
+// smallest: no smaller on the screen than this part of the picture's own size at 640x480.
+//____________________________________________________________
+static void Draw_Picture(int number, VEC point, float pixel_size, float angle, float smallest) {
+
+    const PLACE place = Project(point);
+    if (!(place.w > 0.4f) || !(place.scale_y > 0.0f))
+        return;
+    const PICTURE* picture = Get_Picture(number);
+    if (!picture)
+        return;
+    pixel_size = max(pixel_size, smallest * place.w * 2.0f / (480.0f * place.scale_y));
+
+    if (!Wide_3D_Is_On()) {
+        Copy_Picture(*picture, place, pixel_size);
+        return;
+    }
+    // Nearer than the point itself by part of its size, so that it is not half inside the ship.
+    const float nearer = min(pixel_size * picture->width * 0.4f, place.w * 0.7f);
+    const float near_w = place.w - nearer;
+    const float near_z = place.z - nearer * place.scale_z;
+    const float c = cosf(angle) * pixel_size, s = sinf(angle) * pixel_size;
+    const float to_screen[16]{
+        c * place.scale_x, s * place.scale_y, 0.0f, 0.0f,
+        -s * place.scale_x, c * place.scale_y, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        place.x, place.y, near_z / near_w * place.w, place.w };
+    Space3D_Add_Sprite(number, picture->pixels.data(), picture->width, picture->height, (float)picture->left, (float)-picture->top, to_screen, Is_Smoke(number) ? 0.0f : 1.0f);
+}
+
+
+// Called for every ship, wreck, explosion or other object the game draws, after its model. BRender's matrices are for that object.
+//____________________________________________________________
+static void __cdecl Effects_Draw_Object(const BYTE* actor) {
+
+    const BYTE* record = Read<const BYTE*>(actor, 0x5C);
+    if (!current_space || !record)
+        return;
+    const size_t offset = record - (current_space + SHIP_RECORD);
+    if (offset >= SHIP_COUNT * SHIP_SIZE || offset % SHIP_SIZE)
+        return;
+    const int index = (int)(offset / SHIP_SIZE);
+    const SHIP_STATE& ship = ships[index];
+    const WORD type = Read<WORD>(record, REC_TYPE);
+
+    const int frame = Read<short>(record, REC_FRAME);
+    if (frame != -1 && Wide_Is_Active()) {
+        const bool is_explosion = type == TYPE_EXPLOSION || type == TYPE_WARP;
+        Draw_Picture(frame, {}, (is_explosion ? max(ship.blast_radius, 3.0f) : 4.0f) * 3.4f / 96.0f, 0.0f, 0.35f);
+    }
+
+    const float* m = (const float*)(actor + ACTOR_MATRIX);
+    const VEC right{ m[0], m[1], m[2] }, up{ m[3], m[4], m[5] }, back{ m[6], m[7], m[8] }, position{ m[9], m[10], m[11] };
+    for (const PARTICLE& particle : particles) {
+        if (particle.ship != index || particle.age < 0)
+            continue;
+        VEC place = particle.place;
+        if (!particle.on_hull) {
+            // In the picture between two updates the ship is half way back, and this is not.
+            const VEC from_ship = place + ship.position - position;
+            place = { Dot(from_ship, right), Dot(from_ship, up), Dot(from_ship, back) };
+        }
+        const int number = particle.series.first + min(particle.age / particle.updates_per_picture, particle.series.count - 1);
+        Draw_Picture(number, place, particle.pixel_size + particle.growth * particle.age, particle.angle, 0.1f);
+    }
+}
+
+
+//____________________________________________________________
+static void Add_Particle(int ship, bool on_hull, VEC place, VEC speed, SERIES series, int updates_per_picture, float width, float growth, int delay) {
+    if (particles.size() >= MAX_PARTICLES)
+        return;
+    particles.push_back({ ship, on_hull, place, speed, series, -delay, updates_per_picture, width / 90.0f, width / 90.0f * growth, Random() * 6.2831853f });
+}
+
+
+// The size to use for effects. Large ships get larger ones, but not in proportion.
+//____________________________________________________________
+static float Effect_Size(float radius) {
+    return radius < 5.0f ? max(radius, 1.0f) : 5.0f + (min(radius, 100.0f) - 5.0f) * 0.25f;
+}
+
+
+// The game tests hits against a box around the ship. Move the point to the nearest corner of the model.
+//____________________________________________________________
+static VEC On_Model(const BYTE* model, VEC point) {
+
+    const BYTE* vertex = Read<const BYTE*>(model, MODEL_VERTICES);
+    const int count = Read<WORD>(model, MODEL_VERTEX_COUNT);
+    VEC best = point;
+    float best_distance = 1e30f;
+    for (int i = 0; vertex && i < count; i++, vertex += VERTEX_SIZE) {
+        const VEC corner = Read<VEC>(vertex, 0);
+        const VEC between = corner - point;
+        const float distance = Dot(between, between);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = corner;
+        }
+    }
+    return best;
+}
+
+
+// The game's own rule for which side was hit: 0 front, 1 left, 2 back, 3 right.
+//____________________________________________________________
+static int Side_Of(VEC point) {
+    if (point.x <= point.z)
+        return -point.x <= point.z ? 2 : 1;
+    return -point.x <= point.z ? 3 : 0;
+}
+
+
+// A shot hit something. Returns TRUE if it hit bare hull, where the game's blue shield flash is wrong.
+//____________________________________________________________
+static BOOL __cdecl Shot_Hit(BYTE* space, int index, const VEC* point) {
+
+    if (!damage_on || index < 0 || index >= SHIP_COUNT)
+        return FALSE;
+    const BYTE* record = space + SHIP_RECORD + index * SHIP_SIZE;
+    const BYTE* model = Actor_Model(record);
+    const int side = Side_Of(*point);
+    if (!model || !Max_Hull(Read<WORD>(record, REC_TYPE)) || Read<short>(record, REC_SHIELDS + side * 2) > 0)
+        return FALSE;
+
+    const VEC place = On_Model(model, *point);
+    const float size = Effect_Size(Read<float>(model, MODEL_RADIUS));
+    ships[index].mark[side] = place;
+    ships[index].has_mark[side] = true;
+    Add_Particle(index, true, place, {}, SPARKS, 1, size * HIT_SPARKS, 0.02f, 0);
+    Add_Particle(index, true, place, Random_Vec(size * 0.02f), SMALL_SPARKS, 1, size * HIT_SMALL_SPARKS, 0.03f, 2);
+    return TRUE;
+}
+
+
+// Sparks, then smoke, then fire on each damaged side.
+//____________________________________________________________
+static void Show_Damage(int index, const BYTE* record, SHIP_STATE& ship) {
+
+    const int most = Max_Hull(ship.type);
+    const BYTE* model = Actor_Model(record);
+    if (most <= 0 || !model || !ship.radius)
+        return;
+    const bool is_dying = (record[REC_STATE] & STATE_DYING) != 0;
+    const float* m = (const float*)(Read<const BYTE*>(record, REC_ACTOR) + ACTOR_MATRIX);
+    const float size = Effect_Size(ship.radius);
+
+    for (int side = 0; side < 4; side++) {
+        const short hull = Read<short>(record, REC_HULL + side * 2);
+        if (hull >= most) {
+            ship.has_mark[side] = false;
+            continue;
+        }
+        if (!ship.has_mark[side]) {
+            // Damaged by something other than a shot: use the middle of that side.
+            const VEC low = Read<VEC>(model, MODEL_BOUNDS), high = Read<VEC>(model, MODEL_BOUNDS + 12);
+            VEC middle = (low + high) * 0.5f;
+            if (side == 0) middle.z = low.z;
+            if (side == 1) middle.x = low.x;
+            if (side == 2) middle.z = high.z;
+            if (side == 3) middle.x = high.x;
+            ship.mark[side] = On_Model(model, middle);
+            ship.has_mark[side] = true;
+        }
+        const VEC mark = ship.mark[side];
+        const float left = is_dying ? 0.0f : max((float)hull, 0.0f) / most;
+
+        if (left < 0.8f && Random() < 0.03f + (0.8f - left) * 0.1f)
+            Add_Particle(index, true, mark, Random_Vec(size * 0.015f), Random() < 0.5f ? SPARKS : SMALL_SPARKS, 1, size * STRAY_SPARKS * (1.0f + Random()), 0.03f, 0);
+
+        const int smoke_every = left < 0.25f ? 3 : 5;
+        if (left < 0.55f && ++ship.since_smoke[side] >= smoke_every) {
+            ship.since_smoke[side] = 0;
+            const VEC place{ mark.x * m[0] + mark.y * m[3] + mark.z * m[6], mark.x * m[1] + mark.y * m[4] + mark.z * m[7], mark.x * m[2] + mark.y * m[5] + mark.z * m[8] };
+            Add_Particle(index, false, place, ship.movement * 0.6f + Random_Vec(size * 0.01f), SMOKE[Random() < 0.5f], 3, size * (0.4f + (0.55f - left) * 0.5f), 0.06f, 0);
+        }
+        if (left < 0.3f && Random() < 0.35f)
+            Add_Particle(index, true, mark + Random_Vec(size * 0.08f), VEC{ 0.0f, 0.0f, size * 0.02f }, FIRE[(int)(Random() * 2.99f)], 1, size * (0.5f + (0.3f - left) * 1.5f), 0.02f, 0);
+    }
+}
+
+
+//____________________________________________________________
+static void Start_Explosion(int index, SHIP_STATE& ship, WORD previous_type) {
+
+    if (ship.type == TYPE_WARP) {
+        // It is made where the ship is, and the ship itself stays in the list. No fire: nothing blew up.
+        ship.blast_radius = 4.0f;
+        for (int i = 0; i < SHIP_COUNT; i++)
+            if (i != index && ships[i].type && ships[i].type != TYPE_WARP && ships[i].radius > 0.0f && Length(ships[i].position - ship.position) < 60.0f)
+                ship.blast_radius = min(ships[i].radius * 1.5f, 80.0f);
+        return;
+    }
+    if (previous_type && ship.radius > 0.0f)
+        ship.blast_radius = ship.radius;
+    else {
+        ship.blast_radius = 4.0f;
+        float nearest = 1e30f;
+        for (const WRECK& wreck : wrecks) {
+            const float distance = Length(wreck.position - ship.position);
+            if (distance < nearest && distance < wreck.radius * 4.0f + 10.0f) {
+                nearest = distance;
+                ship.blast_radius = wreck.radius;
+            }
+        }
+    }
+    ship.blast_radius = min(ship.blast_radius, 80.0f);
+    if (!damage_on || ship.blast_radius < 2.0f)
+        return;
+    // More bursts around the first.
+    const int bursts = ship.blast_radius > 12.0f ? 14 : 6;
+    for (int i = 0; i < bursts; i++)
+        Add_Particle(index, false, Random_Vec(ship.blast_radius * 0.9f), Random_Vec(ship.blast_radius * 0.02f), i % 3 == 2 ? FLASH : FIRE[i % 3], 1,
+            ship.blast_radius * (0.9f + Random() * 0.9f), 0.02f, i * 14 / bursts);
+    Add_Particle(index, false, {}, {}, SPARKS, 1, ship.blast_radius * 4.0f, 0.04f, 2);
+}
+
+
+// Ships change to simpler models at 80 and 160 units, which a graphics card has no need for. The change is easy to see, and
+// the picture in between cannot be made for it.
+//____________________________________________________________
+static void Keep_Full_Detail(bool is_on) {
+
+    static bool current = false;
+    static float original[MODEL_TYPES][2];
+    if (is_on == current)
+        return;
+    current = is_on;
+    for (int i = 0; i < MODEL_TYPES; i++) {
+        BYTE* type = (BYTE*)0x4CAC2C + i * 0x20;
+        float* distances = (float*)(type + 0x10);
+        // 1 is the kind used for ships and other solid objects.
+        if (Read<int>(type, 0x18) < 2 || Read<int>(type, 0x1C) != 1)
+            continue;
+        if (is_on)
+            memcpy(original[i], distances, sizeof(original[i]));
+        for (int d = 0; d < 2; d++)
+            distances[d] = is_on ? original[i][d] * 100.0f : original[i][d];
+    }
+}
+
+
+//____________________________________________________________
+void Effects_Update(BYTE* space) {
+
+#if EFFECTS_BUILD >= 11
+    Keep_Full_Detail(Wide_3D_Is_On());
+#endif
+
+    const int* origin = (const int*)(space + SPACE_ORIGIN);
+    if (space != current_space) {
+        current_space = space;
+        memset(ships, 0, sizeof(ships));
+        particles.clear();
+        wrecks.clear();
+        memcpy(last_origin, origin, sizeof(last_origin));
+    }
+    // The game moves its zero point along with the player.
+    const VEC shift{ (origin[0] - last_origin[0]) * 16.0f, (origin[1] - last_origin[1]) * 16.0f, (origin[2] - last_origin[2]) * 16.0f };
+    memcpy(last_origin, origin, sizeof(last_origin));
+
+    for (size_t i = 0; i < wrecks.size();) {
+        wrecks[i].position = wrecks[i].position - shift;
+        if (++wrecks[i].age > 3)
+            wrecks.erase(wrecks.begin() + i);
+        else
+            i++;
+    }
+
+    bool is_new[SHIP_COUNT]{};
+    WORD previous_types[SHIP_COUNT]{};
+    bool jumped[SHIP_COUNT]{};
+    for (int i = 0; i < SHIP_COUNT; i++) {
+        const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
+        SHIP_STATE& ship = ships[i];
+        const WORD type = Read<WORD>(record, REC_TYPE);
+        const VEC* position = Read<const VEC*>(record, REC_POSITION);
+        const VEC previous = ship.position - shift;
+        previous_types[i] = ship.type;
+        is_new[i] = type != ship.type;
+        if (is_new[i]) {
+            if (ship.type && ship.radius > 0.0f)
+                wrecks.push_back({ previous, ship.radius, 0 });
+            ship.type = type;
+            memset(ship.has_mark, 0, sizeof(ship.has_mark));
+        }
+        if (!type || !position)
+            continue;
+        ship.movement = *position - previous;
+        ship.position = *position;
+        jumped[i] = is_new[i] || !(Length(ship.movement) < 200.0f);
+        if (jumped[i])
+            ship.movement = {};
+    }
+
+    for (size_t i = 0; i < particles.size();) {
+        PARTICLE& particle = particles[i];
+        const SHIP_STATE& ship = ships[particle.ship];
+        particle.age++;
+        if (!ship.type || jumped[particle.ship] || particle.age >= particle.series.count * particle.updates_per_picture) {
+            particle = particles.back();
+            particles.pop_back();
+            continue;
+        }
+        if (particle.age > 0) {
+            particle.place = particle.place + particle.speed;
+            particle.speed = particle.speed * 0.95f;
+        }
+        if (!particle.on_hull)
+            particle.place = particle.place - ship.movement;
+        i++;
+    }
+
+    for (int i = 0; i < SHIP_COUNT; i++) {
+        SHIP_STATE& ship = ships[i];
+        if (!ship.type)
+            continue;
+        const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
+        if (ship.type == TYPE_EXPLOSION || ship.type == TYPE_WARP) {
+            if (is_new[i])
+                Start_Explosion(i, ship, previous_types[i]);
+            ship.radius = 0.0f;
+            continue;
+        }
+        const BYTE* model = Actor_Model(record);
+        ship.radius = model ? Read<float>(model, MODEL_RADIUS) : 0.0f;
+        if (damage_on && i != Read<int>(space, SPACE_PLAYER))
+            Show_Damage(i, record, ship);
+    }
+}
+
+
+//____________________________________________________________
+// Aim assist: a shot from the player's guns which would pass close to the target is turned to hit it.
+
+static int fired_slot = -1;
+
+static const float AIM_DEGREES[AIM_LEVELS]{ 0.0f, 2.0f, 4.0f, 8.0f };
+
+
+// The game uses the first free shot.
+//____________________________________________________________
+static void __cdecl Before_Shot(const BYTE* space, int shooter) {
+    fired_slot = -1;
+    if (aim_level == AIM_OFF || shooter != Read<int>(space, SPACE_PLAYER))
+        return;
+    for (int i = 0; i < PLAYER_SHOTS; i++)
+        if (!Read<WORD>(space, 0x22E08 + i * SHOT_SIZE)) {
+            fired_slot = i;
+            return;
+        }
+}
+
+
+// The direction to shoot in to hit the ship, if its movement stays the same.
+//____________________________________________________________
+static bool Direction_To(const BYTE* record, VEC from, float shot_speed, float updates, VEC& direction) {
+
+    const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
+    const VEC* position = Read<const VEC*>(record, REC_POSITION);
+    if (!actor || !position || !actor[ACTOR_VISIBLE] || !Actor_Model(record))
+        return false;
+    const VEC movement = Read<VEC>(actor, ACTOR_MATRIX + 24) * -Read<float>(record, REC_SPEED);
+    const VEC between = *position - from;
+
+    // |between + movement * t| = shot_speed * t
+    const float a = shot_speed * shot_speed - Dot(movement, movement), b = Dot(between, movement), c = Dot(between, between);
+    if (a <= 0.01f || c <= 0.01f)
+        return false;
+    const float time = (b + sqrtf(b * b + a * c)) / a;
+    if (!(time > 0.0f && time <= updates))
+        return false;
+    direction = between + movement * time;
+    direction = direction * (1.0f / Length(direction));
+    return true;
+}
+
+
+//____________________________________________________________
+static void __cdecl After_Shot(BYTE* space) {
+
+    if (fired_slot < 0)
+        return;
+    BYTE* shot = space + 0x22E08 + fired_slot * SHOT_SIZE;
+    fired_slot = -1;
+    const int player = Read<int>(space, SPACE_PLAYER);
+    BYTE* actor = Read<BYTE*>(shot, 4);
+    const VEC* from = Read<const VEC*>(shot, 0x0C);
+    VEC* velocity = (VEC*)(shot + 0x10);
+    const float speed = Length(*velocity);
+    if (!Read<WORD>(shot, 0) || Read<short>(shot, 8) != player || !actor || !from || !(speed > 0.1f))
+        return;
+
+    const VEC ahead = *velocity * (1.0f / speed);
+    const float limit = cosf(AIM_DEGREES[aim_level] * 3.14159265f / 180.0f);
+    const float updates = Read<short>(shot, 0x0A);
+    const BYTE* records = space + SHIP_RECORD;
+
+    VEC best{};
+    float best_match = limit;
+    // The player's own target comes first. Without it in reach, only ships which are after the player.
+    const int target = Read<short>(records + player * SHIP_SIZE, REC_TARGET);
+    VEC direction;
+    if (target >= 0 && target < SHIP_COUNT && target != player && Max_Hull(Read<WORD>(records + target * SHIP_SIZE, REC_TYPE)) &&
+        Direction_To(records + target * SHIP_SIZE, *from, speed, updates, direction) && Dot(direction, ahead) > limit)
+        best = direction, best_match = 2.0f;
+    for (int i = 0; best_match < 1.5f && i < SHIP_COUNT; i++) {
+        const BYTE* record = records + i * SHIP_SIZE;
+        if (i == player || !Max_Hull(Read<WORD>(record, REC_TYPE)) || Read<short>(record, REC_TARGET) != player)
+            continue;
+        if (Direction_To(record, *from, speed, updates, direction) && Dot(direction, ahead) > best_match)
+            best = direction, best_match = Dot(direction, ahead);
+    }
+    if (best_match <= limit)
+        return;
+
+    *velocity = best * speed;
+    // Turn the picture of the shot as well.
+    VEC* rows = (VEC*)(actor + ACTOR_MATRIX);
+    const VEC back = best * -1.0f;
+    VEC right = Cross(rows[1], back);
+    const float length = Length(right);
+    if (length > 0.01f) {
+        rows[0] = right * (1.0f / length);
+        rows[2] = back;
+        rows[1] = Cross(back, rows[0]);
+    }
+}
+
+
+// The player's guns: 8 places, with the kind of shot and whether it is in use.
+//____________________________________________________________
+static void Guns_In_Range(const BYTE* target, VEC from, int& guns, int& in_range) {
+    guns = in_range = 0;
+    for (int i = 0; i < 8; i++) {
+        const int kind = *(int*)(0x52E384 + i * 8);
+        if (!*(short*)(0x52E3D4 + i * 2) || kind < 0 || kind > 8)
+            continue;
+        const short* shot = (const short*)(0x4C8F50 + kind * 12);
+        VEC direction;
+        guns++;
+        if (Direction_To(target, from, fabsf((float)shot[1]), shot[2], direction))
+            in_range++;
+    }
+}
+
+
+// Where the game's markers for a point go. The same sums as the game uses for its lead marker.
+//____________________________________________________________
+static bool Marker_Place(const BYTE* space, VEC point, int width, float& x, float& y) {
+
+    const int view = Read<int>(space, SPACE_VIEW_SHIP);
+    if (view < 0 || view >= SHIP_COUNT)
+        return false;
+    const BYTE* actor = Read<const BYTE*>(space + SHIP_RECORD + view * SHIP_SIZE, REC_ACTOR);
+    if (!actor)
+        return false;
+    const VEC from_view = point - Read<VEC>(actor, ACTOR_MATRIX + 36);
+    const float depth = Dot(from_view, Read<VEC>(actor, ACTOR_MATRIX + 24));
+    if (!(depth < -2.0f))
+        return false;
+    const float scale = *(const float*)0x4A1035 / -depth;
+    x = width / 2 + Dot(from_view, Read<VEC>(actor, ACTOR_MATRIX)) * scale;
+    y = 240.0f - Dot(from_view, Read<VEC>(actor, ACTOR_MATRIX + 12)) * scale;
+    return true;
+}
+
+
+//____________________________________________________________
+static BYTE* Player_Target(BYTE* space) {
+    const int player = Read<int>(space, SPACE_PLAYER);
+    if (player < 0 || player >= SHIP_COUNT)
+        return nullptr;
+    const int target = Read<short>(space + SHIP_RECORD + player * SHIP_SIZE, REC_TARGET);
+    if (target < 0 || target >= SHIP_COUNT)
+        return nullptr;
+    BYTE* record = space + SHIP_RECORD + target * SHIP_SIZE;
+    return Read<WORD>(record, REC_TYPE) && Read<const VEC*>(record, REC_POSITION) ? record : nullptr;
+}
+
+
+// For a near target the game puts its marker, and the missile lock, where BRender last drew the ship. That is in pixels
+// of the wide view and not of the markers' own picture.
+//____________________________________________________________
+void Effects_Before_Markers(BYTE* space, int width) {
+
+    BYTE* target = Player_Target(space);
+    if (!target)
+        return;
+    float x, y;
+    if (Marker_Place(space, *Read<const VEC*>(target, REC_POSITION), width, x, y) && x >= 0.0f && x < width && y >= 0.0f && y < 480.0f) {
+        *(short*)(target + REC_SCREEN_X) = (short)floorf(x + 0.5f);
+        *(short*)(target + REC_SCREEN_Y) = (short)floorf(y + 0.5f);
+    }
+    else // Out of view: the game then works out the place itself, and shows its arrow.
+        *(short*)(target + REC_ON_SCREEN) = 0;
+}
+
+
+// How many volleys from a ship destroy the player's ship, undamaged, if all hit the same side. 0 for no guns.
+// How often enemies fire depends on the game's level (0x52E24C), the same for every ship, so it is left out: with it
+// nearly every ship would have five bars later in the game.
+//____________________________________________________________
+static float Volleys_To_Kill(const BYTE* space, int index) {
+
+    const BYTE* record = space + SHIP_RECORD + index * SHIP_SIZE;
+    const short* shots = (const short*)0x4C8F50;
+    int volley = 0;
+    if (!(Read<WORD>(record, REC_STATE) & STATE_NO_GUNS)) {
+        for (int i = 0; i < 8; i++) {
+            const int kind = Read<int>(record, REC_GUNS + i * 8);
+            if (kind < 0 || kind > 8)
+                break;
+            volley += shots[kind * 6];
+        }
+    }
+    // Turrets are objects of their own.
+    for (int i = 0; i < 0x50; i++) {
+        const BYTE* part = (const BYTE*)0x522608 + i * 0x18;
+        if (part[0] && part[6] == 5 && Read<short>(part, 8) == index)
+            volley += shots[7 * 6];
+    }
+    if (!volley)
+        return 0.0f;
+
+    const WORD own_type = Read<WORD>(space + SHIP_RECORD + Read<int>(space, SPACE_PLAYER) * SHIP_SIZE, REC_TYPE);
+    if (!Max_Hull(own_type))
+        return 0.0f;
+    return (float)(*(const short*)(0x4C694E + own_type * 0x48) + Max_Hull(own_type)) / volley;
+}
+
+
+// 0 for a ship without guns, 1 for little danger, up to 5.
+//____________________________________________________________
+static int Threat(const BYTE* space, int index) {
+    const float volleys = Volleys_To_Kill(space, index);
+    return volleys <= 0.0f ? 0 : volleys <= 6.0f ? 5 : volleys <= 9.0f ? 4 : volleys <= 14.0f ? 3 : volleys <= 22.0f ? 2 : 1;
+}
+
+
+// Five bars below the player's target and every ship which is after the player.
+//____________________________________________________________
+static void Threat_Marks(const BYTE* space, int width, void(__cdecl* draw_line)(LONG x1, LONG y1, LONG x2, LONG y2, LONG colour)) {
+
+    const int player = Read<int>(space, SPACE_PLAYER);
+    if (!threat_mark_on || player < 0 || player >= SHIP_COUNT || Read<int>(space, SPACE_NO_MARKERS) || Read<int>(space, SPACE_VIEW_SHIP) != player)
+        return;
+    const BYTE* records = space + SHIP_RECORD;
+    const int target = Read<short>(records + player * SHIP_SIZE, REC_TARGET);
+    for (int i = 0; i < SHIP_COUNT; i++) {
+        const BYTE* record = records + i * SHIP_SIZE;
+        const VEC* position = Read<const VEC*>(record, REC_POSITION);
+        if (i == player || !position || !Max_Hull(Read<WORD>(record, REC_TYPE)) || (i != target && Read<short>(record, REC_TARGET) != player))
+            continue;
+        const int threat = Threat(space, i);
+        float x, y;
+        if ((!threat && i != target) || !Marker_Place(space, *position, width, x, y) || x < 12.0f || x > width - 12.0f || y < 0.0f || y > 450.0f)
+            continue;
+        const LONG left = (LONG)floorf(x + 0.5f) - 12, bottom = (LONG)floorf(y + 0.5f) + 28;
+        const LONG colour = threat <= 2 ? 0x8A : threat == 3 ? 0x2F : 0x71;
+        for (int bar = 0; bar < 5; bar++) {
+            const LONG bar_x = left + bar * 5, top = bar < threat ? bottom - 3 - bar : bottom;
+            for (LONG line = 0; line < 4; line++)
+                draw_line(bar_x + line, top, bar_x + line, bottom, bar < threat ? colour : 0xEC);
+        }
+    }
+}
+
+
+// A ring around the lead marker while the guns can reach the target: green for all guns, yellow for some.
+//____________________________________________________________
+void Effects_After_Markers(const BYTE* space, int width, void(__cdecl* draw_line)(LONG x1, LONG y1, LONG x2, LONG y2, LONG colour)) {
+
+    Threat_Marks(space, width, draw_line);
+    const int player = Read<int>(space, SPACE_PLAYER);
+    const BYTE* target = Player_Target((BYTE*)space);
+    if (!range_mark_on || !target || Read<int>(space, SPACE_NO_MARKERS) || Read<int>(space, SPACE_VIEW_SHIP) != player || !Max_Hull(Read<WORD>(target, REC_TYPE)))
+        return;
+    const VEC* from = Read<const VEC*>(space + SHIP_RECORD + player * SHIP_SIZE, REC_POSITION);
+    const BYTE* actor = Read<const BYTE*>(target, REC_ACTOR);
+    if (!from || !actor)
+        return;
+    int guns, in_range;
+    Guns_In_Range(target, *from, guns, in_range);
+    if (!in_range)
+        return;
+
+    const VEC position = *Read<const VEC*>(target, REC_POSITION);
+    const float lead = Length(*from - position) / *(const short*)0x4C8F52 * Read<float>(target, REC_SPEED);
+    float x, y;
+    if (!Marker_Place(space, position + Read<VEC>(actor, ACTOR_MATRIX + 24) * lead, width, x, y) || fabsf(x) > 4096.0f || fabsf(y) > 4096.0f)
+        return;
+    const LONG cx = (LONG)floorf(x + 0.5f), cy = (LONG)floorf(y + 0.5f);
+    const LONG colour = in_range == guns ? 0x8A : 0x2F;
+    for (LONG side = -1; side <= 1; side += 2) {
+        draw_line(cx - 4, cy + side * 11, cx + 4, cy + side * 11, colour);
+        draw_line(cx + side * 11, cy - 4, cx + side * 11, cy + 4, colour);
+        draw_line(cx + side * 4, cy - 11, cx + side * 11, cy - 4, colour);
+        draw_line(cx + side * 4, cy + 11, cx + side * 11, cy + 4, colour);
+    }
+}
+
+
+// Explosions are drawn with the object itself. The game's own way is only right at 640x480.
+//____________________________________________________________
+static void __declspec(naked) draw_explosion_hook(void) {
+    __asm {
+        call Wide_Is_Active
+        test al, al
+        jnz is_wide
+        jmp p_draw_shape
+        is_wide:
+        ret
+    }
+}
+
+
+// esi = actor.
+//____________________________________________________________
+static void __declspec(naked) after_model_hook(void) {
+    __asm {
+        pushad
+        push esi
+        call Effects_Draw_Object
+        add esp, 0x4
+        popad
+
+        //re-insert original code
+        mov eax, dword ptr ds:[esi + 0x5C]
+        mov edx, dword ptr ss:[esp + 0x18]
+        jmp p_after_model
+    }
+}
+
+
+// eax = space, bx = ship, stack = point, matrix, animation, kind, end.
+//____________________________________________________________
+static void __declspec(naked) shot_hit_hook(void) {
+    __asm {
+        pushad
+        mov ecx, dword ptr ss:[esp + 0x24]
+        movsx ebx, bx
+        push ecx
+        push ebx
+        push eax
+        call Shot_Hit
+        add esp, 0xC
+        test eax, eax
+        popad
+        jnz hull
+        jmp p_add_effect
+        hull:
+        or eax, -1
+        ret 0x14
+    }
+}
+
+
+// eax = space, edx = ship which shoots.
+//____________________________________________________________
+static void __declspec(naked) fire_shot_hook(void) {
+    __asm {
+        pushad
+        push edx
+        push eax
+        call Before_Shot
+        add esp, 0x8
+        popad
+        jmp p_fire_shot
+    }
+}
+
+
+// edi = space. Only reached for the player's shots.
+//____________________________________________________________
+static void __declspec(naked) shot_fired_hook(void) {
+    __asm {
+        pushad
+        push edi
+        call After_Shot
+        add esp, 0x4
+        popad
+        jmp p_shot_fired
+    }
+}
+
+
+//____________________________________________________________
+void Modifications_Effects() {
+
+    damage_on = ConfigReadInt(L"SPACE", L"DAMAGE_EFFECTS", CONFIG_SPACE_DAMAGE_EFFECTS) != 0;
+    aim_level = ConfigReadInt(L"SPACE", L"AIM_ASSIST", CONFIG_SPACE_AIM_ASSIST);
+    if (aim_level < 0 || aim_level >= AIM_LEVELS)
+        aim_level = AIM_OFF;
+
+    range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
+    threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
+#if EFFECTS_BUILD < 10
+    range_mark_on = false;
+#endif
+#if EFFECTS_BUILD < 13
+    threat_mark_on = false;
+#endif
+
+    FuncReplace32(0x44BED8, 0xFFFC717E, (DWORD)&draw_explosion_hook);
+    MemWrite8(0x44BEDF, 0x8B, 0xE9);
+    FuncWrite32(0x44BEE0, 0x548B5C46, (DWORD)&after_model_hook);
+#if EFFECTS_BUILD >= 8
+    FuncReplace32(0x447930, 0xFFFF8890, (DWORD)&shot_hit_hook);
+#else
+    damage_on = false;
+#endif
+#if EFFECTS_BUILD >= 9
+    FuncReplace32(0x450679, 0xFFFFC53B, (DWORD)&fire_shot_hook);
+    FuncReplace32(0x450A12, 0xFFFFC1A2, (DWORD)&fire_shot_hook);
+    FuncReplace32(0x44CE9E, 0x01D3DE, (DWORD)&shot_fired_hook);
+#else
+    aim_level = AIM_OFF;
+#endif
+}
