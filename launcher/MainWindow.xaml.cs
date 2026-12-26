@@ -311,6 +311,11 @@ namespace P2Launcher
             Switch("Ctrl turns faster", "With the keyboard, Ctrl speeds up turning. Off makes Ctrl slow it down.", "SPACE", "ROTATION_SPEED_KEY_REVERSE_ACTION", false, true);
         }
 
+        static string TurnedOff(List<Mod> off)
+        {
+            return off.Count == 0 ? "" : " " + string.Join(" and ", off.Select(m => m.Name)) + (off.Count == 1 ? " is" : " are") + " now off, because they cannot be on together.";
+        }
+
         void AddMods(IEnumerable<string> files)
         {
             foreach (string file in files)
@@ -323,8 +328,9 @@ namespace P2Launcher
                 string target = Path.Combine(game.ModsFolder, Path.GetFileName(file));
                 if (File.Exists(target) && MessageBox.Show(this, Path.GetFileName(file) + " is already installed. Replace it?", Title, MessageBoxButton.YesNo) != MessageBoxResult.Yes)
                     continue;
-                if (Try(() => mods.Add(file)))
-                    Say("Added " + Path.GetFileName(file) + ".");
+                List<Mod> off = null;
+                if (Try(() => off = mods.Add(file)))
+                    Say("Added " + Path.GetFileName(file) + "." + TurnedOff(off));
             }
             Show("Mods");
         }
@@ -363,6 +369,20 @@ namespace P2Launcher
             var words = new StackPanel();
             words.Children.Add(Text((mod.Name + "  " + mod.Version).Trim(), mod.IsOn ? "Text" : "Muted", 16.5));
             words.Children.Add(Text((mod.Author == "" ? "" : "by " + mod.Author + ",  ") + mod.FileName, "Muted", 12.5, 3));
+            if (mod.Type != "" || mod.Tags.Count > 0)
+            {
+                var labels = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+                foreach (string label in new[] { mod.Type }.Where(t => t != "").Concat(mod.Tags))
+                {
+                    bool isType = labels.Children.Count == 0 && mod.Type != "";
+                    labels.Children.Add(new Border
+                    {
+                        Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = Colour(isType && mod.IsOn ? "Text" : "Muted"), MaxWidth = 200, TextTrimming = TextTrimming.CharacterEllipsis },
+                        Background = Colour(isType ? "Button" : "Panel"), BorderBrush = Colour("Edge"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 6, 3)
+                    });
+                }
+                words.Children.Add(labels);
+            }
             if (mod.Description != "")
                 words.Children.Add(Text(mod.Description, mod.IsOn ? "Text" : "Muted", 13.5));
             string clash = mods.Clashes(mod);
@@ -389,10 +409,14 @@ namespace P2Launcher
             box.Click += (s, e) =>
             {
                 mod.IsOn = box.IsChecked == true;
+                var off = mod.IsOn ? mods.TurnOffRivals(mod) : new List<Mod>();
                 if (Try(mods.Save))
-                    Say("Saved.");
+                    Say(off.Count > 0 ? mod.Name + " is on." + TurnedOff(off) : "Saved.");
                 else
+                {
                     mod.IsOn = !mod.IsOn;
+                    off.ForEach(m => m.IsOn = true);
+                }
                 Show("Mods");
             };
             side.Children.Add(box);

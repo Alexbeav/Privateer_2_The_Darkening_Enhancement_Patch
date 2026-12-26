@@ -113,6 +113,7 @@ public:
     map<string, string> values;
     map<string, string> settings;
     vector<string> features;
+    vector<string> conflicts;
 
     bool Parse(const Bytes& data) {
         p = (const char*)data.data();
@@ -186,7 +187,7 @@ private:
             return is_good;
         }
         if (*p == '[')
-            return Array(depth + 1, depth == 0 && key && *key == "features");
+            return Array(depth + 1, depth || !key ? nullptr : *key == "features" ? &features : *key == "conflicts" ? &conflicts : nullptr);
         string text;
         if (*p == '"') {
             if (!Text(text))
@@ -202,17 +203,17 @@ private:
             (*store)[*key] = text;
         return true;
     }
-    bool Array(int depth, bool is_features) {
+    bool Array(int depth, vector<string>* list) {
         ++p;
         if (Is(']'))
             return true;
         do {
             Space();
-            if (is_features) {
+            if (list) {
                 string text;
                 if (!Text(text))
                     return false;
-                features.push_back(text);
+                list->push_back(text);
             }
             else if (!Value(depth, nullptr))
                 return false;
@@ -301,7 +302,7 @@ struct Replacement {
     string mod;
 };
 
-const std::set<string> known_features{ "navmap-3d", "strafe" };
+const std::set<string> known_features{ "navmap-3d", "strafe", "hud" };
 
 struct Loaded_Mod {
     vector<string> features;
@@ -386,6 +387,63 @@ const char* Resolve_Name(const string& entry, const wstring& game_dir, string& k
     return "does not match any game archive";
 }
 
+// Why this patch cannot use a mod, or empty.
+string Why_Not(Json& info, unsigned patch_version) {
+    if (info.values["format"] != "1")
+        return "it uses mod format " + info.values["format"] + ", and this patch reads format 1";
+    if (Version_Number(info.values["needs_patch"]) > patch_version)
+        return "it needs patch version " + info.values["needs_patch"];
+    // Mods for other games may use the same format. One which names no game is for this one.
+    if (info.values.count("game") && Lower(info.values["game"]) != "privateer2")
+        return "it is for another game: " + info.values["game"];
+    for (const string& feature : info.features)
+        if (!known_features.count(feature))
+            return "this patch does not have the feature " + feature;
+    return "";
+}
+
+// Reads mod.json only.
+bool Read_Info(const wstring& path, Json& info) {
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"rb") || !file)
+        return false;
+    mz_zip_archive zip{};
+    bool is_good = false;
+    if (mz_zip_reader_init_cfile(&zip, file, 0, 0)) {
+        const int at = mz_zip_reader_locate_file(&zip, "mod.json", nullptr, 0);
+        mz_zip_archive_file_stat stat;
+        if (at >= 0 && mz_zip_reader_file_stat(&zip, at, &stat) && stat.m_uncomp_size <= 1u << 20) {
+            Bytes data((size_t)stat.m_uncomp_size);
+            is_good = !data.empty() && mz_zip_reader_extract_to_mem(&zip, at, data.data(), data.size(), 0) && info.Parse(data);
+        }
+        mz_zip_reader_end(&zip);
+    }
+    fclose(file);
+    return is_good;
+}
+
+// Mods of the same "group", and those which name each other under "conflicts", cannot be on together. The lower one stays.
+void Drop_Rivals(vector<wstring>& mods, const wstring& mods_dir, unsigned patch_version) {
+    vector<Json> infos(mods.size());
+    vector<char> is_usable(mods.size());
+    for (size_t i = 0; i < mods.size(); i++)
+        is_usable[i] = Read_Info(mods_dir + L"\\" + mods[i], infos[i]) && Why_Not(infos[i], patch_version).empty();
+    auto names = [](Json& a, Json& b) {
+        const string id = Lower(b.values["id"]);
+        return !id.empty() && std::any_of(a.conflicts.begin(), a.conflicts.end(), [&](const string& c) { return Lower(c) == id; });
+    };
+    for (size_t i = mods.size(); i-- > 0;)
+        for (size_t k = i + 1; k < mods.size() && is_usable[i]; k++) {
+            const string group = Lower(infos[i].values["group"]);
+            if (!is_usable[k] || !((!group.empty() && group == Lower(infos[k].values["group"])) || names(infos[i], infos[k]) || names(infos[k], infos[i])))
+                continue;
+            Log(false, "Mods: %s is left out because it cannot be on together with %s", Narrow(mods[i]).c_str(), Narrow(mods[k]).c_str());
+            is_usable[i] = 0;
+            mods[i].clear();
+        }
+    mods.erase(std::remove(mods.begin(), mods.end(), wstring()), mods.end());
+}
+
 bool Load_Mod(const wstring& path, const wstring& game_dir, unsigned patch_version, size_t& budget, Loaded_Mod& mod, string& error) {
     Bytes zip_data;
     if (!Read_File(path, zip_data, MAX_MOD_FILE)) {
@@ -467,25 +525,9 @@ bool Load_Mod(const wstring& path, const wstring& game_dir, unsigned patch_versi
             return false;
         }
         has_info = true;
-        if (info.values["format"] != "1") {
-            error = "it uses mod format " + info.values["format"] + ", and this patch reads format 1";
+        error = Why_Not(info, patch_version);
+        if (!error.empty())
             return false;
-        }
-        if (Version_Number(info.values["needs_patch"]) > patch_version) {
-            error = "it needs patch version " + info.values["needs_patch"];
-            return false;
-        }
-        // Mods for other games may use the same format. One which names no game is for this one.
-        if (info.values.count("game") && Lower(info.values["game"]) != "privateer2") {
-            error = "it is for another game: " + info.values["game"];
-            return false;
-        }
-        for (const string& feature : info.features) {
-            if (!known_features.count(feature)) {
-                error = "this patch does not have the feature " + feature;
-                return false;
-            }
-        }
         mod.features = info.features;
         mod.settings = info.settings;
         mod.name = info.values["name"];
@@ -567,7 +609,9 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     size_t budget = MAX_UNPACKED;
 
     Clear_Cache(cache_dir);
-    for (const wstring& file_name : Enabled_Mods(mods_dir, mods_ini)) {
+    vector<wstring> enabled = Enabled_Mods(mods_dir, mods_ini);
+    Drop_Rivals(enabled, mods_dir, patch_version);
+    for (const wstring& file_name : enabled) {
         Loaded_Mod mod;
         string error, shown = Narrow(file_name);
         size_t left = budget;

@@ -17,12 +17,13 @@
 #include "Mod_Sky.h"
 #include "Mod_Smooth.h"
 #include "Mod_Hud.h"
+#include "ModPack.h"
 #include "Space3D.h"
 #include "SpaceTexture.h"
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 42
+#define EFFECTS_BUILD 43
 #endif
 #include "Mod_Effects.h"
 
@@ -247,8 +248,13 @@ bool Wide_3D_Show(const BYTE* hud, bool in_between) {
     int side = 0;
     const BYTE* const picture = Wide_Hud(hud, side, left, width);
     const SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, picture, left, width, (UINT)(GUI_WIDTH + 2 * side) };
-    return Space3D_Render(GetD3dDevice(), GetD3dDeviceContext(), surface_space2D->GetTextureRenderTargetView(),
-        main_pal->GetShaderResourceView(), in_between ? Smooth_Picture() : SPACE3D_NORMAL, layers);
+    if (!Space3D_Render(GetD3dDevice(), GetD3dDeviceContext(), surface_space2D->GetTextureRenderTargetView(),
+        main_pal->GetShaderResourceView(), in_between ? Smooth_Picture() : SPACE3D_NORMAL, layers))
+        return false;
+    // The game's own picture always covers the middle, so its left edge does not depend on what is at the sides.
+    const float scale = (float)surface_space2D->GetWidth() / wide_width;
+    Hud_Draw_Sharp(surface_space2D->GetTexture(), hud_left * scale, (float)hud_width / GUI_WIDTH * scale);
+    return true;
 }
 
 
@@ -686,6 +692,11 @@ static void Wide_Activate() {
     }
     Set_BRender_Buffers((DWORD)wide_colour, (DWORD)wide_depth, wide_width, wide_height);
     wide_active = true;
+    static bool has_asked = false;
+    if (EFFECTS_BUILD >= 43 && !has_asked) {
+        has_asked = true;
+        Hud_Set_Mod(Get_Mod_Feature("hud"));
+    }
     Hud_Set_Picture(p_p2_main_image_buffer->buff, (int)((hud_left * GUI_WIDTH + hud_width - 1) / hud_width));
     if (option_smooth)
         Smooth_Begin(wide_width, wide_height, wide_colour, option_to_screen);

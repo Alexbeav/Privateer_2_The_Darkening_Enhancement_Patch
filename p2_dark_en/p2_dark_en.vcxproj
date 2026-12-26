@@ -214,6 +214,9 @@
     <ClCompile Include="Mod_NavMap.cpp" />
     <ClCompile Include="Mod_Strafe.cpp" />
     <ClCompile Include="Mod_Hud.cpp" />
+    <ClCompile Include="HudDraw.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="Mod_Landing.cpp" />
     <ClCompile Include="Mod_Guns.cpp" />
     <ClCompile Include="Mod_Models.cpp" />

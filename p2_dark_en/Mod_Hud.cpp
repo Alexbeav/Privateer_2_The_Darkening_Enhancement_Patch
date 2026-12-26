@@ -2,6 +2,10 @@
 #include <cstdio>
 #include <vector>
 #include "Mod_Hud.h"
+#include "HudDraw.h"
+#include "ModPack.h"
+#include "Mod_Wide.h"
+#include "Display_DX11.h"
 #include "memwrite.h"
 #include "errors.h"
 
@@ -9,6 +13,12 @@
 #define HUD_HEIGHT 480
 // No update of a flight has more pictures than this.
 #define MOST_SHOWN 8
+
+// The game's state in space, and the numbers in it which the display shows.
+#define HUD_SPACE 0x4F7A98
+#define SHIPS 0x95
+#define SHIP_BYTES 0x3A0
+#define HUD_SHAPES 0x51F9F4
 
 struct PART {
     const char* name;
@@ -28,6 +38,10 @@ static BYTE* picture = nullptr;         // the game's
 static int side_units = 0;
 static bool is_changed = false;         // something is not where the game puts it
 static bool is_taking = false;
+static bool is_noting = false;          // what is drawn goes into "items"
+static std::vector<HUD_ITEM> items;
+static bool is_sharp = false;           // a mod draws the display with sharp lines
+static HUD_FRAME frame;                 // what it draws
 static int current_part = -1;           // -1: what was in the picture before the HUD
 static std::vector<BYTE> before;
 static std::vector<BYTE> wide_picture;
@@ -165,7 +179,9 @@ static void __cdecl Hud_Cut(int next) {
 //____________________________________________________________
 static void __cdecl Hud_Begin() {
     Read_Layout();
-    is_taking = picture && is_changed;
+    is_noting = picture && is_sharp && Wide_3D_Is_On();
+    items.clear();
+    is_taking = picture && (is_changed || is_noting);
     current_part = -1;
     if (!is_taking)
         return;
@@ -181,6 +197,104 @@ static void __cdecl Hud_Begin() {
 
 
 //____________________________________________________________
+template <typename T> static T Read(const BYTE* from, int offset) { return *(const T*)(from + offset); }
+
+static HUD_SHIELD_STATE Read_Shields(const BYTE* space, int ship) {
+    HUD_SHIELD_STATE state{};
+    if (ship < 0 || ship >= SHIPS)
+        return state;
+    const BYTE* record = space + ship * SHIP_BYTES;
+    const int type = Read<short>(record, 0x11E8) * 0x48;
+    const float shield = Read<short>((const BYTE*)0x4C6950, type) * 5.0f, armour = Read<short>((const BYTE*)0x4C6954, type) * 5.0f;
+    for (int i = 0; i < 4; i++) {
+        state.shield[i] = shield > 0 ? Read<short>(record, 0x12DE + i * 2) / shield : 0;
+        state.armour[i] = armour > 0 ? Read<short>(record, 0x12E6 + i * 2) / armour : 0;
+    }
+    return state;
+}
+
+
+// The things the game draws pixel by pixel, from its numbers.
+//____________________________________________________________
+static void Fill_Frame(const BYTE* space) {
+
+    const int player = Read<int>(space, 0x2785C);
+    const int target = player >= 0 && player < SHIPS ? Read<short>(space + player * SHIP_BYTES, 0x1218) : -1;
+    frame.items = items;
+    for (int i = 0; i < HUD_PARTS; i++)
+        frame.places[i] = { (float)(parts[i].x + parts[i].side * side_units), (float)parts[i].y, parts[i].is_hidden };
+    frame.own = Read_Shields(space, player);
+    frame.target = Read_Shields(space, target);
+    frame.burner = Read<int>(space, 0x278BC) / 2560.0f;
+    frame.heat = Read<int>(space, 0x278B4) / 15000.0f;
+    const int wait = Read<int>(space, 0x278E8);
+    frame.jump = max(0.0f, 1 - wait / 480.0f);
+    const bool has_course = player >= 0 && player < SHIPS && Read<short>(space + player * SHIP_BYTES, 0x13B4) != Read<short>(space + player * SHIP_BYTES, 0x13B2);
+    frame.jump_state = Read<int>(space, 0x278E4) ? 2 : !wait && has_course ? 1 : 0;
+    frame.range = Read<int>(space, 0x279B4);
+    frame.is_round_radar = Read<int>(space, 0x279B8) != 0;
+    frame.is_on_target = *(const int*)0x52D2A0 && *(const BYTE*)0x522DFC;
+    frame.blips.clear();
+    for (int i = 0; i < SHIPS; i++) {
+        const BYTE* record = space + i * SHIP_BYTES;
+        if (Read<BYTE>(record, 0x1297))
+            frame.blips.push_back({ (float)Read<short>(record, 0x1290), (float)Read<short>(record, 0x1292), (float)Read<short>(record, 0x1294), Read<BYTE>(record, 0x1296), i == target });
+    }
+    frame.number++;
+}
+
+
+// One of the pictures of the display, drawn by the game itself.
+//____________________________________________________________
+static bool Get_Shape(int number, HUD_PIXELS& to) {
+
+    const BYTE* shapes = *(const BYTE**)HUD_SHAPES;
+    if (!shapes || number < 0 || number >= Read<int>(shapes, 4))
+        return false;
+    const BYTE* shape = shapes + Read<int>(shapes, 8 + number * 8);
+    to.left = Read<int>(shape, 8);
+    to.top = Read<int>(shape, 12);
+    to.width = Read<int>(shape, 16) - to.left + 1;
+    to.height = Read<int>(shape, 20) - to.top + 1;
+    if (to.width < 1 || to.height < 1 || to.width > HUD_WIDTH || to.height > HUD_HEIGHT)
+        return false;
+    to.pixels.assign(to.width * to.height, 0);
+    struct { BYTE* pixels; int right; int bottom; int more[4]; } image{ to.pixels.data(), to.width - 1, to.height - 1 };
+    struct { void* image; int left; int top; int right; int bottom; } rect{ &image, 0, 0, to.width - 1, to.height - 1 };
+    // The game keeps a list of what it has changed on the screen, and this is not on the screen.
+    int* const keeps_list = (int*)0x4B60F0;
+    const int was = *keeps_list;
+    *keeps_list = 0;
+    ((int(__cdecl*)(void*, const void*, int, int, int))0x41305A)(&rect, shapes, number, -to.left, -to.top);
+    *keeps_list = was;
+    return true;
+}
+
+
+//____________________________________________________________
+void Hud_Set_Mod(const std::map<std::string, std::string>* settings) {
+    is_sharp = settings != nullptr;
+    if (settings)
+        HudDraw_Begin(*settings, Get_Shape);
+}
+
+
+//____________________________________________________________
+void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
+
+    if (!is_sharp || frame.items.empty() || ++shown > MOST_SHOWN)
+        return;
+    BYTE palette[768];
+    Palette_Get_Entries3(0, 256, palette, 0);
+    if (!HudDraw_Show(target, frame, left, unit, palette)) {
+        Debug_Info_Error("Flight display: sharp drawing failed, using the original");
+        is_sharp = false;
+        frame.items.clear();
+    }
+}
+
+
+//____________________________________________________________
 static void __cdecl Hud_End() {
 
     if (!is_taking)
@@ -188,6 +302,11 @@ static void __cdecl Hud_End() {
     Hud_Cut(-2);
     is_taking = false;
     memcpy(picture, before.data(), HUD_WIDTH * HUD_HEIGHT);
+    if (is_noting) {
+        is_noting = false;
+        Fill_Frame((const BYTE*)HUD_SPACE);
+        return;
+    }
 
     const int side = side_units;
     const int width = HUD_WIDTH + 2 * side_units;
@@ -221,6 +340,7 @@ void Hud_New_Update() {
         std::fill(wide_picture.begin(), wide_picture.end(), (BYTE)0);
     uses_sides = false;
     shown = 0;
+    frame.items.clear();
 }
 
 
@@ -228,6 +348,9 @@ void Hud_New_Update() {
 void Hud_Set_Picture(BYTE* pixels, int side) {
     picture = pixels;
     side_units = pixels ? max(side, 0) : 0;
+    frame.items.clear();
+    if (!pixels)
+        HudDraw_Release_Target();
     wide_picture.assign((HUD_WIDTH + 2 * side_units) * HUD_HEIGHT, 0);
     uses_sides = false;
 }
@@ -243,6 +366,33 @@ const BYTE* Hud_Get_Picture(const BYTE* pixels, int& side) {
     for (int y = 0; y < HUD_HEIGHT; y++)
         memcpy(wide_picture.data() + y * (HUD_WIDTH + 2 * side_units) + side_units, pixels + y * HUD_WIDTH, HUD_WIDTH);
     return wide_picture.data();
+}
+
+
+//____________________________________________________________
+static void __cdecl Note_Text(int x, int y, const BYTE* font, const char* text, const BYTE* colours, int align) {
+
+    if (!is_noting || current_part < 0 || !text || !*text)
+        return;
+    int width = 0;
+    for (const BYTE* c = (const BYTE*)text; *c; c++)
+        width += *(const short*)(font + *c * 2 + 4);
+    HUD_ITEM item{ HUD_TEXT, (HUD_PART)current_part, x - (align == 2 ? width : align == 1 ? width / 2 : 0), y, *(const BYTE* const*)font == *(const BYTE**)(HUD_SPACE + 8) ? 0 : 1, width, align, colours ? colours[1] : (BYTE)15, text };
+    items.push_back(item);
+}
+
+
+//____________________________________________________________
+static void __cdecl Note_Shape(int number, int x, int y) {
+    if (is_noting && current_part >= 0)
+        items.push_back({ HUD_PICTURE, (HUD_PART)current_part, x, y, number });
+}
+
+
+//____________________________________________________________
+static void __cdecl Note_Line(int x1, int y1, int x2, int y2, int colour) {
+    if (is_noting && current_part >= 0)
+        items.push_back({ HUD_LINE, (HUD_PART)current_part, x1, y1, 0, x2, y2, (BYTE)colour });
 }
 
 
@@ -279,9 +429,80 @@ HUD_CUT(cut_mines, HUD_MINES, p_draw_panel)
 HUD_CUT(cut_damage, HUD_DAMAGE, p_draw_panel)
 HUD_CUT(cut_shield, HUD_SHIELD, p_draw_panel)
 HUD_CUT(cut_radar, HUD_RADAR, p_draw_radar)
-HUD_CUT(cut_arrow, HUD_ARROW, p_draw_line)
 HUD_CUT(cut_target_shield, HUD_TARGET_SHIELD, p_draw_panel)
 HUD_CUT(cut_target, HUD_TARGET, p_draw_panel)
+
+
+// eax = rect, edx = x1, ebx = y1, ecx = x2, stack = y2, colour, and more.
+//____________________________________________________
+static void __declspec(naked) cut_arrow(void) {
+    __asm {
+        pushad
+        push HUD_ARROW
+        call Hud_Cut
+        add esp, 4
+        popad
+        pushad
+        push dword ptr ss:[esp + 0x28]
+        push dword ptr ss:[esp + 0x28]
+        push ecx
+        push ebx
+        push edx
+        call Note_Line
+        add esp, 0x14
+        popad
+        jmp p_draw_line
+    }
+}
+
+
+// In front of the game's own drawing functions.
+// eax = rect, edx = x, ebx = y, ecx = font, stack = text, colours, 0 left 1 centre 2 right.
+//____________________________________________________
+static void* p_draw_text_continue = (void*)0x4184F2;
+static void __declspec(naked) draw_text_hook(void) {
+    __asm {
+        pushad
+        push dword ptr ss:[esp + 0x2C]
+        push dword ptr ss:[esp + 0x2C]
+        push dword ptr ss:[esp + 0x2C]
+        push ecx
+        push ebx
+        push edx
+        call Note_Text
+        add esp, 0x18
+        popad
+        //re-insert original code
+        push esi
+        push edi
+        push ebp
+        sub esp, 4
+        jmp p_draw_text_continue
+    }
+}
+
+
+// Stack = rect, pictures, number, x, y.
+//____________________________________________________
+#define NOTE_SHAPE(name, continue_at, room) \
+static void* p_##name = (void*)continue_at; \
+static void __declspec(naked) name(void) { \
+    __asm { pushad } \
+    __asm { push dword ptr ss:[esp + 0x34] } \
+    __asm { push dword ptr ss:[esp + 0x34] } \
+    __asm { push dword ptr ss:[esp + 0x34] } \
+    __asm { call Note_Shape } \
+    __asm { add esp, 0xC } \
+    __asm { popad } \
+    __asm { push ebp } \
+    __asm { mov ebp, esp } \
+    __asm { add esp, room } \
+    __asm { jmp p_##name } \
+}
+
+NOTE_SHAPE(draw_shape_hook, 0x413060, -0x50)
+NOTE_SHAPE(draw_turned_hook, 0x4144E6, -0x50)
+NOTE_SHAPE(draw_sized_hook, 0x414AA1, -0xF0)
 
 
 // The frame of the guns' heat. The bars drawn right after it, of the burner and the jump, belong to the top.
@@ -380,10 +601,20 @@ void Modifications_Hud() {
     Replace_Call(0x4559D8, p_draw_panel, &cut_damage);
     Replace_Call(0x455B0F, p_draw_panel, &cut_shield);
     Replace_Call(0x455D24, p_draw_radar, &cut_radar);
-    Replace_Call(0x456899, p_draw_line, &cut_arrow);
+    for (DWORD address : { 0x456899, 0x4568DB, 0x456912 })
+        Replace_Call(address, p_draw_line, &cut_arrow);
     MemWrite16(0x456917, 0x858B, 0xE890);
     FuncWrite32(0x456919, 0x000278B4, (DWORD)&cut_heat_bar);
     Replace_Call(0x4569B7, p_draw_panel, &cut_target_shield);
     Replace_Call(0x456C23, p_draw_panel, &cut_target);
     Replace_Call(0x456FDC, p_draw_text, &cut_speed_text);
+
+    MemWrite8(0x4184EC, 0x56, 0xE9);
+    FuncWrite32(0x4184ED, 0xEC835557, (DWORD)&draw_text_hook);
+    MemWrite8(0x41305A, 0x55, 0xE9);
+    FuncWrite32(0x41305B, 0xC483EC8B, (DWORD)&draw_shape_hook);
+    MemWrite8(0x4144E0, 0x55, 0xE9);
+    FuncWrite32(0x4144E1, 0xC483EC8B, (DWORD)&draw_turned_hook);
+    MemWrite8(0x414A98, 0x55, 0xE9);
+    FuncWrite32(0x414A99, 0xC481EC8B, (DWORD)&draw_sized_hook);
 }
