@@ -32,10 +32,10 @@ $Out = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedP
 $work = Join-Path $Out ('build-' + $commit.Substring(0, 8))
 New-Item -ItemType Directory -Force $work | Out-Null
 
-# The same source gives the same files: no build time in them, and no path of this computer.
+# The same source gives the same files, in whichever folder it is: no build time in them, and no path of this computer.
 $before = $env:_CL_, $env:_LINK_, $env:P2_GAME_FOLDER
 try {
-    $env:_CL_ = '/Brepro'; $env:_LINK_ = '/Brepro /PDBALTPATH:%_PDB%'; $env:P2_GAME_FOLDER = ''
+    $env:_CL_ = "/Brepro `"/d1trimfile:$source`""; $env:_LINK_ = '/Brepro /PDBALTPATH:%_PDB%'; $env:P2_GAME_FOLDER = ''
     foreach ($project in 'p2_dark_en', 'WAIL32') {
         Write-Host "Building $project"
         Invoke-Tool $project $msbuild @((Join-Path $source "$project\$project.vcxproj"), '/t:Rebuild', '/m', '/nologo', '/v:minimal', '/p:Configuration=Release', '/p:Platform=Win32',
@@ -64,7 +64,9 @@ $content = [ordered]@{}
 foreach ($file in $files.Keys) {
     $data = [IO.File]::ReadAllBytes($files[$file])
     foreach ($text in [Text.Encoding]::ASCII.GetString($data), [Text.Encoding]::Unicode.GetString($data)) {
-        if ($text.IndexOf([Environment]::GetFolderPath('UserProfile'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file holds a path of this computer's user." }
+        foreach ($path in [Environment]::GetFolderPath('UserProfile'), $source) {
+            if ($text.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file holds a path of this computer." }
+        }
     }
     $content[$file] = $data
 }
