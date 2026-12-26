@@ -21,6 +21,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
 #include "pch.h"
+#include <new>
 #include <wrl/client.h>
 #include <wincodec.h>
 
@@ -127,6 +128,7 @@ PAL_DX* main_pal = nullptr;
 DrawSurface8_RT* surface_gui = nullptr;
 DrawSurface* surface_space3D = nullptr;
 DrawSurface8_RT* surface_space2D = nullptr;
+static DrawSurface8_RT* surface_space2D_before = nullptr;   // while a new one is tried
 RenderTarget* surface_movieTGV = nullptr;
 
 RenderTarget* rt_display = nullptr;
@@ -305,8 +307,9 @@ void Set_Space2D_Surface_SamplerState_From_Config() {
 }
 
 
+// False if one of them could not be made as a whole. Nothing may be drawn with it then.
 //_________________________________________________
-static void Surfaces_Setup(UINT width, UINT height) {
+static bool Surfaces_Setup(UINT width, UINT height) {
 
     if (surface_gui == nullptr) {
         surface_gui = new DrawSurface8_RT(0, 0, GUI_WIDTH, GUI_HEIGHT, 32, 0x00000000, true, 0);
@@ -324,7 +327,12 @@ static void Surfaces_Setup(UINT width, UINT height) {
     if (surface_space3D == nullptr) {
         surface_space3D = new DrawSurface(0, 0, width, height, 8, 0x00000000);
     }
+    if (!surface_gui->Is_Complete() || !surface_space2D->Is_Complete() || !surface_space3D->Is_Complete()) {
+        Debug_Info_Error("Surfaces_Setup: the graphics card has no room for the pictures of the game");
+        return false;
+    }
     Debug_Info("Surfaces_Setup Done");
+    return true;
 }
 
 
@@ -343,9 +351,15 @@ static void Surfaces_Resize(UINT width, UINT height) {
     if (surface_space2D)
         surface_space2D->ScaleTo((float)width, (float)height);
     
-    if (surface_space3D)
+    DrawSurface* const surface = new (std::nothrow) DrawSurface(0, 0, width, height, 8, 0x00000000);
+    if (surface && surface->Is_Complete()) {
         delete surface_space3D;
-    surface_space3D = new DrawSurface(0, 0, width, height, 8, 0x00000000);
+        surface_space3D = surface;
+    }
+    else {
+        delete surface;
+        Debug_Info_Error("Surfaces_Resize: no surface of %u x %u", width, height);
+    }
 
     Debug_Info("Surfaces_Resize Done - space w:%d, h:%d", surface_space3D->GetWidth(), surface_space3D->GetHeight());
 }
@@ -365,6 +379,8 @@ static void Surfaces_Destroy() {
     if (surface_space2D)
         delete surface_space2D;
     surface_space2D = nullptr;
+    delete surface_space2D_before;
+    surface_space2D_before = nullptr;
 
     if (surface_space3D)
         delete surface_space3D;
@@ -386,32 +402,73 @@ static void RenderTargets_Destroy() {
 }
 
 
-// The surface in use is only given up once the new one is complete. FALSE: it is still there.
 //___________________________________________________
-BOOL Space2D_Surface_Recreate(UINT width, UINT height) {
+BOOL Space2D_Surface_Try(UINT width, UINT height) {
 
-    if (!surface_space2D)
+    if (!g_d3dDevice)
         return FALSE;
-    if (surface_space2D->GetWidth() == width && surface_space2D->GetHeight() == height)
+    // The right size alone means nothing: one that could not be made as a whole has it too.
+    if (surface_space2D && surface_space2D->GetWidth() == width && surface_space2D->GetHeight() == height && surface_space2D->Is_Complete())
         return TRUE;
 
+    DISPLAY_LOCK lock;
     DrawSurface8_RT* surface = nullptr;
     try {
         surface = new DrawSurface8_RT(0, 0, width, height, 32, 0x00000000, false, 0);
     }
     catch (const std::bad_alloc&) {
     }
+    static bool has_failed = false;         // said once, as this is also asked for at every picture
     if (!surface || !surface->Is_Complete()) {
         delete surface;
-        Debug_Info_Error("Space2D_Surface_Recreate: no surface of %u x %u", width, height);
+        if (!has_failed)
+            Debug_Info_Error("Space2D_Surface: no surface of %u x %u", width, height);
+        has_failed = true;
         return FALSE;
     }
-    ID3D11SamplerState* p_sampler = surface_space2D->Get_Default_SamplerState();
-    delete surface_space2D;
+    has_failed = false;
+    surface->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
+    if (surface_space2D)
+        surface->Set_Default_SamplerState(surface_space2D->Get_Default_SamplerState());
+    // Of several tries only the first one replaced something that was in use.
+    if (surface_space2D_before)
+        delete surface_space2D;
+    else
+        surface_space2D_before = surface_space2D;
     surface_space2D = surface;
-    surface_space2D->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
-    surface_space2D->Set_Default_SamplerState(p_sampler);
     return TRUE;
+}
+
+
+//____________________________
+void Space2D_Surface_Keep() {
+
+    DISPLAY_LOCK lock;
+    delete surface_space2D_before;
+    surface_space2D_before = nullptr;
+}
+
+
+//____________________________
+void Space2D_Surface_Back() {
+
+    DISPLAY_LOCK lock;
+    if (!surface_space2D_before)
+        return;
+    delete surface_space2D;
+    surface_space2D = surface_space2D_before;
+    surface_space2D_before = nullptr;
+    surface_space2D->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
+}
+
+
+//___________________________________________________
+BOOL Space2D_Surface_Recreate(UINT width, UINT height) {
+
+    const BOOL is_there = Space2D_Surface_Try(width, height);
+    if (is_there)
+        Space2D_Surface_Keep();
+    return is_there;
 }
 
 
@@ -517,6 +574,12 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     if (!rt_display)
         rt_display = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
 
+    if (!rt_display->Is_Complete()) {
+        delete rt_display;
+        rt_display = nullptr;
+        return;             // tried again for the next picture
+    }
+
     rt_display->ClearRenderTarget(g_d3dDepthStencilView);
     rt_display->SetRenderTarget(g_d3dDepthStencilView);
 
@@ -563,6 +626,12 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     
     if (!rt_display2)
         rt_display2 = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
+
+    if (!rt_display2->Is_Complete()) {
+        delete rt_display2;
+        rt_display2 = nullptr;
+        return;
+    }
 
     rt_display2->ClearRenderTarget(g_d3dDepthStencilView);
     rt_display2->SetRenderTarget(g_d3dDepthStencilView);
@@ -1357,9 +1426,19 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
         return 0;
     }
 
-    Colour_Options_Buffer_Init();
-    Palette_Setup();
-    Surfaces_Setup(width, height);
+    bool is_complete = false;
+    try {
+        Colour_Options_Buffer_Init();
+        Palette_Setup();
+        is_complete = Surfaces_Setup(width, height) && main_pal->isTexture() && main_pal->GetShaderResourceView() && colour_options_buff_data->GetBuffer(0) && palette_buff_data->GetBuffer(0);
+    }
+    catch (const std::bad_alloc&) {
+    }
+    if (!is_complete) {
+        Debug_Info_Error("DxSetup - no room for the surfaces.");
+        Display_Dx_Destroy();
+        return 0;
+    }
 
     Debug_Info("Display_Dx_Setup Done");
     return 1;

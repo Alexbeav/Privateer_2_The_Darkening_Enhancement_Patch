@@ -1059,6 +1059,8 @@ public:
   
     float GetScaledWidth() const { return (float)width * scaleX; };
     float GetScaledHeight() const { return height * scaleY; };
+    // False if the graphics card had no room for a part of it. It has the size that was asked for all the same.
+    bool Is_Complete() { return isTexture() && isVertex() && numConstantBuffers && (!isRenderTarget || pTex_renderTargetView) && (!hasStagingTexture || pTex_Staging); }
 protected:
     ID3D11PixelShader* p_pixel_shader;
     ID3D11SamplerState* p_sampler_state;
@@ -1233,9 +1235,8 @@ public:
         }
         HRESULT result = staging->Unlock();
 
-        ID3D11DepthStencilView* p_depthStencilView = GetDepthStencilView();
-        ClearRenderTarget(p_depthStencilView);
-        SetRenderTarget(p_depthStencilView);
+        ClearRenderTarget(GetDepthStencilView());
+        SetRenderTarget(nullptr);       // the depth buffer has the size of the window, and nothing is drawn to a larger surface with it
 
 
         staging->Display_Masked();
@@ -1244,14 +1245,12 @@ public:
     };
     void Redraw_Staging() {
         DISPLAY_LOCK lock;
-        ID3D11DepthStencilView* p_depthStencilView = GetDepthStencilView();
-        ClearRenderTarget(p_depthStencilView);
-        SetRenderTarget(p_depthStencilView);
+        ClearRenderTarget(GetDepthStencilView());
+        SetRenderTarget(nullptr);       // the depth buffer has the size of the window, and nothing is drawn to a larger surface with it
         staging->Display_Masked();
     }
-    // False if the graphics card had no room for it.
     bool Is_Complete() {
-        return isTexture() && isVertex() && staging && staging->isTexture() && staging->isVertex();
+        return RenderTarget::Is_Complete() && staging && staging->Is_Complete();
     }
     BOOL Clear_Texture(DWORD colour) {
         std::fill(copy.begin(), copy.end(), (BYTE)colour);
@@ -1300,7 +1299,12 @@ inline void Palette_Get_RGB(BYTE* p_pal_buff) {
 }
 
 DrawSurface8_RT* Get_Space2D_Surface();
+// Each gives a complete surface of that size, or FALSE, and then the one in use is still there.
 BOOL Space2D_Surface_Recreate(UINT width, UINT height);
+// The same, but the one before is kept until it is sure that the new one is needed: then _Keep, otherwise _Back.
+BOOL Space2D_Surface_Try(UINT width, UINT height);
+void Space2D_Surface_Keep();
+void Space2D_Surface_Back();
 
 BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height);
 void Display_Dx_Destroy();

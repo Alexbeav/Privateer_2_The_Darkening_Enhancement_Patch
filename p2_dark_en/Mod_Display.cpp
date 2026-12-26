@@ -302,8 +302,11 @@ static BOOL Window_Setup(HWND hwnd) {
     clientWidth = clientRect.right - clientRect.left;
     clientHeight = clientRect.bottom - clientRect.top;
 
-    if (!Display_Dx_Setup(hwnd, clientWidth, clientHeight))
-        p2_error_message_box("DirectX Failed to Start");
+    if (!Display_Dx_Setup(hwnd, clientWidth, clientHeight)) {
+        // Nothing can be shown without it, and nothing has been played yet.
+        MessageBoxA(hwnd, "The graphics card could not be set up, so Privateer 2 has to close.\n\nYour saved games are not affected.", "Privateer 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
 
     Debug_Info("Window Setup: Done");
 
@@ -1733,6 +1736,9 @@ static void __declspec(naked) main_space_surface_unlock_display(void) {
 //_____________________________________________
 static void Draw_Image_Buffer_Rect_Space_Main() {
 
+    // The game's own drawing fills just this size. On any other surface a part of an older picture would stay.
+    if (!Wide_Is_Active() && !Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT))
+        return;
     if (!surface_space2D)
         return;
 
