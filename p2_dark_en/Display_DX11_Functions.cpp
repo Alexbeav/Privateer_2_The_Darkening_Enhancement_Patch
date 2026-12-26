@@ -490,8 +490,9 @@ bool Display_Dx_Recover() {
 //________________________________________________
 void Display_Dx_Present(PRESENT_TYPE present_type) {
     Pause_Point();      // before anything is in use
-    if (!Display_Dx_Recover())
-        return;
+    const UINT device = device_number;
+    if (!Display_Dx_Recover() || (device != device_number && present_type == PRESENT_TYPE::nav_map))
+        return;             // the map makes its surface again for the next picture
     DISPLAY_LOCK lock;
     if (!g_d3dDeviceContext || !g_d3dRenderTargetView)
         return;
