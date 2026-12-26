@@ -12,6 +12,11 @@
 //
 // Above SAVES_MAX the copy put aside longest ago goes. These never do: marked ones, games which are in one of the ten slots,
 // and the latest of the others, which is the game that was last replaced in a slot. So there can be one more than SAVES_MAX.
+//
+// Nothing at all goes while it is not certain what is in every slot. A slot is certain if it has no file, if it is the empty
+// game that comes with Privateer 2, to the byte, or if it is a complete saved game. Anything else may be a damaged game whose
+// only good copy is the oldest one here. If such a slot is saved over, what was in it is kept as "...-damaged.iff", and until
+// the player deletes that file nothing goes either.
 
 #include "pch.h"
 
@@ -33,6 +38,7 @@ typedef std::vector<BYTE> Bytes;
 #define SAVE_SLOTS 10
 #define SAVE_LARGEST 0x400000
 #define ONE_SECOND 10000000ull
+#define DAMAGED L"-damaged.iff"
 
 static void* p_save_game = (void*)0x459374;
 static void* p_list_games = (void*)0x4591F8;
@@ -45,39 +51,78 @@ struct COPY {
 };
 
 
+// The empty game in the slots of a new installation.
+static const BYTE empty_game[26]{ 'F', 'O', 'R', 'M', 0, 0, 0, 18, 'S', 'A', 'V', 'E', 'N', 'A', 'M', 'E', 0, 0, 0, 6, 'E', 'M', 'P', 'T', 'Y', 0 };
+
+// What the game writes after the name, in this order, and where it reads it to.
+static const struct { DWORD name, address, size; } *const p_blocks = (decltype(p_blocks))0x4CD8E0;
+#define SAVE_BLOCKS 23
+#define SAVE_LONGEST_NAME 30
+
+enum class FOUND { nothing, a_file, unknown };
+enum class SLOT { missing, empty, game, unsure };
+
+
 //____________________________________________________________
 static bool Read_All(HANDLE file, Bytes& data, FILETIME* time) {
     LARGE_INTEGER size{};
     DWORD done = 0;
-    if (!GetFileSizeEx(file, &size) || size.QuadPart < 28 || size.QuadPart > SAVE_LARGEST)
+    if (!GetFileSizeEx(file, &size) || size.QuadPart > SAVE_LARGEST)
         return false;
     data.resize((size_t)size.QuadPart);
-    return ReadFile(file, data.data(), (DWORD)data.size(), &done, nullptr) && done == data.size() && (!time || GetFileTime(file, nullptr, nullptr, time));
+    return (data.empty() || (ReadFile(file, data.data(), (DWORD)data.size(), &done, nullptr) && done == data.size())) && (!time || GetFileTime(file, nullptr, nullptr, time));
 }
 
 
-// is_blocked is set if there is a file which cannot be opened now.
+// "nothing" only if there really is no file. One that cannot be opened or read is "unknown".
 //____________________________________________________________
-static bool Read_Save(const std::wstring& path, Bytes& data, FILETIME* time, bool* is_blocked = nullptr) {
+static FOUND Read_File(const std::wstring& path, Bytes& data, FILETIME* time) {
+    data.clear();
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        if (is_blocked && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
-            *is_blocked = true;
-        return false;
-    }
+    if (file == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? FOUND::nothing : FOUND::unknown;
     const bool is_read = Read_All(file, data, time);
     CloseHandle(file);
-    return is_read;
+    if (!is_read)
+        data.clear();
+    return is_read ? FOUND::a_file : FOUND::unknown;
 }
 
 
-// Whole, and not one of the empty games that fill the slots at first.
+//____________________________________________________________
+static bool Is_Empty_Game(const Bytes& data) {
+    return data.size() == sizeof(empty_game) && !memcmp(data.data(), empty_game, sizeof(empty_game));
+}
+
+
+//____________________________________________________________
+static size_t Big(const Bytes& data, size_t at) {
+    return (size_t)data[at] << 24 | data[at + 1] << 16 | data[at + 2] << 8 | data[at + 3];
+}
+
+
+// As long as it says, with a name. Worth a copy, but parts of it can still be missing.
 //____________________________________________________________
 static bool Is_Save(const Bytes& data) {
-    if (data.size() < 28 || memcmp(&data[0], "FORM", 4) || memcmp(&data[8], "SAVENAME", 8))
+    return data.size() >= 28 && !memcmp(&data[0], "FORM", 4) && !memcmp(&data[8], "SAVENAME", 8) && Big(data, 4) + 8 == data.size();
+}
+
+
+// Every part is there, in its place and of its size, and nothing after them. FindFault in Saves.cs is the same.
+//____________________________________________________________
+static bool Is_Complete(const Bytes& data) {
+    if (!Is_Save(data))
         return false;
-    const size_t inside = (size_t)data[4] << 24 | data[5] << 16 | data[6] << 8 | data[7];
-    return inside + 8 == data.size() && _strnicmp((const char*)&data[20], "EMPTY", 6);
+    const size_t length = Big(data, 16);
+    size_t at = 20 + length + (length & 1);
+    if (length < 1 || length > SAVE_LONGEST_NAME || at > data.size() || !memchr(&data[20], 0, length))
+        return false;
+    for (int i = 0; i < SAVE_BLOCKS; i++) {
+        if (at + 8 > data.size() || memcmp(&data[at], &p_blocks[i].name, 4) || Big(data, at + 4) != p_blocks[i].size || at + 8 + p_blocks[i].size > data.size())
+            return false;
+        at += 8 + p_blocks[i].size;
+    }
+    return at == data.size();
 }
 
 
@@ -150,22 +195,33 @@ static bool Read_Name(const std::wstring& name, ULONGLONG& stamp, std::wstring& 
 }
 
 
-// The copies made here, the oldest first.
+// The copies made here, the oldest first. is_unsure is set if there may be more, or if a damaged game waits for the player.
 //____________________________________________________________
-static std::vector<COPY> Read_Copies(const std::wstring& saves) {
+static std::vector<COPY> Read_Copies(const std::wstring& saves, bool& is_unsure) {
     std::vector<COPY> copies;
     WIN32_FIND_DATAW found;
     HANDLE search = FindFirstFileW((saves + L"\\*.iff").c_str(), &found);
-    if (search == INVALID_HANDLE_VALUE)
+    if (search == INVALID_HANDLE_VALUE) {
+        is_unsure |= GetLastError() != ERROR_FILE_NOT_FOUND;
         return copies;
+    }
     do {
         COPY copy;
         std::wstring mark;
         copy.name = found.cFileName;
-        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && Read_Name(copy.name, copy.stamp, mark, copy.is_kept) &&
-            Read_Save(saves + L"\\" + copy.name, copy.data, nullptr) && Is_Save(copy.data) && Get_Mark(copy.data) == mark)
-            copies.push_back(std::move(copy));
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        const size_t end = copy.name.size() - min(copy.name.size(), wcslen(DAMAGED));
+        if (!_wcsicmp(copy.name.c_str() + end, DAMAGED) && Read_Name(copy.name.substr(0, end) + L".iff", copy.stamp, mark, copy.is_kept))
+            is_unsure = true;
+        else if (Read_Name(copy.name, copy.stamp, mark, copy.is_kept)) {
+            const FOUND result = Read_File(saves + L"\\" + copy.name, copy.data, nullptr);
+            is_unsure |= result == FOUND::unknown;
+            if (result == FOUND::a_file && Is_Save(copy.data) && Get_Mark(copy.data) == mark)
+                copies.push_back(std::move(copy));
+        }
     } while (FindNextFileW(search, &found));
+    is_unsure |= GetLastError() != ERROR_NO_MORE_FILES;
     FindClose(search);
     std::sort(copies.begin(), copies.end(), [](const COPY& a, const COPY& b) { return a.stamp != b.stamp ? a.stamp < b.stamp : a.name < b.name; });
     return copies;
@@ -208,7 +264,7 @@ static bool Write_Copy(const std::wstring& path, const Bytes& data, const FILETI
     DWORD error = GetLastError();
     CloseHandle(file);
     Bytes again;
-    if (is_written && Read_Save(unfinished, again, nullptr) && again == data) {
+    if (is_written && Read_File(unfinished, again, nullptr) == FOUND::a_file && again == data) {
         if (MoveFileW(unfinished.c_str(), path.c_str()))
             return true;
         error = GetLastError();
@@ -219,17 +275,48 @@ static bool Write_Copy(const std::wstring& path, const Bytes& data, const FILETI
 }
 
 
-// Only if it still holds what was read. Nobody can change it in between.
+// The file is held from the comparison to the end, so both of these only ever reach the one that was read before. False, and
+// the file stays as and where it is, if it is another one by now.
+//____________________________________________________________
+static HANDLE Hold_Copy(const std::wstring& path, const Bytes& expected) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    Bytes data;
+    if (file != INVALID_HANDLE_VALUE && (!Read_All(file, data, nullptr) || data != expected)) {
+        CloseHandle(file);
+        SetLastError(ERROR_FILE_INVALID);
+        return INVALID_HANDLE_VALUE;
+    }
+    return file;
+}
+
+
 //____________________________________________________________
 static bool Delete_Copy(const std::wstring& path, const Bytes& expected) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE file = Hold_Copy(path, expected);
     if (file == INVALID_HANDLE_VALUE)
         return false;
-    Bytes data;
     FILE_DISPOSITION_INFO gone{ TRUE };
-    const bool is_deleted = Read_All(file, data, nullptr) && data == expected && SetFileInformationByHandle(file, FileDispositionInfo, &gone, sizeof(gone));
+    const bool is_deleted = SetFileInformationByHandle(file, FileDispositionInfo, &gone, sizeof(gone)) != FALSE;
     CloseHandle(file);
     return is_deleted;
+}
+
+
+// Never over another file.
+//____________________________________________________________
+static bool Rename_Copy(const std::wstring& path, const std::wstring& new_path, const Bytes& expected) {
+    Bytes memory(sizeof(FILE_RENAME_INFO) + new_path.size() * sizeof(wchar_t));
+    FILE_RENAME_INFO* const info = (FILE_RENAME_INFO*)memory.data();
+    info->FileNameLength = (DWORD)(new_path.size() * sizeof(wchar_t));
+    memcpy(info->FileName, new_path.c_str(), info->FileNameLength);
+    HANDLE file = Hold_Copy(path, expected);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    const bool is_renamed = SetFileInformationByHandle(file, FileRenameInfo, info, (DWORD)memory.size()) != FALSE;
+    const DWORD error = GetLastError();
+    CloseHandle(file);
+    SetLastError(error);
+    return is_renamed;
 }
 
 
@@ -242,12 +329,53 @@ static bool Make_Folder(const std::wstring& saves) {
 }
 
 
-// Where the patch keeps a user's files apart, a slot that was never saved to is still in the game's folder.
+// Where the patch keeps a user's files apart, a slot that was never saved to is still in the game's folder. Only then: if the
+// user's own file is there and cannot be read, the other one says nothing about it.
 //____________________________________________________________
-static bool Read_Slot(const wchar_t* folder, int slot, Bytes& data, FILETIME& time, bool& is_blocked) {
+static SLOT Read_Slot(const wchar_t* folder, int slot, Bytes& data, FILETIME& time) {
     wchar_t name[16];
     swprintf_s(name, L"\\GAME%02d.IFF", slot);
-    return (Read_Save(folder + std::wstring(name), data, &time, &is_blocked) || Read_Save(GetAppPath() + std::wstring(name), data, &time, &is_blocked)) && Is_Save(data);
+    FOUND result = Read_File(folder + std::wstring(name), data, &time);
+    if (result == FOUND::nothing)
+        result = Read_File(GetAppPath() + std::wstring(name), data, &time);
+    if (result == FOUND::nothing)
+        return SLOT::missing;
+    if (result == FOUND::unknown)
+        return SLOT::unsure;
+    return Is_Empty_Game(data) ? SLOT::empty : Is_Complete(data) ? SLOT::game : SLOT::unsure;
+}
+
+
+// True if a file with this end of its name holds just this. Then it is not needed again.
+//____________________________________________________________
+static bool Is_Kept_As(const std::wstring& saves, const std::wstring& mark, const wchar_t* end, const Bytes& data) {
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW((saves + L"\\*-" + mark + end).c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE)
+        return false;
+    bool is_there = false;
+    do {
+        Bytes other;
+        is_there = Read_File(saves + L"\\" + found.cFileName, other, nullptr) == FOUND::a_file && other == data;
+    } while (!is_there && FindNextFileW(search, &found));
+    FindClose(search);
+    return is_there;
+}
+
+
+// What is in a slot and is no complete game, before the game saves over it. Whatever it is, it is not thrown away.
+//____________________________________________________________
+static void Keep_Damaged(const std::wstring& saves, int slot, const Bytes& data, const FILETIME& time) {
+    if (data.empty()) {
+        Debug_Info_Error("Saves: what was in slot %d could not be read, so there is no copy of it", slot + 1);
+        return;
+    }
+    const std::wstring mark = Get_Mark(data);
+    if (Is_Kept_As(saves, mark, DAMAGED, data))
+        return;
+    const std::wstring name = Make_Name(Next_Stamp({}), mark, L"-damaged");
+    if (name.empty() || !Write_Copy(saves + L"\\" + name, data, time))
+        Debug_Info_Error("Saves: what was in slot %d could not be copied, error %d", slot + 1, GetLastError());
 }
 
 
@@ -270,37 +398,51 @@ void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
     if (!Make_Folder(saves))
         return;
 
-    std::vector<COPY> copies = Read_Copies(saves);
+    bool is_unsure = false;
+    std::vector<COPY> copies = Read_Copies(saves, is_unsure);
     std::vector<Bytes> slots;
-    bool is_blocked = false;
     for (int slot = 0; slot < SAVE_SLOTS; slot++) {
         Bytes data;
         FILETIME time;
-        if (!Read_Slot(folder, slot, data, time, is_blocked))
+        const SLOT state = Read_Slot(folder, slot, data, time);
+        if (state == SLOT::missing || state == SLOT::empty)
             continue;
+        if (state == SLOT::unsure) {
+            is_unsure = true;
+            Debug_Info_Error("Saves: slot %d holds no complete saved game, so no copy is cleaned up", slot + 1);
+            if (slot == replaced)
+                Keep_Damaged(saves, slot, data, time);
+            if (!Is_Save(data))
+                continue;
+        }
         const auto copy = std::find_if(copies.begin(), copies.end(), [&data](const COPY& c) { return c.data == data; });
         const ULONGLONG stamp = Next_Stamp(copies);
-        if (copy == copies.end()) {
-            const std::wstring name = Make_Name(stamp, Get_Mark(data), L"");
-            if (!name.empty() && Write_Copy(saves + L"\\" + name, data, time))
-                copies.push_back({ name, stamp, false, data });
-            else
-                Debug_Info_Error("Saves: the game in slot %d could not be copied, error %d", slot + 1, GetLastError());
-        }
+        const std::wstring name = Make_Name(stamp, Get_Mark(data), L"");
+        bool is_needed = copy == copies.end();
         // It leaves its slot now, so of the games in no slot it is the latest.
-        else if (slot == replaced && !copy->is_kept && std::any_of(copies.begin(), copies.end(), [&copy](const COPY& c) { return c.stamp > copy->stamp; })) {
-            const std::wstring name = Make_Name(stamp, Get_Mark(data), L"");
-            if (!name.empty() && MoveFileW((saves + L"\\" + copy->name).c_str(), (saves + L"\\" + name).c_str())) {
+        if (!is_needed && slot == replaced && !copy->is_kept && std::any_of(copies.begin(), copies.end(), [&copy](const COPY& c) { return c.stamp > copy->stamp; })) {
+            if (!name.empty() && Rename_Copy(saves + L"\\" + copy->name, saves + L"\\" + name, copy->data)) {
                 copy->name = name;
                 copy->stamp = stamp;
             }
-            else
+            else {
+                // Somebody changed or holds that file. It stays, and the game gets a copy of its own.
                 Debug_Info_Error("Saves: the copy of the game in slot %d could not be renamed, error %d", slot + 1, GetLastError());
+                is_needed = true;
+            }
+        }
+        if (is_needed) {
+            if (!name.empty() && Write_Copy(saves + L"\\" + name, data, time))
+                copies.push_back({ name, stamp, false, data });
+            else {
+                is_unsure = true;
+                Debug_Info_Error("Saves: the game in slot %d could not be copied, error %d", slot + 1, GetLastError());
+            }
         }
         slots.push_back(std::move(data));
     }
-    // Before the game saves nothing goes. And not if it is unknown what is in a slot.
-    if (replaced >= 0 || is_blocked)
+    // Before the game saves nothing goes. And not if it is unknown what is in a slot, or whether all copies are known.
+    if (replaced >= 0 || is_unsure)
         return;
     std::sort(copies.begin(), copies.end(), [](const COPY& a, const COPY& b) { return a.stamp != b.stamp ? a.stamp < b.stamp : a.name < b.name; });
     Drop_Oldest(saves, copies, slots);
@@ -314,24 +456,18 @@ void Saves_Keep_Replaced(const wchar_t* folder, int slot) {
     const std::wstring saves = std::wstring(folder) + L"\\saves";
     Bytes data;
     FILETIME time;
-    bool is_blocked = false;
-    if (slot < 0 || slot >= SAVE_SLOTS || !Read_Slot(folder, slot, data, time, is_blocked) || !Make_Folder(saves))
+    if (slot < 0 || slot >= SAVE_SLOTS)
         return;
-    const std::wstring mark = Get_Mark(data);
-    for (const wchar_t* end : { L"-recovery.iff", L"-keep.iff" }) {
-        WIN32_FIND_DATAW found;
-        HANDLE search = FindFirstFileW((saves + L"\\*-" + mark + end).c_str(), &found);
-        if (search == INVALID_HANDLE_VALUE)
-            continue;
-        bool is_there = false;
-        do {
-            Bytes other;
-            is_there = Read_Save(saves + L"\\" + found.cFileName, other, nullptr) && other == data;
-        } while (!is_there && FindNextFileW(search, &found));
-        FindClose(search);
-        if (is_there)
-            return;
+    const SLOT state = Read_Slot(folder, slot, data, time);
+    if (state == SLOT::missing || state == SLOT::empty || !Make_Folder(saves))
+        return;
+    if (state == SLOT::unsure) {
+        Keep_Damaged(saves, slot, data, time);
+        return;
     }
+    const std::wstring mark = Get_Mark(data);
+    if (Is_Kept_As(saves, mark, L"-recovery.iff", data) || Is_Kept_As(saves, mark, L"-keep.iff", data))
+        return;
     const std::wstring name = Make_Name(Next_Stamp({}), mark, L"-recovery");
     if (name.empty() || !Write_Copy(saves + L"\\" + name, data, time))
         Debug_Info_Error("Saves: the game in slot %d could not be copied, error %d", slot + 1, GetLastError());

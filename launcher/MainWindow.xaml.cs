@@ -429,7 +429,10 @@ namespace P2Launcher
                 Page.Children.Add(Text("KEEP_SAVES is off in p2_dark_en.ini, so copies are only made while this page is open.", "Warn", 14, 4));
             Heading("Slots in the game");
             for (int slot = 0; slot < SaveList.SlotCount; slot++)
-                Page.Children.Add(saves.Slots[slot] == null ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) : SaveRow(saves.Slots[slot]));
+                Page.Children.Add(saves.Slots[slot] != null ? SaveRow(saves.Slots[slot]) : saves.SlotFaults[slot] == "" ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) :
+                    Text("Slot " + (slot + 1) + "   not empty, but no whole saved game: " + saves.SlotFaults[slot].TrimEnd('.') + ". It is left alone. If you have a copy of the game, put that into another slot.", "Warn", 14, 9));
+            if (saves.Unsure != "")
+                Page.Children.Add(Text("No copy is cleaned up now, because " + saves.Unsure + ". The oldest copy may be the only good one. Once you have your game back, delete what is called damaged.", "Warn", 14, 4));
             int others = saves.Copies.Count - saves.ManagedCount;
             Heading("Copies: " + saves.ManagedCount + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
             Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes. These never do: the ones you always keep, games that are in a slot, and the last one that was replaced in a slot." +
@@ -500,6 +503,13 @@ namespace P2Launcher
                 Show("Saves");
                 Say(said);
             }
+            // The files are not as they were when the list was made. It is made again, and what went wrong stays to be read.
+            void refused()
+            {
+                string why = Status.Text;
+                Show("Saves");
+                Say(why, true);
+            }
             void button(string text, Action press, string colour = "Panel", double above = 8)
             {
                 var one = new Button { Content = text, Margin = new Thickness(0, above, 0, 0), Background = Colour(colour) };
@@ -509,8 +519,8 @@ namespace P2Launcher
             if (save.Slot < 0 && save.Fault == "")
             {
                 // First an empty slot, then the oldest game.
-                var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.Slots[s] == null ? DateTime.MinValue : saves.Slots[s].Time).ToList();
-                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.Slots[s]?.Name ?? "empty")).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
+                var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.Slots[s] != null ? saves.Slots[s].Time : saves.SlotFaults[s] == "" ? DateTime.MinValue : DateTime.MaxValue).ToList();
+                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
                 AutomationProperties.SetName(slots, "Slot to put it in");
                 SideContent.Children.Add(slots);
                 button("Put into this slot", () =>
@@ -519,6 +529,8 @@ namespace P2Launcher
                     string before = saves.Slots[slot]?.Name;
                     if (Try(() => saves.PutInSlot(save, slot)))
                         again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? "" : " " + before + " stays among the copies."));
+                    else
+                        refused();
                 }, "Button");
             }
             if (copy.IsManaged)
@@ -526,7 +538,10 @@ namespace P2Launcher
                 {
                     bool isChosen = chosenSave == copy.Path;
                     if (!Try(() => saves.Keep(copy, !copy.IsKept)))
+                    {
+                        refused();
                         return;
+                    }
                     if (isChosen)
                         chosenSave = copy.Path;
                     again(copy.IsKept ? "This one stays until you delete it." : "This one goes when newer ones need the room.");
@@ -534,8 +549,13 @@ namespace P2Launcher
             if (save.Slot < 0 && (save.InSlots.Count == 0 || !save.IsManaged))
                 button("Delete this copy", () =>
                 {
-                    if (ask("Delete the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back.") && Try(() => saves.Delete(save)))
-                        again("Deleted.");
+                    if (ask("Delete the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back."))
+                    {
+                        if (Try(() => saves.Delete(save)))
+                            again("Deleted.");
+                        else
+                            refused();
+                    }
                 });
         }
 
@@ -544,7 +564,7 @@ namespace P2Launcher
             bool isReady = game.IsFound && game.HasPatch, canRecover = false;
             Try(() => canRecover = isReady && game.HasOption("/recovery"));
             Heading("The game does not start or looks wrong");
-            Page.Children.Add(Text("A recovery start uses the original graphics in a window, with all mods and additions off, this one time. Your settings, controller assignments and list of mods stay as they are. You can save as always; the game you save over is copied first, and no copy is cleaned up.", "Muted", 14, 10));
+            Page.Children.Add(Text("A recovery start uses the original graphics in a window, with all mods and additions off, this one time. Your settings, controller assignments and list of mods stay as they are. You can save as always. The game you save over is copied first, unless there is such a copy already or KEEP_SAVES is off. No copy is cleaned up.", "Muted", 14, 10));
             var recover = new Button { Content = "Start in recovery mode", FontSize = 17, Padding = new Thickness(26, 10, 26, 10), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = canRecover };
             recover.Click += (s, e) => { if (Try(() => game.Start("/recovery").Dispose())) Close(); };
             Page.Children.Add(recover);

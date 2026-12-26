@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace P2Launcher
 {
@@ -41,7 +43,12 @@ namespace P2Launcher
         const string StampFormat = "yyyyMMdd-HHmmss";
         static readonly Regex CopyName = new Regex(@"\A([0-9]{8}-[0-9]{6})-([0-9a-f]{16})(-keep)?\.iff\z", RegexOptions.CultureInvariant);
         // Shown as well, but never cleaned up: copies of builds 52 and 53, and those of a recovery start.
+        // What was in a slot and was no complete game when it was saved over. While there is one, nothing is cleaned up.
+        static readonly Regex DamagedName = new Regex(@"\A[0-9]{8}-[0-9]{6}-[0-9a-f]{16}-damaged\.iff\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex OtherName = new Regex(@"\A[0-9]{8}-[0-9]{6}(-[0-9]+)?(-keep)?\.iff\z|\A[0-9]{8}-[0-9]{6}-[0-9a-f]{16}-recovery\.iff\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // The empty game in the slots of a new installation, to the byte.
+        static readonly byte[] EmptyGame = Encoding.ASCII.GetBytes("FORM\0\0\0\u0012SAVENAME\0\0\0\u0006EMPTY\0");
 
         // What the game writes after the name, in this order (its list at 4CD8E0). It reads each block into a place of just this size.
         static readonly (string Tag, int Size)[] Blocks = {
@@ -56,30 +63,41 @@ namespace P2Launcher
 
         readonly Game game;
         public string Folder => System.IO.Path.Combine(game.DataFolder, "saves");
-        /// <summary>Ten entries, null for an empty slot.</summary>
+        /// <summary>Ten entries, null for a slot without a game that can be shown.</summary>
         public readonly SavedGame[] Slots = new SavedGame[SlotCount];
+        /// <summary>Why it is not certain what is in a slot. Empty if it has no file, the empty game or a complete one.</summary>
+        public readonly string[] SlotFaults = new string[SlotCount];
         /// <summary>The newest first. Those which are not managed are in it too.</summary>
         public readonly List<SavedGame> Copies = new List<SavedGame>();
         IEnumerable<SavedGame> Managed => Copies.Where(c => c.IsManaged);
         public int ManagedCount => Managed.Count();
         public int KeptCount => Managed.Count(c => c.IsKept);
-        // A copy could not be read now, so nothing is cleaned up.
-        bool isUnsure;
+        /// <summary>Why nothing is cleaned up now. Empty if everything is certain.</summary>
+        public string Unsure { get; private set; } = "";
 
         public SaveList(Game game) { this.game = game; }
 
+        /// <summary>Null only if there is no such file. Throws if there is one that cannot be read.</summary>
         static byte[] ReadFile(string path)
         {
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            try
             {
-                if (file.Length < 28 || file.Length > MaxFile)
-                    return null;
-                var data = new byte[file.Length];
-                for (int at = 0, n; at < data.Length; at += n)
-                    if ((n = file.Read(data, at, data.Length - at)) <= 0)
-                        return null;
-                return data;
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    return ReadAll(file);
             }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        static byte[] ReadAll(FileStream file)
+        {
+            if (file.Length > MaxFile)
+                throw new IOException("This file is too large for a saved game.");
+            var data = new byte[file.Length];
+            for (int at = 0, n; at < data.Length; at += n)
+                if ((n = file.Read(data, at, data.Length - at)) <= 0)
+                    throw new IOException("This file cannot be read to its end.");
+            return data;
         }
 
         static long Big(byte[] d, long at) => (long)d[at] << 24 | (long)d[at + 1] << 16 | (long)d[at + 2] << 8 | d[at + 3];
@@ -105,12 +123,11 @@ namespace P2Launcher
         }
 
         /// <summary>
-        /// What can be shown of a saved game. Null if it is no whole file, or one of the empty games the slots start with: the same
-        /// test as Is_Save in Mod_Saves.cpp. That it can be shown does not mean that it can be put into a slot, see Fault.
+        /// What can be shown of a saved game. Null if it is no whole file, or the empty game the slots start with: the same test as Is_Save in Mod_Saves.cpp. That it can be shown does not mean that it can be put into a slot, see Fault.
         /// </summary>
         public static SavedGame Read(byte[] data)
         {
-            if (data == null || data.Length < 28 || Tag(data, 0) != "FORM" || Big(data, 4) + 8 != data.Length || Tag(data, 8) != "SAVE" || Tag(data, 12) != "NAME" || IsEmptyGame(data))
+            if (data == null || data.Length < 28 || Tag(data, 0) != "FORM" || Big(data, 4) + 8 != data.Length || Tag(data, 8) != "SAVE" || Tag(data, 12) != "NAME")
                 return null;
             var save = new SavedGame { Data = data, Fault = FindFault(data), Name = "?", Place = "Unknown", Ship = "Unknown", Rating = "Unknown" };
             for (long at = 12; at + 8 <= data.Length;)
@@ -148,11 +165,20 @@ namespace P2Launcher
             return names[Math.Max(1, steps.Count(s => s <= kills)) - 1];
         }
 
-        /// <summary>The file a slot is read from. A slot that was never saved to may still be in the game's folder.</summary>
-        string SlotFile(int slot)
+        string OwnFile(int slot) => System.IO.Path.Combine(game.DataFolder, "GAME" + slot.ToString("00") + ".IFF");
+
+        /// <summary>
+        /// The file a slot is read from, and what is in it: null if there is none. A slot that was never saved to may still be in the
+        /// game's folder. Only then: if the player's own file is there and cannot be read, the other one says nothing about it.
+        /// </summary>
+        byte[] ReadSlot(int slot, out string path)
         {
-            string name = "GAME" + slot.ToString("00") + ".IFF", own = System.IO.Path.Combine(game.DataFolder, name);
-            return File.Exists(own) ? own : System.IO.Path.Combine(game.Folder, name);
+            path = OwnFile(slot);
+            byte[] data = ReadFile(path);
+            if (data != null || string.Equals(game.DataFolder, game.Folder, StringComparison.OrdinalIgnoreCase))
+                return data;
+            path = System.IO.Path.Combine(game.Folder, "GAME" + slot.ToString("00") + ".IFF");
+            return ReadFile(path);
         }
 
         /// <summary>Reads everything, and first copies the games in the slots that have no copy yet.</summary>
@@ -161,8 +187,23 @@ namespace P2Launcher
             LoadCopies();
             for (int slot = 0; slot < SlotCount; slot++)
             {
-                string path = SlotFile(slot);
-                Slots[slot] = File.Exists(path) ? Read(ReadFile(path)) : null;
+                Slots[slot] = null;
+                SlotFaults[slot] = "";
+                byte[] data;
+                string path;
+                try
+                {
+                    data = ReadSlot(slot, out path);
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                {
+                    SlotFaults[slot] = error.Message;
+                    continue;
+                }
+                if (data == null || data.SequenceEqual(EmptyGame))
+                    continue;
+                SlotFaults[slot] = FindFault(data);
+                Slots[slot] = Read(data);
                 if (Slots[slot] == null)
                     continue;
                 Slots[slot].Slot = slot;
@@ -171,6 +212,9 @@ namespace P2Launcher
                 if (CopyOf(Slots[slot]) == null)
                     WriteCopy(Slots[slot]);
             }
+            string faults = string.Join(" and ", Enumerable.Range(0, SlotCount).Where(i => SlotFaults[i] != "").Select(i => (i + 1).ToString()));
+            if (faults != "")
+                Unsure = "slot " + faults + " cannot be read as a complete saved game";
             DropOldest();
             foreach (SavedGame copy in Copies)
                 copy.InSlots.AddRange(Slots.Where(s => s != null && s.Data.SequenceEqual(copy.Data)).Select(s => s.Slot));
@@ -210,25 +254,31 @@ namespace P2Launcher
         void LoadCopies()
         {
             Copies.Clear();
-            isUnsure = false;
+            Unsure = "";
             if (!Directory.Exists(Folder))
                 return;
             foreach (string path in Directory.GetFiles(Folder, "*.iff"))
             {
                 string name = System.IO.Path.GetFileName(path);
-                if (!CopyName.IsMatch(name) && !OtherName.IsMatch(name))
+                bool isDamaged = DamagedName.IsMatch(name);
+                if (isDamaged)
+                    Unsure = "what was in a damaged slot is still among the copies";
+                else if (!CopyName.IsMatch(name) && !OtherName.IsMatch(name))
                     continue;
                 SavedGame save = null;
                 try
                 {
-                    save = Read(ReadFile(path));
+                    byte[] data = ReadFile(path);
+                    save = Read(data);
+                    if (save == null && isDamaged && data != null)
+                        save = new SavedGame { Data = data, Fault = FindFault(data), Name = "Damaged file", Place = "Unknown", Ship = "Unknown", Rating = "Unknown" };
                     if (save == null)
                         continue;
                     save.Time = File.GetLastWriteTime(path);
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
-                    isUnsure = true;
+                    Unsure = "a copy cannot be read now";
                     continue;
                 }
                 save.Path = path;
@@ -287,27 +337,19 @@ namespace P2Launcher
         /// <summary>Deletes a file only if it still holds what was read from it.</summary>
         static bool DeleteSame(string path, byte[] expected)
         {
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-            {
-                var data = new byte[expected.Length];
-                int at = 0;
-                for (int n; at < data.Length && (n = file.Read(data, at, data.Length - at)) > 0;)
-                    at += n;
-                if (file.Length != expected.Length || at != data.Length || !data.SequenceEqual(expected))
-                    return false;
-                File.Delete(path);
-                return true;
-            }
+            using (var file = SameFile.Hold(path, expected))
+                return file != null && file.Delete();
         }
 
         /// <summary>
         /// Above the limit the copy put aside longest ago goes. Marked ones stay, games in a slot stay, and so does the latest of
-        /// the others, which is the game that was last replaced in a slot.
+        /// the others, which is the game that was last replaced in a slot. Nothing goes while it is not certain what is in every slot:
+        /// the oldest copy may be the only good one of a damaged game.
         /// </summary>
         void DropOldest()
         {
             int left = ManagedCount;
-            if (isUnsure || left <= MaxCopies)
+            if (Unsure != "" || left <= MaxCopies)
                 return;
             List<SavedGame> free = Managed.Where(c => !c.IsKept && !Slots.Any(s => s != null && s.Data.SequenceEqual(c.Data))).OrderBy(c => c.Stamp).ThenBy(c => c.Path, StringComparer.Ordinal).ToList();
             for (int i = 0; i + 1 < free.Count && left > MaxCopies; i++)
@@ -334,35 +376,55 @@ namespace P2Launcher
                 throw new IOException("This copy is gone or was changed. Choose it again.");
             if (now.Fault != "")
                 throw new IOException("This saved game is not complete: " + now.Fault + ". The game could not load it, so the slot is left alone.");
-            string old = SlotFile(slot);
-            if (Slots[slot] == null && File.Exists(old) && !IsEmptyGame(ReadFile(old)))
-                throw new IOException("Slot " + (slot + 1) + " holds a file that cannot be read as a saved game, so it is left alone.");
-            if (Slots[slot] != null)
+            if (Slots[slot] == null && SlotFaults[slot] != "")
+                throw new IOException("Slot " + (slot + 1) + " holds a file that is not a whole saved game, so it is left alone. Choose another slot.");
+            // Nobody can write to the old file from here on until the new one is in its place.
+            string own = OwnFile(slot);
+            using (FileStream old = File.Exists(own) ? new FileStream(own, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null)
             {
-                if (Slots[slot].Data.SequenceEqual(now.Data))
-                    return;
-                SavedGame before = CopyOf(Slots[slot]);
-                if (before == null || !File.ReadAllBytes(before.Path).SequenceEqual(File.ReadAllBytes(old)))
-                    throw new IOException("The game in slot " + (slot + 1) + " could not be copied, so it is left alone.");
-                // It leaves its slot now, so of the games in no slot it is the latest.
-                if (!before.IsKept && Managed.Any(c => c.Stamp > before.Stamp))
-                    Rename(before, NextStamp(), false);
+                if (old != null && !ReadAll(old).SequenceEqual(Slots[slot]?.Data ?? EmptyGame))
+                    throw new IOException("Slot " + (slot + 1) + " was changed just now, so it is left alone. Choose it again.");
+                if (Slots[slot] != null)
+                {
+                    if (Slots[slot].Data.SequenceEqual(now.Data))
+                        return;
+                    SavedGame before = CopyOf(Slots[slot]);
+                    if (before == null || !File.ReadAllBytes(before.Path).SequenceEqual(Slots[slot].Data))
+                        throw new IOException("The game in slot " + (slot + 1) + " could not be copied, so it is left alone.");
+                    if (SlotFaults[slot] != "")
+                        KeepDamaged(Slots[slot]);
+                    // It leaves its slot now, so of the games in no slot it is the latest.
+                    if (!before.IsKept && Managed.Any(c => c.Stamp > before.Stamp))
+                        Rename(before, NextStamp(), false);
+                }
+                Write(own, now.Data, now.Time, old != null);
             }
-            Write(System.IO.Path.Combine(game.DataFolder, "GAME" + slot.ToString("00") + ".IFF"), now.Data, now.Time, true);
             Load();
         }
 
+        /// <summary>A second copy of a damaged game that leaves its slot. Its good copy may be the oldest, so nothing goes while this one is there.</summary>
+        void KeepDamaged(SavedGame save)
+        {
+            string mark = Mark(save.Data);
+            if (Copies.Any(c => DamagedName.IsMatch(System.IO.Path.GetFileName(c.Path)) && c.Data.SequenceEqual(save.Data)))
+                return;
+            Write(System.IO.Path.Combine(Folder, NextStamp().ToString(StampFormat, CultureInfo.InvariantCulture) + "-" + mark + "-damaged.iff"), save.Data, save.Time, false);
+        }
+
+        /// <summary>Only the very file that was read: another one in its place keeps its name.</summary>
         void Rename(SavedGame copy, DateTime stamp, bool isKept)
         {
             string path = System.IO.Path.Combine(Folder, CopyFile(stamp, copy.Data, isKept));
-            File.Move(copy.Path, path);
+            using (var file = SameFile.Hold(copy.Path, copy.Data))
+            {
+                if (file == null)
+                    throw new IOException("This file has changed since the list was made, so it is left alone.");
+                file.Rename(path);
+            }
             copy.Path = path;
             copy.Stamp = stamp;
             copy.IsKept = isKept;
         }
-
-        static bool IsEmptyGame(byte[] data) =>
-            data != null && Tag(data, 0) == "FORM" && Tag(data, 8) == "SAVE" && Tag(data, 12) == "NAME" && Encoding.ASCII.GetString(data, 20, 6).Equals("EMPTY\0", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>A copy that is kept does not make room for newer ones.</summary>
         public void Keep(SavedGame copy, bool isKept)
@@ -382,5 +444,67 @@ namespace P2Launcher
                 throw new IOException("This file has changed since it was read, so it is left alone.");
             Copies.Remove(copy);
         }
+    }
+
+    /// <summary>
+    /// A file that is known to hold what was read from it before. Nobody can write to it, rename or delete it until this is
+    /// disposed, and what is done here is done to this file, not to whatever has its name.
+    /// </summary>
+    sealed class SameFile : IDisposable
+    {
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+        [DllImport("kernel32", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, byte[] info, int size);
+        const uint GenericRead = 0x80000000, DeleteAccess = 0x10000, ShareRead = 1, OpenExisting = 3;
+        const int RenameInfo = 3, DispositionInfo = 4;
+
+        readonly FileStream file;
+        readonly string path;
+        SameFile(FileStream file, string path) { this.file = file; this.path = path; }
+
+        /// <summary>Null if the file is gone or holds something else.</summary>
+        public static SameFile Hold(string path, byte[] expected)
+        {
+            SafeFileHandle handle = CreateFileW(path, GenericRead | DeleteAccess, ShareRead, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 2 || error == 3)
+                    return null;
+                throw Problem(error, path);
+            }
+            var file = new FileStream(handle, FileAccess.Read);
+            var data = new byte[expected.Length];
+            int at = 0;
+            for (int n; at < data.Length && (n = file.Read(data, at, data.Length - at)) > 0;)
+                at += n;
+            if (file.Length == expected.Length && at == data.Length && data.SequenceEqual(expected))
+                return new SameFile(file, path);
+            file.Dispose();
+            return null;
+        }
+
+        static IOException Problem(int error, string path) => new IOException(System.IO.Path.GetFileName(path) + ": " + new System.ComponentModel.Win32Exception(error).Message);
+
+        public bool Delete()
+        {
+            if (!SetFileInformationByHandle(file.SafeFileHandle, DispositionInfo, new byte[] { 1 }, 1))
+                throw Problem(Marshal.GetLastWin32Error(), path);
+            return true;
+        }
+
+        /// <summary>Never over another file.</summary>
+        public void Rename(string to)
+        {
+            // FILE_RENAME_INFO: whether to replace, a folder, the length of the name in bytes, the name.
+            byte[] name = Encoding.Unicode.GetBytes(to), info = new byte[2 * IntPtr.Size + 4 + name.Length + 2];
+            BitConverter.GetBytes(name.Length).CopyTo(info, 2 * IntPtr.Size);
+            name.CopyTo(info, 2 * IntPtr.Size + 4);
+            if (!SetFileInformationByHandle(file.SafeFileHandle, RenameInfo, info, info.Length))
+                throw Problem(Marshal.GetLastWin32Error(), path);
+        }
+
+        public void Dispose() => file.Dispose();
     }
 }
