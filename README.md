@@ -14,7 +14,9 @@ HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc
 - Optional HD wide screen space view, see [Wide screen space](#wide-screen-space).
 - Optional 60 fps space flight at the normal game speed, see [Smooth space flight](#smooth-space-flight).
 
-- Mods with new models, textures and settings (see [MODS.md](MODS.md)) and a launcher for settings and mods.
+- Mods with new models, textures and settings (see [MODS.md](MODS.md)) and a launcher for settings, saved games and mods.
+- A copy of every saved game, see [Saved games](#saved-games).
+- A recovery start and a problem report, see [When something goes wrong](#when-something-goes-wrong).
 
 ## Changes to how the game plays:
 These are on by default and each has its own setting in the "[SPACE]" section, 0 for off. The launcher's "Classic" button on the Gameplay page turns all of them off.
@@ -68,10 +70,23 @@ The cursor movement speed key can be changed in the "Alt + J" config screen.
 - Controls respond up to 1/30 of a second later than without it.
 
 
+#### Saved games:
+- The game has ten slots. Each game you save is also copied to the folder "saves", next to your saved games, whether you start the game with the launcher or not. The last 50 are kept.
+- The launcher's "Saves" page shows the slots and the copies with their place, ship, credits, kills and rating. It puts a copy back into a slot, after copying what was there. A copy marked "Always keep" stays until you delete it; at most 40 can be marked.
+- "KEEP_SAVES=0" in the "[MAIN]" section of "p2_dark_en.ini" turns the copies off while playing.
+
+#### When something goes wrong:
+- "Start in recovery mode" on the launcher's "Help" page, or "DARK.EXE /recovery", starts once with the original graphics in a window and with all mods and this fork's additions off. No setting is changed, also not by what you switch in the game during that time.
+- "Make a report" writes a text file to the folder "reports" with versions, checksums, graphics cards, mods, settings, logs and recent crashes. The names of the Windows user and the computer are taken out. It is not sent anywhere. Read it before you pass it on.
+- The logs of the last four starts are kept: "p2_dark_en.log" and "p2_dark_en.1.log" to "p2_dark_en.3.log".
+
+
 ## Compiling:
 - To compile, this project requires the [VLC media player sdk vlc-3.0.21](https://download.videolan.org/pub/videolan/vlc/last/win32/) and the [libvlcpp C++ bindings](https://github.com/videolan/libvlcpp). I've set up relative paths for these, and they should be installed adjacent to the projects solution folder to avoid the need to modify any project settings.
 - The NuGet package Microsoft.Windows.CppWinRT 2.0.250303.1 is needed as well. Restore the packages of the solution before the first build.
-- There is also an included batch file "post_build_copy_to_game_folder.cmd". That is set to copy the newly created DLL to your game folder after the build process completes. This should be edited to match your game installation path.
+- The launcher needs the .NET SDK, 8 or newer: "dotnet build launcher -c Release". It is in the solution but not built with it, because that also needs the .NET desktop part of Visual Studio.
+- To have a Release build copy the new DLL to your game as "p2den.dll", set the environment variable "P2_GAME_FOLDER" to the folder of "DARK.EXE". Without it nothing is copied.
+- "make_release.ps1" builds the patch, "WAIL32.dll" and the launcher and puts them into a zip with checksums. It refuses a source with changes that are not committed, and publishes nothing. "MSS32.dll", libvlc, mods and game files are not in the zip.
 
 ## Donations:
 I don't need your money. If however, my work has inspired you with an overwhelming urge to part with some of your hard earned cash. Then have at it! Cheers.
