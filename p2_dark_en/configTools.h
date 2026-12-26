@@ -60,6 +60,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define  CONFIG_SPACE_WIDE_WIDTH		1920
 #define  CONFIG_SPACE_WIDE_HEIGHT	1080
 #define  CONFIG_SPACE_SMOOTH			0
+#define  CONFIG_SPACE_SMOOTH_TO_SCREEN		1
 // Draw ships, planets and stations with the graphics card.
 #define  CONFIG_SPACE_NEW_3D			0
 #define  CONFIG_SPACE_DAMAGE_EFFECTS		1

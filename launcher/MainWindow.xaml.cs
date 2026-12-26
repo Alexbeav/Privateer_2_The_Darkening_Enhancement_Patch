@@ -173,7 +173,7 @@ namespace P2Launcher
             bool on(string key) => Game.Read(game.MainIni, "SPACE", key, "0") == "1";
             Heading("Your set-up");
             Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + Game.Read(game.MainIni, "SPACE", "WIDE_WIDTH", "1920") + " x " + Game.Read(game.MainIni, "SPACE", "WIDE_HEIGHT", "1080") : "original 4:3") +
-                (on("SMOOTH") ? ", 60 fps" : ", 30 fps") + (on("NEW_3D") ? ", new 3D graphics" : ", original 3D graphics"), "Text", 15, 6));
+                (!on("SMOOTH") ? ", 30 fps" : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? ", frames as fast as the screen" : ", 60 fps") + (on("NEW_3D") ? ", new 3D graphics" : ", original 3D graphics"), "Text", 15, 6));
             var active = mods.Mods.Where(m => m.IsOn && m.Problem == "").Select(m => m.Name).ToList();
             Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
             foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Problem != ""))
@@ -221,7 +221,12 @@ namespace P2Launcher
             });
             Heading("Space flight");
             Switch("Widescreen", "Fill a wide screen in space. Rooms and menus stay 4:3.", "SPACE", "WIDE", false);
-            Switch("60 frames a second", "Smooth movement in space. The game's own speed stays the same.", "SPACE", "SMOOTH", false);
+            int rate = Game.Read(game.MainIni, "SPACE", "SMOOTH", "0") != "1" ? 0 : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? 2 : 1;
+            Choice("Frames a second in space", "The game's own speed stays the same. The last one shows as many as your screen, up to 180: set the screen itself to 120 Hz or more in Windows.", new[] { "30", "60", "Same as the screen" }, rate, i =>
+            {
+                Game.Write(game.MainIni, "SPACE", "SMOOTH", i > 0 ? "1" : "0");
+                Game.Write(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", i == 1 ? "0" : "1");
+            });
             Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
             Heading("Picture");
             Switch("Smooth the cockpit gauges", "Softens the gauges when they are enlarged. Off shows square pixels.", "MAIN", "ENABLE_LINEAR_UPSCALING_HUD", true);

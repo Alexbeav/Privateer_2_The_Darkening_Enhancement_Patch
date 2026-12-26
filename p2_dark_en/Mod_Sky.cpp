@@ -4,6 +4,7 @@
 
 #include "configTools.h"
 #include "Mod_Sky.h"
+#include "Mod_Smooth.h"
 #include "Mod_Wide.h"
 #include "ModPack.h"
 #include "Space3D.h"
@@ -183,15 +184,15 @@ void Sky_Before_Stars(BYTE* space, bool in_between) {
         sky_point = point;
     }
     const float focal = *(float*)STAR_FOCAL / 240.0f;
-    Space3D_Set_Sky_View(in_between ? SPACE3D_BETWEEN : SPACE3D_NORMAL, (const float*)(actor + ACTOR_MATRIX), focal);
-    if (!in_between)
-        Space3D_Set_Sky_View(SPACE3D_BETWEEN, (const float*)(actor + ACTOR_MATRIX), focal);
+    // The normal one comes first, and does for all until they get their own.
+    const int first = in_between ? Smooth_Picture() : SPACE3D_NORMAL, last = in_between ? first : SPACE3D_PICTURES - 1;
+    for (int i = first; i <= last; i++)
+        Space3D_Set_Sky_View((SPACE3D_PICTURE)i, (const float*)(actor + ACTOR_MATRIX), focal);
 
     const float* sun = sun_on && stars[0].picture == 0x28 ? stars[0].direction : nullptr;
     const float glare = *(BYTE*)FLARES_WANTED ? 1.0f : 0.0f;
-    Space3D_Set_Sun(in_between ? SPACE3D_BETWEEN : SPACE3D_NORMAL, sun, glare);
-    if (!in_between)
-        Space3D_Set_Sun(SPACE3D_BETWEEN, sun, glare);
+    for (int i = first; i <= last; i++)
+        Space3D_Set_Sun((SPACE3D_PICTURE)i, sun, glare);
 
     // The game leaves out a star without a direction.
     memcpy(stars_before, stars, sizeof(stars_before));
@@ -214,6 +215,14 @@ void Sky_After_Stars(BYTE* space) {
 //____________________________________________________________
 bool Sky_Has_Sun() {
     return sun_on && Sky_Is_On();
+}
+
+
+// Without them the game's own drawing of the sky has nothing to add.
+//____________________________________________________________
+bool Sky_Needs_Game_Stars(const BYTE* space) {
+    const STAR* stars = *(STAR* const*)(space + SPACE_STARS);
+    return !Sky_Has_Sun() || !Space3D_Is_Working() || !stars || stars[0].picture != 0x28;
 }
 
 

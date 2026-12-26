@@ -2,8 +2,8 @@
 // section. Drawn through the buffers in Mod_Wide.cpp.
 //
 // The flight loop moves everything a fixed amount per drawn frame, so drawing it faster would speed up the game.
-// Instead the game keeps its own rate, and each BRender scene is drawn a second time with every actor placed half
-// way between its last two positions. The half way picture is shown first, then the normal one.
+// Instead the game keeps its own rate, and each BRender scene is drawn again with every actor placed between its last
+// two positions, once for each picture the screen has time for. These are shown first, then the normal one.
 
 #include "pch.h"
 
@@ -17,6 +17,7 @@
 #include "Mod_Smooth.h"
 #include "Mod_Wide.h"
 #include "Space3D.h"
+#include "dark.h"
 
 // BRender actor offsets
 #define ACTOR_NEXT 0x00
@@ -38,6 +39,8 @@
 #define SPACE_FLARES_SIZE 0x2C // 10 positions and their count.
 
 #define MAX_ACTORS 8192
+#define MAX_BETWEEN (SPACE3D_PICTURES - SPACE3D_BETWEEN)
+#define MAX_RATE 180
 #define STATS_UPDATES 300
 
 enum { TRANSFORM_MATRIX34, TRANSFORM_MATRIX34_LP, TRANSFORM_QUAT, TRANSFORM_EULER, TRANSFORM_LOOK_UP, TRANSFORM_TRANSLATION, TRANSFORM_IDENTITY };
@@ -71,9 +74,20 @@ static bool copy_rest = false;
 
 static UINT smooth_width = 0;
 static UINT smooth_height = 0;
-static BYTE* smooth_colour = nullptr;
+static BYTE* smooth_colour[MAX_BETWEEN]{};
 static WORD* smooth_depth = nullptr;
 static BYTE* scene_colour = nullptr;
+
+extern float f_cycle_Hz_Space;
+
+// The pictures of this update. With 144 a second and 30 updates there are 4 or 5, and most updates do not end on one.
+static int buffers = 0;
+static int between_count = 0;
+static int selected = 0;
+static float parts[MAX_BETWEEN]{};
+static bool ends_on_picture = true;
+static double pictures_per_update = 2.0;
+static double next_part = 0.5;
 
 static SCENE scenes[2]; // background, main.
 static std::vector<std::pair<BYTE*, BYTE>> types_at_begin;
@@ -82,15 +96,15 @@ static BYTE* arg_camera = nullptr;
 static void* arg_colour = nullptr;
 static void* arg_depth = nullptr;
 
-// Main scene actors at their half way positions, in the same order as scenes[1].last once it has been drawn.
-static std::vector<TRANSFORM> blended;
+// Main scene actors at their positions in between, in the same order as scenes[1].last once it has been drawn.
+static std::vector<TRANSFORM> blended[MAX_BETWEEN];
 static std::vector<char> usable;
 static bool main_blended = false;
 
 static BYTE* view_actor = nullptr;
 static WORD view_type = 0;
 static TRANSFORM view_last = { 0 };
-static TRANSFORM view_middle = { 0 };
+static TRANSFORM view_middle[MAX_BETWEEN] = { 0 };
 static TRANSFORM view_restore = { 0 };
 static float view_moved = -1.0f;
 static bool view_valid = false;
@@ -98,15 +112,15 @@ static bool view_usable = false;
 
 static BYTE flares_before[SPACE_FLARES_SIZE];
 static BYTE flares_after[SPACE_FLARES_SIZE];
-static BYTE flares_middle[SPACE_FLARES_SIZE];
-static bool flares_valid = false;
+static BYTE flares_middle[MAX_BETWEEN][SPACE_FLARES_SIZE];
+static bool flares_valid[MAX_BETWEEN]{};
 
 static BYTE space_before[SPACE_SIZE];
 static BYTE space_after[SPACE_SIZE];
 static BYTE aim_flag_before = 0;
 static BYTE aim_flag_after = 0;
 static int origin_last[3]{ 0 };
-static int origin_middle[3]{ 0 };
+static int origin_middle[MAX_BETWEEN][3]{ 0 };
 static bool origin_valid = false;
 
 static BOOL replaying = FALSE;
@@ -156,29 +170,86 @@ static void Smooth_Forget_Poses() {
     scenes[1].valid = false;
     view_valid = false;
     view_usable = false;
-    flares_valid = false;
+    memset(flares_valid, 0, sizeof(flares_valid));
     origin_valid = false;
     main_blended = false;
 }
 
 
-//____________________________________________________________________________
-bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour) {
+// How many pictures a second to show: never more than the screen can, because showing one waits for it.
+//________________________________
+static int Screen_Rate() {
+    MONITORINFOEX monitor{};
+    monitor.cbSize = sizeof(monitor);
+    DEVMODE mode{};
+    mode.dmSize = sizeof(mode);
+    if (!GetMonitorInfo(MonitorFromWindow(*p_p2_hWinMain, MONITOR_DEFAULTTOPRIMARY), &monitor) || !EnumDisplaySettings(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode))
+        return 0;
+    // Windows says 59 for 59.94.
+    int rate = (int)mode.dmDisplayFrequency;
+    if (rate % 10 == 9)
+        rate++;
+    int parts_of = 1;
+    while (rate / parts_of > MAX_RATE)
+        parts_of++;
+    return rate / parts_of;
+}
 
-    if (!smooth_colour || width != smooth_width || height != smooth_height) {
-        delete[] smooth_colour;
-        delete[] smooth_depth;
-        smooth_colour = new (std::nothrow) BYTE[width * height];
+
+//________________________________
+static void Smooth_Free() {
+    for (BYTE*& colour : smooth_colour) {
+        delete[] colour;
+        colour = nullptr;
+    }
+    delete[] smooth_depth;
+    smooth_depth = nullptr;
+    buffers = 0;
+}
+
+
+// Which moments of this update get a picture.
+//________________________________
+static void Plan_Pictures() {
+    between_count = selected = 0;
+    ends_on_picture = false;
+    while (next_part < 1.001) {
+        if (next_part > 0.999) {
+            // Starts afresh here, so rounding does not add up.
+            next_part = 1.0;
+            ends_on_picture = true;
+        }
+        else if (between_count < buffers)
+            parts[between_count++] = (float)next_part;
+        next_part += 1.0 / pictures_per_update;
+    }
+    next_part -= 1.0;
+}
+
+
+//____________________________________________________________________________
+bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour, bool to_screen) {
+
+    const int screen_rate = to_screen ? Screen_Rate() : 0;
+    pictures_per_update = max(screen_rate / (double)f_cycle_Hz_Space, 2.0);
+    pictures_per_update = min(pictures_per_update, (double)MAX_BETWEEN);
+    int wanted = (int)ceil(pictures_per_update - 0.001);
+    if (buffers < wanted || width != smooth_width || height != smooth_height) {
+        Smooth_Free();
         smooth_depth = new (std::nothrow) WORD[width * height];
-        if (!smooth_colour || !smooth_depth) {
-            delete[] smooth_colour;
-            delete[] smooth_depth;
-            smooth_colour = nullptr;
-            smooth_depth = nullptr;
+        while (smooth_depth && buffers < wanted && (smooth_colour[buffers] = new (std::nothrow) BYTE[width * height]))
+            buffers++;
+        if (!buffers) {
+            Smooth_Free();
             Debug_Info_Error("Smooth_Begin: out of memory, in-between frames are off.");
             return false;
         }
+        if (buffers < wanted) {
+            pictures_per_update = 2.0;
+            Debug_Info_Error("Smooth_Begin: little memory, two pictures for each update.");
+        }
     }
+    next_part = 1.0 / pictures_per_update;
     smooth_width = width;
     smooth_height = height;
     scene_colour = in_scene_colour;
@@ -188,7 +259,7 @@ bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour) {
     Smooth_Forget_Poses();
     Smooth_Clear_Colour();
     Smooth_Clear_Depth();
-    Debug_Info("Smooth_Begin");
+    Debug_Info("Smooth_Begin: screen %d Hz, %.2f pictures for each update", screen_rate, pictures_per_update);
     return true;
 }
 
@@ -203,7 +274,8 @@ void Smooth_End() {
 //_________________________
 void Smooth_Clear_Colour() {
     if (smooth_active)
-        memset(smooth_colour, 0, smooth_width * smooth_height);
+        for (int i = 0; i < buffers; i++)
+            memset(smooth_colour[i], 0, smooth_width * smooth_height);
 }
 
 
@@ -216,29 +288,58 @@ void Smooth_Clear_Depth() {
 
 //___________________
 BYTE* Smooth_Colour() {
-    return smooth_active ? smooth_colour : nullptr;
+    return smooth_active ? smooth_colour[selected] : nullptr;
+}
+
+
+//___________________
+int Smooth_Count() {
+    return smooth_active ? between_count : 0;
+}
+
+
+//___________________
+void Smooth_Select(int which) {
+    selected = which;
+}
+
+
+//___________________
+SPACE3D_PICTURE Smooth_Picture() {
+    return (SPACE3D_PICTURE)(SPACE3D_BETWEEN + selected);
+}
+
+
+//___________________
+float Smooth_Part() {
+    return parts[selected];
 }
 
 
 //_______________________
-bool Smooth_Take_Frame() {
+int Smooth_Take_Frame(bool& with_normal) {
+    with_normal = true;
     if (!smooth_active)
-        return false;
+        return 0;
     bool ready = frame_ready;
     frame_ready = false;
     main_blended = false;
     // Something other than flight was shown, so the stored positions are out of date.
-    if (!ready)
+    if (!ready) {
         Smooth_Forget_Poses();
-    return ready;
+        next_part = 1.0 / pictures_per_update;
+        return 0;
+    }
+    with_normal = ends_on_picture;
+    return between_count;
 }
 
 
 // Waits against fixed deadlines, so that a slow update does not delay the frames after it.
 //_________________________
-void Smooth_Wait(float Hz) {
+void Smooth_Wait() {
 
-    LONGLONG period = (LONGLONG)((double)timer_frequency.QuadPart / Hz);
+    LONGLONG period = (LONGLONG)((double)timer_frequency.QuadPart / (f_cycle_Hz_Space * pictures_per_update));
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
 
@@ -309,14 +410,14 @@ static float Distance(const TRANSFORM& a, const TRANSFORM& b) {
 
 // Returns false if the change is too large to be normal movement.
 //______________________________________________________________________________________________________
-static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_cos, TRANSFORM& out) {
+static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_cos, float part, TRANSFORM& out) {
 
     out = b;
     if (type == TRANSFORM_IDENTITY)
         return true;
 
     for (int i = 9; i < 12; i++)
-        out.f[i] = (a.f[i] + b.f[i]) * 0.5f;
+        out.f[i] = a.f[i] + (b.f[i] - a.f[i]) * part;
 
     if (type == TRANSFORM_MATRIX34 || type == TRANSFORM_MATRIX34_LP) {
         float trace = 0.0f;
@@ -325,13 +426,13 @@ static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_c
             const float* rb = &b.f[row];
             float length_a = sqrtf(ra[0] * ra[0] + ra[1] * ra[1] + ra[2] * ra[2]);
             float length_b = sqrtf(rb[0] * rb[0] + rb[1] * rb[1] + rb[2] * rb[2]);
-            float x = ra[0] + rb[0], y = ra[1] + rb[1], z = ra[2] + rb[2];
+            float x = ra[0] + (rb[0] - ra[0]) * part, y = ra[1] + (rb[1] - ra[1]) * part, z = ra[2] + (rb[2] - ra[2]) * part;
             float length = sqrtf(x * x + y * y + z * z);
             if (!(length_a > 0.0f && length_b > 0.0f && length > 0.0f))
                 return false;
             trace += (ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2]) / (length_a * length_b);
             // Keep the row's scale, which a plain average would shrink.
-            float scale = (length_a + length_b) * 0.5f / length;
+            float scale = (length_a + (length_b - length_a) * part) / length;
             out.f[row] = x * scale;
             out.f[row + 1] = y * scale;
             out.f[row + 2] = z * scale;
@@ -343,7 +444,7 @@ static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_c
         for (int i = 0; i < 4; i++)
             dot += a.f[i] * b.f[i];
         for (int i = 0; i < 4; i++) {
-            out.f[i] = b.f[i] + (dot < 0.0f ? -a.f[i] : a.f[i]);
+            out.f[i] = b.f[i] * part + (dot < 0.0f ? -a.f[i] : a.f[i]) * (1.0f - part);
             length += out.f[i] * out.f[i];
         }
         if (!(length > 0.0f))
@@ -361,13 +462,13 @@ static bool Blend(WORD type, const TRANSFORM& a, const TRANSFORM& b, float min_c
             short change = (short)(b.angle[i] - a.angle[i]);
             if (cosf(change * 3.14159265f / 32768.0f) < min_cos)
                 return false;
-            out.angle[i] = (WORD)(a.angle[i] + change / 2);
+            out.angle[i] = (WORD)(a.angle[i] + (short)(change * part));
         }
         return true;
     }
     if (type == TRANSFORM_LOOK_UP) {
         for (int i = 0; i < 6; i++)
-            out.f[i] = (a.f[i] + b.f[i]) * 0.5f;
+            out.f[i] = a.f[i] + (b.f[i] - a.f[i]) * part;
     }
     return true;
 }
@@ -418,7 +519,8 @@ static void __cdecl Smooth_Scene_After() {
     static std::vector<POSE> poses;
     static std::unordered_map<BYTE*, size_t> index;
     poses.clear();
-    blended.clear();
+    for (auto& list : blended)
+        list.clear();
     usable.clear();
     index.clear();
 
@@ -433,14 +535,18 @@ static void __cdecl Smooth_Scene_After() {
         pose.moved = -1.0f;
         memcpy(&pose.transform, actor + ACTOR_TRANSFORM, sizeof(TRANSFORM));
 
-        TRANSFORM middle = pose.transform;
+        TRANSFORM middle[MAX_BETWEEN];
+        for (int i = 0; i < between_count; i++)
+            middle[i] = pose.transform;
         bool good = false;
         auto found = scene.valid ? scene.last_index.find(actor) : scene.last_index.end();
         if (found != scene.last_index.end()) {
             const POSE& last = scene.last[found->second];
             if (last.parent == pose.parent && last.model == pose.model && last.type == pose.type && last.transform_type == pose.transform_type) {
                 const bool is_camera = actor == arg_camera;
-                good = Blend(pose.transform_type, last.transform, pose.transform, is_camera ? 0.9f : 0.5f, middle);
+                good = true;
+                for (int i = 0; i < between_count; i++)
+                    good = Blend(pose.transform_type, last.transform, pose.transform, is_camera ? 0.9f : 0.5f, parts[i], middle[i]) && good;
                 if (pose.transform_type != TRANSFORM_IDENTITY) {
                     pose.moved = Distance(last.transform, pose.transform);
                     // A sudden jump is a new position, not movement.
@@ -453,12 +559,13 @@ static void __cdecl Smooth_Scene_After() {
         }
         index[actor] = poses.size();
         poses.push_back(pose);
-        blended.push_back(middle);
+        for (int i = 0; i < between_count; i++)
+            blended[i].push_back(middle[i]);
         usable.push_back(good);
     };
     For_Each_Actor(world, count, use);
 
-    // If the camera or anything carrying it jumped, there is no sensible half way view.
+    // If the camera or anything carrying it jumped, there is no sensible view in between.
     bool can_blend = scene.valid && !copy_rest && count <= MAX_ACTORS;
     int depth = 0;
     for (BYTE* actor = arg_camera; can_blend && actor && actor != world; actor = *(BYTE**)(actor + ACTOR_PARENT)) {
@@ -470,26 +577,30 @@ static void __cdecl Smooth_Scene_After() {
     if (can_blend) {
         std::vector<std::pair<BYTE*, BYTE>>& begin_types = types_at_begin;
 
-        for (size_t i = 0; i < poses.size(); i++)
-            if (usable[i])
-                memcpy(poses[i].actor + ACTOR_TRANSFORM, &blended[i], sizeof(TRANSFORM));
-
         BYTE* colour_pixels = *p_colour_pixels;
         WORD* depth_pixels = *p_depth_pixels;
         DWORD bounds_callback = *p_bounds_callback;
-        *p_colour_pixels = smooth_colour;
         *p_depth_pixels = smooth_depth;
         *p_bounds_callback = 0;
 
-        for (auto& entry : begin_types)
-            entry.first[ACTOR_TYPE] = entry.second;
-        Wide_3D_Scene_Begin(is_main, true);
-        Scene_Begin(world, arg_camera, arg_colour, arg_depth);
-        for (POSE& pose : poses)
-            pose.actor[ACTOR_TYPE] = pose.type;
-        Scene_Add(world);
-        Scene_End();
-        Wide_3D_Scene_End(true);
+        for (int which = 0; which < between_count; which++) {
+            Smooth_Select(which);
+            *p_colour_pixels = smooth_colour[which];
+            if (!Wide_3D_Is_Enough())
+                Smooth_Clear_Depth();
+            for (size_t i = 0; i < poses.size(); i++)
+                if (usable[i])
+                    memcpy(poses[i].actor + ACTOR_TRANSFORM, &blended[which][i], sizeof(TRANSFORM));
+            for (auto& entry : begin_types)
+                entry.first[ACTOR_TYPE] = entry.second;
+            Wide_3D_Scene_Begin(is_main, true);
+            Scene_Begin(world, arg_camera, arg_colour, arg_depth);
+            for (POSE& pose : poses)
+                pose.actor[ACTOR_TYPE] = pose.type;
+            Scene_Add(world);
+            Scene_End();
+            Wide_3D_Scene_End(true);
+        }
 
         for (size_t i = 0; i < poses.size(); i++)
             if (usable[i])
@@ -507,8 +618,11 @@ static void __cdecl Smooth_Scene_After() {
         Scene_End();
     }
     else {
-        memcpy(smooth_colour, scene_colour, smooth_width * smooth_height);
-        Wide_3D_Copy_To_In_Between();
+        for (int which = 0; which < between_count; which++) {
+            Smooth_Select(which);
+            memcpy(smooth_colour[which], scene_colour, smooth_width * smooth_height);
+            Wide_3D_Copy_To_In_Between();
+        }
         copy_rest = true;
     }
 
@@ -543,13 +657,13 @@ static void __cdecl Smooth_Scene_After() {
 }
 
 
-// Puts the actors of the main scene at their half way positions, or back again.
+// Puts the actors of the main scene at their positions in between, or back again.
 //____________________________________________
 static void Place_Main_Actors(bool half_way) {
     std::vector<POSE>& poses = scenes[1].last;
     for (size_t i = 0; i < poses.size(); i++)
         if (usable[i])
-            memcpy(poses[i].actor + ACTOR_TRANSFORM, half_way ? &blended[i] : &poses[i].transform, sizeof(TRANSFORM));
+            memcpy(poses[i].actor + ACTOR_TRANSFORM, half_way ? &blended[selected][i] : &poses[i].transform, sizeof(TRANSFORM));
 }
 
 
@@ -571,7 +685,9 @@ static void Update_View(BYTE* space) {
     float moved = -1.0f;
     if (view_valid && actor == view_actor && type == view_type) {
         moved = Distance(view_last, now);
-        view_usable = Blend(type, view_last, now, 0.9f, view_middle);
+        view_usable = true;
+        for (int i = 0; i < between_count; i++)
+            view_usable = Blend(type, view_last, now, 0.9f, parts[i], view_middle[i]) && view_usable;
         if (view_moved >= 0.0f && !(moved <= view_moved * 3.0f + 0.001f))
             view_usable = false;
     }
@@ -587,14 +703,16 @@ static void Update_View(BYTE* space) {
 void Smooth_Before_Draw(LAYER_KIND kind, BYTE* space) {
 
     if (kind == LAYER_STARS) {
+        Plan_Pictures();
         Update_View(space);
-        flares_valid = false;
+        memset(flares_valid, 0, sizeof(flares_valid));
         memcpy(flares_before, space + SPACE_FLARES, SPACE_FLARES_SIZE);
     }
     else if (kind == LAYER_MARKERS) {
         int* origin = (int*)(space + SPACE_ORIGIN);
         for (int i = 0; i < 3; i++) {
-            origin_middle[i] = origin_valid ? origin_last[i] + (origin[i] - origin_last[i]) / 2 : origin[i];
+            for (int which = 0; which < between_count; which++)
+                origin_middle[which][i] = origin_valid ? origin_last[i] + (int)((origin[i] - origin_last[i]) * parts[which]) : origin[i];
             origin_last[i] = origin[i];
         }
         origin_valid = true;
@@ -623,7 +741,7 @@ bool Smooth_Replay_Begin(LAYER_KIND kind, BYTE* space) {
         if (!view_usable)
             return false;
         memcpy(&view_restore, view_actor + ACTOR_TRANSFORM, sizeof(TRANSFORM));
-        memcpy(view_actor + ACTOR_TRANSFORM, &view_middle, sizeof(TRANSFORM));
+        memcpy(view_actor + ACTOR_TRANSFORM, &view_middle[selected], sizeof(TRANSFORM));
         return true;
     case LAYER_MARKERS:
         // This also counts down the lock on and stores the target position, so everything it changes is put back.
@@ -633,15 +751,15 @@ bool Smooth_Replay_Begin(LAYER_KIND kind, BYTE* space) {
         aim_flag_after = *p_aim_flag;
         memcpy(space, space_before, SPACE_SIZE);
         *p_aim_flag = aim_flag_before;
-        memcpy(space + SPACE_ORIGIN, origin_middle, sizeof(origin_middle));
+        memcpy(space + SPACE_ORIGIN, origin_middle[selected], sizeof(origin_middle[selected]));
         Place_Main_Actors(true);
         replaying = TRUE;
         return true;
     case LAYER_FLARES:
-        if (!main_blended || !flares_valid)
+        if (!main_blended || !flares_valid[selected])
             return false;
         memcpy(flares_after, space + SPACE_FLARES, SPACE_FLARES_SIZE);
-        memcpy(space + SPACE_FLARES, flares_middle, SPACE_FLARES_SIZE);
+        memcpy(space + SPACE_FLARES, flares_middle[selected], SPACE_FLARES_SIZE);
         return true;
     }
     return false;
@@ -653,9 +771,9 @@ void Smooth_Replay_End(LAYER_KIND kind, BYTE* space) {
 
     switch (kind) {
     case LAYER_STARS:
-        memcpy(flares_middle, space + SPACE_FLARES, SPACE_FLARES_SIZE);
+        memcpy(flares_middle[selected], space + SPACE_FLARES, SPACE_FLARES_SIZE);
         memcpy(space + SPACE_FLARES, flares_after, SPACE_FLARES_SIZE);
-        flares_valid = true;
+        flares_valid[selected] = true;
         [[fallthrough]];
     case LAYER_DUST:
         memcpy(view_actor + ACTOR_TRANSFORM, &view_restore, sizeof(TRANSFORM));

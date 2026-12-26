@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 39
+#define EFFECTS_BUILD 40
 #endif
 
 #include <cmath>
@@ -10,6 +10,7 @@
 
 #include "Mod_Effects.h"
 #include "Mod_Guns.h"
+#include "Mod_Smooth.h"
 #include "Mod_Wide.h"
 #include "Space3D.h"
 #include "Blast.h"
@@ -966,9 +967,10 @@ static void Draw_Blasts(const VEC* v, bool in_between) {
 
     std::vector<std::pair<float, SPACE3D_BLAST>> order;
     for (const BLAST& blast : blasts) {
-        // In the picture between two updates it has come half as far.
-        const VEC place = blast.position - (in_between && blast.age ? blast.movement * 0.5f : VEC{}) - v[3];
-        const float age = max(blast.age - (in_between ? 0.5f : 0.0f), 0.0f) / UPDATES_PER_SECOND;
+        // In a picture between two updates it has not come as far.
+        const float behind = in_between ? 1.0f - Smooth_Part() : 0.0f;
+        const VEC place = blast.position - (blast.age ? blast.movement * behind : VEC{}) - v[3];
+        const float age = max(blast.age - behind, 0.0f) / UPDATES_PER_SECOND;
         order.push_back({ Length(place - eye), { { place.x, place.y, place.z }, blast.radius, age, blast.seed, blast.is_missile, { sun.x, sun.y, sun.z } } });
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });

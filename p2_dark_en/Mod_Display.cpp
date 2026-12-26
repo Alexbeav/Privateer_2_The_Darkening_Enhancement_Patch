@@ -1741,9 +1741,12 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
     if (!surface_space2D)
         return;
 
-    // Show the in-between picture first, half way through the time for this update.
-    const bool smooth = Smooth_Take_Frame();
-    if (smooth) {
+    // Show the in-between pictures first, spread over the time for this update.
+    bool with_normal = true;
+    const int between = Smooth_Take_Frame(with_normal);
+    const bool smooth = between > 0;
+    for (int i = 0; i < between; i++) {
+        Smooth_Select(i);
         BYTE* p_smooth_buff = nullptr;
         LONG smooth_pitch = 0;
         double compose_start = Smooth_Now_Ms();
@@ -1752,11 +1755,11 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
             surface_space2D->Unlock();
         }
         Smooth_Stat_Compose(Smooth_Now_Ms() - compose_start);
-        Smooth_Wait(f_cycle_Hz_Space * 2.0f);
+        Smooth_Wait();
         Display_Dx_Present(PRESENT_TYPE::space);
     }
 
-    if (!Wide_3D_Show(p_p2_main_image_buffer->buff, false)) {
+    if (with_normal && !Wide_3D_Show(p_p2_main_image_buffer->buff, false)) {
         BYTE* p_space_buff = nullptr;
         LONG space_pitch = 0;
 
@@ -1802,8 +1805,10 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
 
     while (wait_joy_config)
         Sleep(0);
+    if (!with_normal)
+        return;
     if (smooth)
-        Smooth_Wait(f_cycle_Hz_Space * 2.0f);
+        Smooth_Wait();
     else
         Multimedia_Wait(f_cycle_Hz_Space);
     Display_Dx_Present(PRESENT_TYPE::space);

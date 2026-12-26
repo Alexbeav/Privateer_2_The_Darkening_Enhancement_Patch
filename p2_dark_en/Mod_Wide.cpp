@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 39
+#define EFFECTS_BUILD 40
 #endif
 #include "Mod_Effects.h"
 
@@ -36,6 +36,8 @@ static bool option_wide = false;
 static bool option_smooth = false;
 static bool used_wide = false;
 static bool used_smooth = false;
+static bool option_to_screen = false;    // as many pictures as the screen can show
+static bool used_to_screen = false;
 static bool option_3d = false;
 static bool used_3d = false;
 static bool option_short_waits = false;
@@ -142,6 +144,13 @@ bool Wide_3D_Is_On() {
 }
 
 
+// The game's own flares are blended with its picture of the ships, so it is still needed with those.
+//___________________
+bool Wide_3D_Is_Enough() {
+    return EFFECTS_BUILD >= 40 && Wide_3D_Is_On() && Space3D_Is_Working() && Sky_Has_Sun();
+}
+
+
 // Finds the game texture behind each mod picture and hands them to the renderer.
 //_________________________________________________________
 static void Find_Surfaces() {
@@ -194,7 +203,7 @@ void Wide_3D_Scene_Begin(bool is_main, bool in_between) {
         Find_Surfaces();
     }
     if (Wide_3D_Is_On())
-        Space3D_Scene_Begin(in_between ? SPACE3D_BETWEEN : SPACE3D_NORMAL, is_main, in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height);
+        Space3D_Scene_Begin(in_between ? Smooth_Picture() : SPACE3D_NORMAL, is_main, in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height);
 }
 
 
@@ -210,7 +219,7 @@ void Wide_3D_Scene_End(bool in_between) {
 //________________________________
 void Wide_3D_Copy_To_In_Between() {
     if (Wide_3D_Is_On())
-        Space3D_Copy_Picture(SPACE3D_NORMAL, SPACE3D_BETWEEN);
+        Space3D_Copy_Picture(SPACE3D_NORMAL, Smooth_Picture());
 }
 
 
@@ -221,7 +230,7 @@ bool Wide_3D_Show(const BYTE* hud, bool in_between) {
         return false;
     const SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, hud, hud_left, hud_width };
     return Space3D_Render(GetD3dDevice(), GetD3dDeviceContext(), surface_space2D->GetTextureRenderTargetView(),
-        main_pal->GetShaderResourceView(), in_between ? SPACE3D_BETWEEN : SPACE3D_NORMAL, layers);
+        main_pal->GetShaderResourceView(), in_between ? Smooth_Picture() : SPACE3D_NORMAL, layers);
 }
 
 
@@ -237,19 +246,22 @@ void Wide_3D_Get_View(SPACE3D_VIEW& view) {
 }
 
 
-// Called for every model BRender is about to draw, with its camera and light values set.
+// Called for every model BRender is about to draw, with its camera and light values set. Returns TRUE if the game does not
+// have to draw it as well: that picture is not shown, and takes most of the time in a busy place.
 //_________________________________________________________________________________________
-static void __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BYTE* material, BOOL use_custom) {
+static BOOL __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BYTE* material, BOOL use_custom) {
 
     // Models with their own drawing function come here again from inside it.
     if (!Wide_3D_Is_On() || (use_custom && (model[0x1C] & 0x20)))
-        return;
+        return FALSE;
+    const BOOL is_enough = Wide_3D_Is_Enough();
     if (Effects_Draw_Shot(actor))
-        return;
+        return is_enough;
     SPACE3D_VIEW view;
     Wide_3D_Get_View(view);
     if (!Sky_Draw_Planet(actor, view))
         Space3D_Add_Model(model, material, view);
+    return is_enough;
 }
 
 
@@ -264,7 +276,11 @@ static void __declspec(naked) draw_model_hook(void) {
         push eax
         call Wide_3D_Model
         add esp, 0x10
+        test eax, eax
         popad
+        jz draw_it
+        ret 0x8
+        draw_it:
 
         //re-insert original code
         push esi
@@ -381,13 +397,20 @@ static void Layer_Call_Routine(void* routine, BYTE* space) {
 }
 
 
+// The renderer has its own dust and flares.
+//_______________________________________________________________
+static bool Layer_Is_Needed(LAYER_KIND kind) {
+    return !(kind == LAYER_FLARES && Sky_Has_Sun()) && !(kind == LAYER_DUST && Effects_Has_Dust());
+}
+
+
 //_______________________________________________________________
 static void Layer_Run(void* routine, BYTE* space, LAYER_KIND kind, bool in_between) {
     if (kind == LAYER_STARS)
         Sky_Before_Stars(space, in_between);
     if (kind == LAYER_MARKERS)
         Effects_Before_Markers(space, layer_width);
-    if (!(kind == LAYER_FLARES && Sky_Has_Sun()) && !(kind == LAYER_DUST && Effects_Has_Dust()))
+    if (Layer_Is_Needed(kind))
         Layer_Call_Routine(routine, space);
     if (kind == LAYER_STARS)
         Sky_After_Stars(space);
@@ -410,24 +433,33 @@ static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
     }
 
     const bool with_scene = kind == LAYER_FLARES;
-    BYTE* in_between = Smooth_Colour();
-    if (in_between)
+    if (Smooth_Colour())
         Smooth_Before_Draw(kind, space);
+    if (!Layer_Is_Needed(kind))
+        return;
 
     Layer_Begin(with_scene, wide_colour);
     Layer_Run(routine, space, kind, false);
     Layer_End();
     Layer_Merge(wide_colour);
 
-    if (!in_between)
-        return;
-    if (Smooth_Replay_Begin(kind, space)) {
-        Layer_Begin(with_scene, in_between);
-        Layer_Run(routine, space, kind, true);
-        Layer_End();
-        Smooth_Replay_End(kind, space);
+    for (int i = 0; i < Smooth_Count(); i++) {
+        Smooth_Select(i);
+        BYTE* in_between = Smooth_Colour();
+        if (Smooth_Replay_Begin(kind, space)) {
+            if (kind == LAYER_STARS && !Sky_Needs_Game_Stars(space)) {
+                Sky_Before_Stars(space, true);
+                Sky_After_Stars(space);
+                Smooth_Replay_End(kind, space);
+                continue;
+            }
+            Layer_Begin(with_scene, in_between);
+            Layer_Run(routine, space, kind, true);
+            Layer_End();
+            Smooth_Replay_End(kind, space);
+        }
+        Layer_Merge(in_between);
     }
-    Layer_Merge(in_between);
 }
 
 
@@ -635,7 +667,7 @@ static void Wide_Activate() {
     Set_BRender_Buffers((DWORD)wide_colour, (DWORD)wide_depth, wide_width, wide_height);
     wide_active = true;
     if (option_smooth)
-        Smooth_Begin(wide_width, wide_height, wide_colour);
+        Smooth_Begin(wide_width, wide_height, wide_colour, option_to_screen);
     Wide_Clear_All();
     Debug_Info("Wide_Activate: %d x %d, smooth %d", wide_width, wide_height, option_smooth);
 }
@@ -737,7 +769,7 @@ static void Options_Draw_Row(void* font, const char* text, int y, void* text_col
 //_____________________________________________________________________________________________
 static void __cdecl Options_Draw_Rows(BYTE* space, void* on_text_colours, void* off_text_colours) {
     for (auto& row : option_rows)
-        Options_Draw_Row(*(void**)(space + 0x0C), row.text, row.y, *row.setting ? on_text_colours : off_text_colours, *row.setting ? 0xD3 : 0xD4);
+        Options_Draw_Row(*(void**)(space + 0x0C), row.setting == &option_smooth && option_smooth && option_to_screen ? "SCREEN FPS" : row.text, row.y, *row.setting ? on_text_colours : off_text_colours, *row.setting ? 0xD3 : 0xD4);
 }
 
 
@@ -772,7 +804,14 @@ static BOOL __cdecl Options_Check_Click(BYTE* space) {
 
     for (auto& row : option_rows) {
         if (mouse_y > row.y && mouse_y < row.y + 15) {
-            *row.setting = !*row.setting;
+            // This one goes from off to 60, then to the rate of the screen.
+            if (row.setting == &option_smooth && option_smooth && !option_to_screen)
+                option_to_screen = true;
+            else {
+                *row.setting = !*row.setting;
+                if (row.setting == &option_smooth)
+                    option_to_screen = false;
+            }
             Options_Play_Click();
             return TRUE;
         }
@@ -790,14 +829,16 @@ void __cdecl Wide_Options_Closed(BYTE* space) {
         ConfigWriteInt(L"MAIN", L"SHORT_STORY_WAITS", option_short_waits);
     }
 
-    if (option_wide == used_wide && option_smooth == used_smooth && option_3d == used_3d)
+    if (option_wide == used_wide && option_smooth == used_smooth && option_to_screen == used_to_screen && option_3d == used_3d)
         return;
     used_wide = option_wide;
     used_smooth = option_smooth;
+    used_to_screen = option_to_screen;
     used_3d = option_3d;
     ConfigWriteInt(L"SPACE", L"NEW_3D", option_3d);
     ConfigWriteInt(L"SPACE", L"WIDE", option_wide);
     ConfigWriteInt(L"SPACE", L"SMOOTH", option_smooth);
+    ConfigWriteInt(L"SPACE", L"SMOOTH_TO_SCREEN", option_to_screen);
     Wide_Apply_Options(space);
 }
 
@@ -1028,6 +1069,7 @@ void Modifications_Wide() {
     int wide_default = ConfigReadInt(L"SPACE", L"WIDE_WIDTH", 0) > 0 && size_valid ? 1 : CONFIG_SPACE_WIDE;
     option_wide = used_wide = ConfigReadInt(L"SPACE", L"WIDE", wide_default) == 1;
     option_smooth = used_smooth = ConfigReadInt(L"SPACE", L"SMOOTH", CONFIG_SPACE_SMOOTH) == 1;
+    option_to_screen = used_to_screen = EFFECTS_BUILD >= 40 && ConfigReadInt(L"SPACE", L"SMOOTH_TO_SCREEN", CONFIG_SPACE_SMOOTH_TO_SCREEN) == 1;
     option_3d = used_3d = ConfigReadInt(L"SPACE", L"NEW_3D", CONFIG_SPACE_NEW_3D) == 1;
     const bool is_modern = EFFECTS_BUILD >= 21 && ConfigReadInt(L"SPACE", L"MODERN_LIGHT", CONFIG_SPACE_MODERN_LIGHT) == 1;
     Space3D_Set_Modern(is_modern);

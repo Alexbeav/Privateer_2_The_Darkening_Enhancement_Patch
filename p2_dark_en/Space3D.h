@@ -27,7 +27,8 @@ struct SPACE3D_LAYERS {
 };
 
 // Two pictures can be built side by side: the normal one and the one in between.
-enum SPACE3D_PICTURE { SPACE3D_NORMAL, SPACE3D_BETWEEN, SPACE3D_PICTURES };
+// The normal picture of an update, and up to 6 between the update before and that one.
+enum SPACE3D_PICTURE { SPACE3D_NORMAL, SPACE3D_BETWEEN, SPACE3D_PICTURES = 7 };
 
 void Space3D_Scene_Begin(SPACE3D_PICTURE picture, bool is_main, const BYTE* scene, UINT width, UINT height);
 void Space3D_Scene_End(const BYTE* scene);
@@ -141,6 +142,8 @@ void Space3D_Set_Sky_View(SPACE3D_PICTURE picture, const float* axes, float foca
 void Space3D_Set_Sun(SPACE3D_PICTURE picture, const float* direction, float glare);
 
 bool Space3D_Has_Picture(SPACE3D_PICTURE picture);
+// The last picture was drawn here, so the game's own drawing of the same things is not needed.
+bool Space3D_Is_Working();
 // Returns false if nothing was drawn and the caller should show the original picture.
 bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
     ID3D11ShaderResourceView* palette, SPACE3D_PICTURE picture, const SPACE3D_LAYERS& layers);

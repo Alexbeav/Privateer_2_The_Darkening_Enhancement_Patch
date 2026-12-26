@@ -1,4 +1,6 @@
 #pragma once
+#include <windows.h>
+#include "Space3D.h"
 
 void Modifications_Smooth();
 
@@ -12,12 +14,20 @@ void Smooth_Replay_End(LAYER_KIND kind, BYTE* space);
 void Smooth_Stat_Compose(double ms);
 double Smooth_Now_Ms();
 
-bool Smooth_Begin(UINT width, UINT height, BYTE* scene_colour);
+// With to_screen as many pictures as the screen can show, otherwise two for each update.
+bool Smooth_Begin(UINT width, UINT height, BYTE* scene_colour, bool to_screen);
 void Smooth_End();
 void Smooth_Clear_Colour();
 void Smooth_Clear_Depth();
+// Each update has several in-between pictures, one of which is chosen at a time. Everything below is about that one.
+int Smooth_Count();
+void Smooth_Select(int which);
+SPACE3D_PICTURE Smooth_Picture();
+// How far it is from the update before (0) to this one (1).
+float Smooth_Part();
 // The in-between picture, or nullptr when this is turned off.
 BYTE* Smooth_Colour();
-// True once for each game update which has an in-between picture to show.
-bool Smooth_Take_Frame();
-void Smooth_Wait(float Hz);
+// Once for each game update: how many in-between pictures there are to show, and if the normal one comes after them.
+int Smooth_Take_Frame(bool& with_normal);
+// Until it is time for the next picture.
+void Smooth_Wait();

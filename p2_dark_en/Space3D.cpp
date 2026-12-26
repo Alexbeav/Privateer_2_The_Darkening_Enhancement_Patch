@@ -423,6 +423,7 @@ struct Gpu {
     UINT layer_width[4]{};
     UINT layer_height[4]{};
     bool failed = false;
+    bool is_working = false;        // the last picture was drawn
 
     // For engine flames and trails.
     bool has_engines = false;
@@ -1415,27 +1416,77 @@ void Draw_Planets(ID3D11DeviceContext* context, const Picture& picture) {
 }
 
 
-// How much of the sun is not covered. The game still draws its own small sun in the 8-bit picture, which is not shown,
-// and what covers it changes those pixels.
+// How much of the sun is not covered by a ship, station or planet. x and y are its place on the screen, from -1 to 1.
 //______________________________________________________________________
 float Sun_Visible(const Picture& picture, float x, float y) {
 
-    const std::vector<BYTE>& before = picture.step[0];
-    const std::vector<BYTE>& after = picture.step[3];
-    const int width = (int)picture.width, height = (int)picture.height;
-    if (before.size() != (size_t)width * height || after.size() != before.size())
-        return 0.0f;
-    const int middle_x = (int)((x * 0.5f + 0.5f) * width), middle_y = (int)((0.5f - y * 0.5f) * height), radius = max(height / 60, 4), step = max(radius / 6, 1);
-    int all = 0, seen = 0;
-    for (int to_y = -radius; to_y <= radius; to_y += step)
-        for (int to_x = -radius; to_x <= radius; to_x += step) {
-            const int at_x = middle_x + to_x, at_y = middle_y + to_y;
-            if (at_x < 0 || at_y < 0 || at_x >= width || at_y >= height || !before[at_y * width + at_x])
-                continue;
-            all++;
-            seen += before[at_y * width + at_x] == after[at_y * width + at_x];
+    const float high = 1.0f / 30.0f, wide = high * picture.height / picture.width;
+    float planets = 1.0f;
+    for (const Planet_Draw& draw : picture.planets) {
+        const Planet& planet = draw.constants;
+        float along = 0.0f, eye = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            along -= planet.eye[k] * planet.light[k];
+            eye += planet.eye[k] * planet.eye[k];
         }
-    return all ? (float)seen / all : 0.0f;
+        const float focal = fabsf(picture.lens.scale[1]);
+        if (along <= 0.0f || !(focal > 0.0f))
+            continue;
+        const float aside = sqrtf(max(eye - along * along, 0.0f)), sun = max(along * high / focal, 0.001f);
+        planets *= min(max((aside - PLANET_RADIUS) / (2.0f * sun) + 0.5f, 0.0f), 1.0f);
+    }
+    if (planets <= 0.0f)
+        return 0.0f;
+
+    struct Point { float x, y; };
+    std::vector<Point> points;
+    for (int row = -4; row <= 4; row++)
+        for (int column = -4; column <= 4; column++)
+            if (row * row + column * column <= 18)
+                points.push_back({ x + column * wide * 0.25f, y + row * high * 0.25f });
+    const size_t all = points.size();
+    for (const Draw& draw : picture.draws) {
+        if (draw.is_sprite)
+            continue;
+        const float* s = draw.constants.to_screen;
+        for (UINT i = 0; i + 2 < draw.count && !points.empty(); i += 3) {
+            float v[3][3];
+            for (int k = 0; k < 3; k++) {
+                const float* p = picture.vertices[draw.first + i + k].position;
+                v[k][0] = p[0] * s[0] + p[1] * s[4] + p[2] * s[8] + s[12];
+                v[k][1] = p[0] * s[1] + p[1] * s[5] + p[2] * s[9] + s[13];
+                v[k][2] = p[0] * s[3] + p[1] * s[7] + p[2] * s[11] + s[15];
+            }
+            // All of it on one side of the sun, or behind the camera.
+            auto outside = [&](int axis, float edge, float sign) {
+                for (const auto& corner : v)
+                    if ((corner[axis] - edge * corner[2]) * sign < 0.0f)
+                        return false;
+                return true;
+            };
+            if ((v[0][2] <= 0.0f && v[1][2] <= 0.0f && v[2][2] <= 0.0f) || outside(0, x + wide * 1.1f, 1.0f) || outside(0, x - wide * 1.1f, -1.0f) ||
+                outside(1, y + high * 1.1f, 1.0f) || outside(1, y - high * 1.1f, -1.0f))
+                continue;
+            float edges[3][3];
+            for (int k = 0; k < 3; k++) {
+                const float* a = v[(k + 1) % 3];
+                const float* b = v[(k + 2) % 3];
+                edges[k][0] = a[1] * b[2] - a[2] * b[1];
+                edges[k][1] = a[2] * b[0] - a[0] * b[2];
+                edges[k][2] = a[0] * b[1] - a[1] * b[0];
+            }
+            const float turn = v[0][0] * edges[0][0] + v[0][1] * edges[0][1] + v[0][2] * edges[0][2];
+            if (turn == 0.0f)
+                continue;
+            points.erase(std::remove_if(points.begin(), points.end(), [&](const Point& at) {
+                for (const auto& edge : edges)
+                    if ((at.x * edge[0] + at.y * edge[1] + edge[2]) * turn < 0.0f)
+                        return false;
+                return true;
+            }), points.end());
+        }
+    }
+    return planets * points.size() / all;
 }
 
 
@@ -2591,6 +2642,12 @@ void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& list) {
 
 
 //________________________________________________
+bool Space3D_Is_Working() {
+    return gpu.is_working && !gpu.failed;
+}
+
+
+//____________________________________________________________________________________________________
 bool Space3D_Has_Picture(SPACE3D_PICTURE which) {
     return pictures[which].has_main && !gpu.failed;
 }
@@ -2644,6 +2701,7 @@ bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Re
     QueryPerformanceFrequency(&frequency);
     stat_ms += (double)(end.QuadPart - start.QuadPart) * 1000.0 / frequency.QuadPart;
     done ? stat_pictures++ : stat_skipped++;
+    gpu.is_working = done;
     return done;
 }
 
