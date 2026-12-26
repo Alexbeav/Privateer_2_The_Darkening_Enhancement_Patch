@@ -79,7 +79,7 @@ namespace P2Launcher
                 if (mods.IsUnreadable)
                     line("mods.ini cannot be read, so all are off");
                 foreach (Mod mod in mods.Mods)
-                    line((mod.IsOn ? "on   " : "off  ") + FileLine(Path.Combine(game.ModsFolder, mod.FileName)) + ", " + mod.Name + " " + mod.Version + (mod.Problem == "" ? "" : ", skipped: " + mod.Problem));
+                    line((mod.IsOn ? "on   " : "off  ") + FileLine(Path.Combine(game.ModsFolder, mod.FileName)) + ", " + mod.Name + " " + mod.Version + (mod.Skipped == "" ? "" : ", skipped: " + mod.Skipped));
                 if (mods.Mods.Count == 0)
                     line("none");
             });

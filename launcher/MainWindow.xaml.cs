@@ -187,10 +187,10 @@ namespace P2Launcher
             Try(() => mods.Load());
             if (mods.IsUnreadable)
                 Page.Children.Add(Text("All mods are off: mods.ini cannot be read.", "Warn", 14, 4));
-            var active = mods.Mods.Where(m => m.IsOn && m.Problem == "").Select(m => m.Name).ToList();
+            var active = mods.Mods.Where(m => m.IsOn && m.Skipped == "").Select(m => m.Name).ToList();
             Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
-            foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Problem != ""))
-                Page.Children.Add(Text(mod.Name + " will be skipped. " + mod.Problem, "Warn", 14, 4));
+            foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Skipped != ""))
+                Page.Children.Add(Text(mod.Name + " will be skipped. " + mod.Skipped, "Warn", 14, 4));
             Heading("In the game");
             Page.Children.Add(Text("Alt+O in space: options     Alt+J: controllers     Alt+Enter: window or full screen", "Muted", 14));
         }
@@ -621,8 +621,8 @@ namespace P2Launcher
             if (mod.Description != "")
                 words.Children.Add(Text(mod.Description, mod.IsOn ? "Text" : "Muted", 13.5));
             string clash = mods.Clashes(mod);
-            if (mod.Problem != "")
-                words.Children.Add(Text("This mod will be skipped. " + mod.Problem, "Warn", 13));
+            if (mod.Skipped != "")
+                words.Children.Add(Text("This mod will be skipped. " + mod.Skipped, "Warn", 13));
             else if (clash != "")
                 words.Children.Add(Text(clash, "Warn", 13));
             Grid.SetColumn(words, 1);
@@ -644,9 +644,10 @@ namespace P2Launcher
             box.Click += (s, e) =>
             {
                 mod.IsOn = false;
-                var off = box.IsChecked == true ? mods.TurnOn(mod) : new List<Mod>();
+                string why = "";
+                var off = box.IsChecked == true ? mods.TurnOn(mod, out why) : new List<Mod>();
                 if (box.IsChecked == true && !mod.IsOn)
-                    Say(mod.Name + " stays off. " + mod.Problem, true);
+                    Say(mod.Name + " stays off. " + why, true);
                 else if (Try(mods.Save))
                     Say(off.Count > 0 ? mod.Name + " is on." + TurnedOff(off) : "Saved.");
                 else

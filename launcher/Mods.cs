@@ -20,11 +20,18 @@ namespace P2Launcher
         public List<string> Conflicts = new List<string>();
         /// <summary>Why the patch will skip this mod, or empty.</summary>
         public string Problem = "";
+        /// <summary>It is good by itself, but there is no room for it next to the mods above it.</summary>
+        public bool IsTooMuch;
+        /// <summary>Why the patch will not use this mod as things are now, or empty.</summary>
+        public string Skipped => Problem != "" ? Problem : IsOn && IsTooMuch ? "All mods together change too much. Switch off another large one." : "";
         public bool IsOn = true;
         /// <summary>False for a mod which is off, until the list is shown: only its name is known.</summary>
         public bool IsRead;
         /// <summary>Lower case, starting with "files/".</summary>
         public HashSet<string> Files = new HashSet<string>();
+        /// <summary>Unpacked sizes: of all game data, and of each picture.</summary>
+        public long GameData;
+        public Dictionary<string, long> Pictures = new Dictionary<string, long>();
         public List<string> Features = new List<string>();
     }
 
@@ -34,6 +41,8 @@ namespace P2Launcher
         static readonly string[] KnownFeatures = { "navmap-3d", "strafe", "hud" };
         static readonly string[] Programs = { "exe", "dll", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "lnk", "hta", "pif", "cpl", "sys" };
         const long MaxFile = 256L << 20, MaxUnpacked = 256L << 20;
+        /// <summary>For all mods together.</summary>
+        const long MaxGameData = 64L << 20, MaxPictures = 1L << 30;
         const int MaxEntries = 4096, MaxMods = 256, MaxInfo = 64 << 10, MaxPicture = 32 << 20, MaxPreview = 4 << 20, MaxIni = 1 << 20;
         /// <summary>mods.ini is there but cannot be read. As in the patch all mods are off then, and it is not written over.</summary>
         public bool IsUnreadable { get; private set; }
@@ -85,10 +94,80 @@ namespace P2Launcher
                 Mods.Add(Open(match, IsNumberOn(text.Substring(equals + 1)), readAll));
             }
             Mods.AddRange(found.Select(f => Open(f, !IsUnreadable, readAll)));
-            // As the patch does it: the lower one stays.
-            for (int i = Mods.Count - 1; i >= 0; i--)
-                if (Mods[i].IsOn)
-                    TurnOffRivals(Mods[i], i);
+            Settle();
+        }
+
+        /// <summary>Which mods are used, as Drop_Rivals and ModPack_Build in the patch have it. Of two rivals the lower one stays, but only
+        /// if there is room for it. The other one is switched off here. A mod without room stays on and is marked.</summary>
+        void Settle()
+        {
+            var tooMuch = new HashSet<Mod>();
+            for (; ; )
+            {
+                var winner = new Dictionary<Mod, Mod>();
+                bool takesPart(Mod m) => m.IsOn && m.Problem == "" && !tooMuch.Contains(m) && !winner.ContainsKey(m);
+                for (int i = Mods.Count - 1; i >= 0; i--)
+                    if (takesPart(Mods[i]))
+                    {
+                        Mod lower = Mods.Skip(i + 1).FirstOrDefault(m => takesPart(m) && CannotJoin(Mods[i], m));
+                        if (lower != null)
+                            winner[Mods[i]] = lower;
+                    }
+                var noRoom = NoRoom(Mods.Where(takesPart));
+                Mod loser = noRoom.FirstOrDefault(winner.ContainsValue);
+                if (loser != null)
+                {
+                    tooMuch.Add(loser);
+                    continue;
+                }
+                tooMuch.UnionWith(noRoom);
+                foreach (Mod mod in Mods)
+                    mod.IsTooMuch = tooMuch.Contains(mod);
+                foreach (Mod mod in winner.Keys)
+                    mod.IsOn = false;
+                return;
+            }
+        }
+
+        /// <summary>The mods for which there is no room, when it is given out in load order.</summary>
+        static List<Mod> NoRoom(IEnumerable<Mod> mods)
+        {
+            var none = new List<Mod>();
+            var used = new Dictionary<string, long>();
+            long data = 0, pictures = 0;
+            foreach (Mod mod in mods)
+            {
+                long more = mod.Pictures.Sum(p => p.Value - (used.TryGetValue(p.Key, out long old) ? old : 0));
+                if (data + mod.GameData > MaxGameData || pictures + more > MaxPictures)
+                {
+                    none.Add(mod);
+                    continue;
+                }
+                data += mod.GameData;
+                pictures += more;
+                foreach (var picture in mod.Pictures)
+                    used[picture.Key] = picture.Value;
+            }
+            return none;
+        }
+
+        const string TooMuchTogether = "Together with the other mods that are on it changes too much. Switch off another large one first.";
+
+        /// <summary>Puts a mod on and its rivals off, and returns those. If there is then no room for it or for one that has room now, nothing changes and it is null.</summary>
+        List<Mod> TryOn(Mod mod)
+        {
+            var before = Mods.ToDictionary(m => m, m => new { m.IsOn, m.IsTooMuch });
+            mod.IsOn = true;
+            var off = TurnOffRivals(mod);
+            Settle();
+            if (!Mods.Any(m => m.IsOn && m.IsTooMuch && (m == mod || !before[m].IsTooMuch)))
+                return off;
+            foreach (var was in before)
+            {
+                was.Key.IsOn = was.Value.IsOn;
+                was.Key.IsTooMuch = was.Value.IsTooMuch;
+            }
+            return null;
         }
 
         /// <summary>As atoi in the patch: "1", " 1 " and "2x" are on; "0", "" and "on" are off.</summary>
@@ -105,11 +184,11 @@ namespace P2Launcher
         }
 
         /// <summary>Switches off the mods which cannot be on together with this one, and returns them.</summary>
-        public List<Mod> TurnOffRivals(Mod mod, int before = int.MaxValue)
+        List<Mod> TurnOffRivals(Mod mod)
         {
             var off = new List<Mod>();
             if (mod.Problem == "")
-                off = Mods.Where((m, i) => i < before && m != mod && m.IsOn && m.Problem == "" && CannotJoin(mod, m)).ToList();
+                off = Mods.Where(m => m != mod && m.IsOn && m.Problem == "" && CannotJoin(mod, m)).ToList();
             off.ForEach(m => m.IsOn = false);
             return off;
         }
@@ -204,6 +283,10 @@ namespace P2Launcher
                 else if (name.StartsWith("files/"))
                 {
                     mod.Files.Add(name);
+                    if (Extension(name) == "png")
+                        mod.Pictures[name] = entry.Length;
+                    else
+                        mod.GameData += entry.Length;
                     string why = WrongName(name.Substring(6), entry.Length, game);
                     if (why != "")
                         wrong = Short(name) + " " + why;
@@ -427,38 +510,54 @@ namespace P2Launcher
                     File.Delete(next);
                 throw new IOException(Path.GetFileName(path) + " was not added. " + copy.Problem);
             }
+            // Tried in the list first, so that a mod for which there is no room changes nothing.
+            Load();
+            var wereOn = Mods.Where(m => m.IsOn).Select(m => m.FileName).ToList();
+            int at = Mods.FindIndex(m => m.FileName.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
+            copy.FileName = Path.GetFileName(target);
+            copy.IsOn = at < 0 || Mods[at].IsOn;
+            if (at < 0)
+                Mods.Add(copy);
+            else
+                Mods[at] = copy;
+            if (copy.IsOn && TryOn(copy) == null)
+            {
+                if (!isThere)
+                    File.Delete(next);
+                Load();
+                throw new IOException(Path.GetFileName(path) + " was not added. " + TooMuchTogether);
+            }
             if (!isThere)
                 PutInPlace(next, target);
-            var wereOn = Mods.Where(m => m.IsOn).Select(m => m.FileName).ToList();
-            Load();
-            Mod added = Mods.FirstOrDefault(m => m.FileName.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
-            if (added != null && added.IsOn)
-                TurnOffRivals(added);
             Save();
             return Mods.Where(m => !m.IsOn && wereOn.Contains(m.FileName)).ToList();
         }
 
-        /// <summary>Switches a mod on if all of it can be used, and its rivals off. Otherwise nothing changes, and "Problem" says why.</summary>
-        public List<Mod> TurnOn(Mod mod)
+        /// <summary>Switches a mod on if all of it can be used and there is room for it, and its rivals off. Otherwise nothing changes, and "why" says why.</summary>
+        public List<Mod> TurnOn(Mod mod, out string why)
         {
-            mod.Problem = Read(Path.Combine(game.ModsFolder, mod.FileName), game, true).Problem;
-            if (mod.Problem != "")
+            Mod now = Read(Path.Combine(game.ModsFolder, mod.FileName), game, true);
+            why = mod.Problem = now.Problem;
+            if (why != "")
                 return new List<Mod>();
-            mod.IsOn = true;
-            return TurnOffRivals(mod);
+            mod.GameData = now.GameData;
+            mod.Pictures = now.Pictures;
+            var off = TryOn(mod);
+            why = off == null ? TooMuchTogether : "";
+            return off ?? new List<Mod>();
         }
 
         /// <summary>What a mod does to the ones above it, and the ones below to it.</summary>
         public string Clashes(Mod mod)
         {
-            if (!mod.IsOn || mod.Problem != "")
+            if (!mod.IsOn || mod.Skipped != "")
                 return "";
             var text = new List<string>();
             int at = Mods.IndexOf(mod);
             for (int i = 0; i < Mods.Count; i++)
             {
                 Mod other = Mods[i];
-                if (i == at || !other.IsOn || other.Problem != "")
+                if (i == at || !other.IsOn || other.Skipped != "")
                     continue;
                 int same = mod.Files.Count(other.Files.Contains);
                 if (same > 0)

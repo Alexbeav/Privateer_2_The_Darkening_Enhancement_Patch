@@ -648,36 +648,106 @@ bool Load_Mod(const wstring& path, const Rules& rules, Loaded_Mod& mod, string& 
 }
 
 // Mods of the same "group", and those which name each other under "conflicts", cannot be on together. The lower one stays,
-// but only if all of it is good: a broken mod pushes nobody out.
+// but only if it is really used: one that is broken, or for which there is no room left, pushes nobody out.
+// The launcher has the same rule, in ModList.Settle.
 void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
-    vector<Json> infos(mods.size());
+    const size_t count = mods.size(), NOBODY = SIZE_MAX;
     enum : char { BAD, UNCHECKED, GOOD };
-    vector<char> state(mods.size());
-    for (size_t i = 0; i < mods.size(); i++) {
+    vector<Json> infos(count);
+    vector<char> state(count), too_much(count);
+    vector<uint64_t> game_data(count);
+    vector<map<string, uint64_t>> pictures(count);
+    vector<size_t> winner(count);               // the mod which pushes this one out
+    for (size_t i = 0; i < count; i++) {
         Mod_Zip zip;
         state[i] = zip.Open(rules.mods_dir + L"\\" + mods[i]) && zip.Read_Info(infos[i]) && Why_Not(infos[i], rules.patch_version).empty() ? UNCHECKED : BAD;
+        for (const auto& entry : zip.entries) {
+            const string name = Lower(entry.m_filename);
+            if (state[i] == BAD || entry.m_is_directory || name.compare(0, 6, "files/"))
+                continue;
+            if (Extension(name) == "png")
+                pictures[i][name] = entry.m_uncomp_size;
+            else
+                game_data[i] += entry.m_uncomp_size;
+        }
     }
     auto names = [](Json& a, Json& b) {
         const string id = Lower(b.values["id"]);
         return !id.empty() && std::any_of(a.conflicts.begin(), a.conflicts.end(), [&](const string& c) { return Lower(c) == id; });
     };
-    for (size_t i = mods.size(); i-- > 0;)
-        for (size_t k = i + 1; k < mods.size() && state[i] != BAD; k++) {
-            const string group = Lower(infos[i].values["group"]);
-            if (state[k] == BAD || !((!group.empty() && group == Lower(infos[k].values["group"])) || names(infos[i], infos[k]) || names(infos[k], infos[i])))
-                continue;
-            if (state[k] == UNCHECKED) {
-                Loaded_Mod mod;
-                string error;
-                state[k] = Load_Mod(rules.mods_dir + L"\\" + mods[k], rules, mod, error) ? GOOD : BAD;
-                if (state[k] == BAD)
-                    continue;
-            }
-            Log(false, "Mods: %s is left out because it cannot be on together with %s", Narrow(mods[i]).c_str(), Narrow(mods[k]).c_str());
-            state[i] = BAD;
-            mods[i].clear();
+    auto are_rivals = [&](size_t a, size_t b) {
+        const string group = Lower(infos[a].values["group"]);
+        return (!group.empty() && group == Lower(infos[b].values["group"])) || names(infos[a], infos[b]) || names(infos[b], infos[a]);
+    };
+    auto is_good = [&](size_t i) {
+        if (state[i] == UNCHECKED) {
+            Loaded_Mod mod;
+            string error;
+            state[i] = Load_Mod(rules.mods_dir + L"\\" + mods[i], rules, mod, error) ? GOOD : BAD;
         }
-    mods.erase(std::remove(mods.begin(), mods.end(), wstring()), mods.end());
+        return state[i] == GOOD;
+    };
+    auto takes_part = [&](size_t i) { return state[i] != BAD && !too_much[i] && winner[i] == NOBODY; };
+
+    // The first winner for which there is no room, or NOBODY. The room is given out in load order, as ModPack_Build does it.
+    auto find_too_much = [&]() {
+        uint64_t data = 0, picture_data = 0;
+        bool has_winner = false;
+        for (size_t i = 0; i < count; i++) {
+            has_winner |= winner[i] != NOBODY;
+            if (takes_part(i)) {
+                data += game_data[i];
+                for (const auto& picture : pictures[i])
+                    picture_data += picture.second;
+            }
+        }
+        if (!has_winner || (data <= MAX_GAME_DATA && picture_data <= MAX_PICTURES))
+            return NOBODY;
+        map<string, uint64_t> used;
+        data = picture_data = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (!takes_part(i) || !is_good(i))
+                continue;
+            uint64_t new_pictures = picture_data;
+            for (const auto& picture : pictures[i]) {
+                const auto old = used.find(picture.first);
+                new_pictures += picture.second - (old == used.end() ? 0 : old->second);
+            }
+            if (data + game_data[i] > MAX_GAME_DATA || new_pictures > MAX_PICTURES) {
+                if (std::find(winner.begin(), winner.end(), i) != winner.end())
+                    return i;
+                continue;
+            }
+            data += game_data[i];
+            picture_data = new_pictures;
+            for (const auto& picture : pictures[i])
+                used[picture.first] = picture.second;
+        }
+        return NOBODY;
+    };
+
+    // Each round takes one more mod out, so this ends.
+    for (;;) {
+        winner.assign(count, NOBODY);
+        for (size_t i = count; i-- > 0;)
+            for (size_t k = i + 1; k < count && takes_part(i); k++)
+                if (takes_part(k) && are_rivals(i, k) && is_good(k))
+                    winner[i] = k;
+        const size_t loser = find_too_much();
+        if (loser == NOBODY)
+            break;
+        too_much[loser] = true;
+    }
+    for (size_t i = 0; i < count; i++)
+        if (too_much[i])
+            Log(true, "Mods: skipped %s because all mods together change too much", Narrow(mods[i]).c_str());
+        else if (winner[i] != NOBODY)
+            Log(false, "Mods: %s is left out because it cannot be on together with %s", Narrow(mods[i]).c_str(), Narrow(mods[winner[i]]).c_str());
+    vector<wstring> left;
+    for (size_t i = 0; i < count; i++)
+        if (!too_much[i] && winner[i] == NOBODY)
+            left.push_back(mods[i]);
+    mods = left;
 }
 
 // mods.ini: one "file name=1" or "file name=0" line per mod, in load order. Mods it does not list are on and load last.
