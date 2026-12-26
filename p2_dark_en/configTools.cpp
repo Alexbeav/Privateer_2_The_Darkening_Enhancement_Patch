@@ -97,6 +97,11 @@ static BOOL Build_Config() {
     config_stream << "HOSTILITY=" << CONFIG_SPACE_HOSTILITY << endl;
     config_stream << "WEALTH_RAISES_ENEMIES=" << CONFIG_SPACE_WEALTH_RAISES_ENEMIES << endl;
     config_stream << "GATE_ROUTES=" << CONFIG_SPACE_GATE_ROUTES << endl;
+    config_stream << "LONG_LANDING_RANGE=" << CONFIG_SPACE_LONG_LANDING_RANGE << endl;
+    config_stream << "NEW_LANDING_VIEW=" << CONFIG_SPACE_NEW_LANDING_VIEW << endl;
+    config_stream << "SHOTS_FROM_GUNS=" << CONFIG_SPACE_SHOTS_FROM_GUNS << endl;
+    config_stream << "FAR_OBJECTS=" << CONFIG_SPACE_FAR_OBJECTS << endl;
+    config_stream << "SOFT_DEAD_ZONE=" << CONFIG_SPACE_SOFT_DEAD_ZONE << endl;
     config_stream << "MODERN_LIGHT=" << CONFIG_SPACE_MODERN_LIGHT << endl;
     config_stream << "SURFACE_MAPS=" << CONFIG_SPACE_SURFACE_MAPS << endl;
     config_stream << "ENGINE_GLOW=" << CONFIG_SPACE_ENGINE_GLOW << endl;
@@ -272,6 +277,16 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"WEALTH_RAISES_ENEMIES", val);
     val = ConfigReadInt(L"SPACE", L"GATE_ROUTES", CONFIG_SPACE_GATE_ROUTES);
     ConfigWriteInt(L"SPACE", L"GATE_ROUTES", val);
+    val = ConfigReadInt(L"SPACE", L"LONG_LANDING_RANGE", CONFIG_SPACE_LONG_LANDING_RANGE);
+    ConfigWriteInt(L"SPACE", L"LONG_LANDING_RANGE", val);
+    val = ConfigReadInt(L"SPACE", L"NEW_LANDING_VIEW", CONFIG_SPACE_NEW_LANDING_VIEW);
+    ConfigWriteInt(L"SPACE", L"NEW_LANDING_VIEW", val);
+    val = ConfigReadInt(L"SPACE", L"SHOTS_FROM_GUNS", CONFIG_SPACE_SHOTS_FROM_GUNS);
+    ConfigWriteInt(L"SPACE", L"SHOTS_FROM_GUNS", val);
+    val = ConfigReadInt(L"SPACE", L"FAR_OBJECTS", CONFIG_SPACE_FAR_OBJECTS);
+    ConfigWriteInt(L"SPACE", L"FAR_OBJECTS", val);
+    val = ConfigReadInt(L"SPACE", L"SOFT_DEAD_ZONE", CONFIG_SPACE_SOFT_DEAD_ZONE);
+    ConfigWriteInt(L"SPACE", L"SOFT_DEAD_ZONE", val);
     val = ConfigReadInt(L"SPACE", L"MODERN_LIGHT", CONFIG_SPACE_MODERN_LIGHT);
     ConfigWriteInt(L"SPACE", L"MODERN_LIGHT", val);
     val = ConfigReadInt(L"SPACE", L"SURFACE_MAPS", CONFIG_SPACE_SURFACE_MAPS);

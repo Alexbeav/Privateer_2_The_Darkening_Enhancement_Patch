@@ -13,6 +13,7 @@
 
 #include "memwrite.h"
 #include "modifications.h"
+#include "configTools.h"
 #include "Mod_Landing.h"
 
 #ifndef EFFECTS_BUILD
@@ -123,9 +124,11 @@ static void __declspec(naked) move_all_hook(void) {
 //___________________________
 void Modifications_Landing() {
 #if EFFECTS_BUILD >= 32
-    MemWrite32(0x4576A7, 0x41800000, 0x42400000);   // 16 to 48
+    if (ConfigReadInt(L"SPACE", L"LONG_LANDING_RANGE", CONFIG_SPACE_LONG_LANDING_RANGE))
+        MemWrite32(0x4576A7, 0x41800000, 0x42400000);   // 16 to 48
 #endif
 #if EFFECTS_BUILD >= 33
-    FuncReplace32(0x439A11, 0x0148BB, (DWORD)&move_all_hook);
+    if (ConfigReadInt(L"SPACE", L"NEW_LANDING_VIEW", CONFIG_SPACE_NEW_LANDING_VIEW))
+        FuncReplace32(0x439A11, 0x0148BB, (DWORD)&move_all_hook);
 #endif
 }

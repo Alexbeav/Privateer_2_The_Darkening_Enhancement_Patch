@@ -1509,6 +1509,7 @@ static int fired_slot = -1;
 struct FIRED { int slot, ship; VEC mount; bool is_turned; VEC velocity, rows[3]; };     // the last two from before aim assist
 static FIRED fired[32];
 static int fired_count = 0;
+static bool shots_from_guns = true;     // off: shots start where the game puts them
 
 static const float AIM_DEGREES[AIM_LEVELS]{ 0.0f, 2.0f, 4.0f, 8.0f };
 
@@ -1523,7 +1524,7 @@ static void __cdecl Before_Shot(const BYTE* space, int shooter, const VEC* mount
             if (is_player && aim_level != AIM_OFF)
                 fired_slot = i;
 #if EFFECTS_BUILD >= 38
-            if (fired_count < (int)(sizeof(fired) / sizeof(fired[0])))
+            if (shots_from_guns && fired_count < (int)(sizeof(fired) / sizeof(fired[0])))
                 fired[fired_count++] = { i, shooter, *mount, false };
 #endif
             return;
@@ -1945,6 +1946,7 @@ void Modifications_Effects() {
     if (aim_level < 0 || aim_level >= AIM_LEVELS)
         aim_level = AIM_OFF;
 
+    shots_from_guns = ConfigReadInt(L"SPACE", L"SHOTS_FROM_GUNS", CONFIG_SPACE_SHOTS_FROM_GUNS) != 0;
     range_mark_on = ConfigReadInt(L"SPACE", L"GUN_RANGE_MARK", CONFIG_SPACE_GUN_RANGE_MARK) != 0;
     threat_mark_on = ConfigReadInt(L"SPACE", L"THREAT_MARK", CONFIG_SPACE_THREAT_MARK) != 0;
     blasts_on = EFFECTS_BUILD >= 29 && ConfigReadInt(L"SPACE", L"NEW_EXPLOSIONS", CONFIG_SPACE_NEW_EXPLOSIONS) != 0;
@@ -1960,7 +1962,8 @@ void Modifications_Effects() {
 
 #if EFFECTS_BUILD >= 39
     // How far the main picture reaches: 5120 units instead of 1024.
-    MemWrite32(0x438CDD, 0x44800000, 0x45A00000);
+    if (ConfigReadInt(L"SPACE", L"FAR_OBJECTS", CONFIG_SPACE_FAR_OBJECTS))
+        MemWrite32(0x438CDD, 0x44800000, 0x45A00000);
 #endif
 
     FuncReplace32(0x44BED8, 0xFFFC717E, (DWORD)&draw_explosion_hook);

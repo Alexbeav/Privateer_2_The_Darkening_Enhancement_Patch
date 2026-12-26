@@ -370,18 +370,18 @@ bool Is_Form(const Bytes& data) {
     return data.size() >= 12 && !memcmp(data.data(), "FORM", 4) && Get32(data, 4) <= data.size() - 8;
 }
 
-// "1.2.3" as 1002003. A part above 999 counts as 999, or it would run into the next one.
-unsigned Version_Number(const string& text) {
-    unsigned part[3]{}, at = 0;
+// "1.2.3.4" as 1002003004. A part above 999 counts as 999, or it would run into the next one.
+uint64_t Version_Number(const string& text) {
+    unsigned part[4]{}, at = 0;
     for (char c : text) {
-        if (c == '.' && at < 2)
+        if (c == '.' && at < 3)
             at++;
         else if (c >= '0' && c <= '9')
             part[at] = (std::min)(part[at] * 10 + (c - '0'), 999u);
         else
             break;
     }
-    return part[0] * 1000000 + part[1] * 1000 + part[2];
+    return ((part[0] * 1000ull + part[1]) * 1000 + part[2]) * 1000 + part[3];
 }
 
 // What is wrong with a changed game file, or nullptr.
@@ -460,7 +460,7 @@ const char* Resolve_Name(const string& entry, const wstring& game_dir, string& k
 }
 
 // Why this patch cannot use a mod, or empty.
-string Why_Not(Json& info, unsigned patch_version) {
+string Why_Not(Json& info, uint64_t patch_version) {
     if (info.values["format"] != "1")
         return "it uses mod format " + Shown(info.values["format"]) + ", and this patch reads format 1";
     if (Version_Number(info.values["needs_patch"]) > patch_version)
@@ -572,7 +572,7 @@ private:
 
 struct Rules {
     wstring game_dir, mods_dir;
-    unsigned patch_version;
+    uint64_t patch_version;
     bool allow_unchecked;
 };
 
@@ -801,7 +801,7 @@ private:
 
 //_____________________________________________________________________________________________________________
 map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_dir, const wstring& mods_ini,
-    const wstring& cache_dir, unsigned patch_version, ModPack_Log log, MODPACK_FEATURES* features, bool allow_unchecked) {
+    const wstring& cache_dir, uint64_t patch_version, ModPack_Log log, MODPACK_FEATURES* features, bool allow_unchecked) {
 
     g_log = log;
     map<string, wstring> redirects;

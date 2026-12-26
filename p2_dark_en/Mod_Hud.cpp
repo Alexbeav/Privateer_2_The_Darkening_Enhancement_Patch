@@ -197,6 +197,8 @@ static void __cdecl Hud_Begin() {
     Read_Layout();
     is_noting = picture && is_sharp && Wide_3D_Is_Working();
     items.clear();
+    if (!is_noting)
+        frame.items.clear();    // the game's own is in the picture, so none goes over it
     is_taking = picture && (is_changed || is_noting);
     current_part = -1;
     if (!is_taking)

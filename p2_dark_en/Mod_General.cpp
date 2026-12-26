@@ -258,7 +258,7 @@ static const wchar_t* Get_Mod_File(const char* file_name) {
         wchar_t cache[32];
         swprintf_s(cache, L"\\cache-%08x", place);
         CreateDirectory((data + cache).c_str(), nullptr);
-        const unsigned version = VERSION_MAJOR * 1000000 + VERSION_MINOR * 1000 + VERSION_REVISION;
+        const uint64_t version = ((VERSION_MAJOR * 1000ull + VERSION_MINOR) * 1000 + VERSION_REVISION) * 1000 + VERSION_BUILD;
         try {
             mod_files = ModPack_Build(game, mods, data + L"\\mods.ini", data + cache, version, Log_Mods, &mod_features, ConfigReadInt(L"MODS", L"ALLOW_UNCHECKED_FILES", 0) == 1);
         }

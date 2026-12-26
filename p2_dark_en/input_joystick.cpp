@@ -24,6 +24,14 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include "input.h"
 #include "dead_zone.h"
+
+#include "configTools.h"
+
+static bool Is_Dead_Zone_Soft() {
+	static const bool is_soft = ConfigReadInt(L"SPACE", L"SOFT_DEAD_ZONE", CONFIG_SPACE_SOFT_DEAD_ZONE) != 0;
+	return is_soft;
+}
+
 #include "input_config.h"
 #include "dark.h"
 #include "memwrite.h"
@@ -714,12 +722,10 @@ void ACTION_AXIS::Set_State(double axis_val, bool ignore_space_remap_profiles) {
 		else
 			current_centred_val -= limits.centre;
 		//check deadzone from centre.
-#if !defined(EFFECTS_BUILD) || EFFECTS_BUILD >= 12
-		current_centred_val = Apply_Dead_Zone((float)current_centred_val * 2, (float)limits.dead_zone * 2) / 2;
-#else
-		if (current_centred_val < limits.dead_zone && current_centred_val > -limits.dead_zone)
+		if (Is_Dead_Zone_Soft())
+			current_centred_val = Apply_Dead_Zone((float)current_centred_val * 2, (float)limits.dead_zone * 2) / 2;
+		else if (current_centred_val < limits.dead_zone && current_centred_val > -limits.dead_zone)
 			current_centred_val = 0.0f;
-#endif
 	}
 	else {
 		//check deadzone from min and max for un-centred axes.
@@ -1672,26 +1678,19 @@ void JOYSTICKS::Update() {
 	for (auto& joysticks : joysticks)
 		joysticks->Update();
 
-#if !defined(EFFECTS_BUILD) || EFFECTS_BUILD >= 12
 	// The axes go from -0.5 to 0.5 up to here. Each level is 1/32 of the travel, as the setting's list says.
-	float f_deadzone = 1.0f / 32 * deadzone;
-	p2_joy_axes.x = Apply_Dead_Zone(p2_joy_axes.x * 2, f_deadzone);
-	p2_joy_axes.y = Apply_Dead_Zone(p2_joy_axes.y * 2, f_deadzone);
-	p2_joy_axes.r = Apply_Dead_Zone(p2_joy_axes.r * 2, f_deadzone);
-#else
-	float f_deadzone = 1.0f / 16 * deadzone;
-
-	if (p2_joy_axes.x <= f_deadzone && p2_joy_axes.x >= -f_deadzone)
-		p2_joy_axes.x = 0;
-	if (p2_joy_axes.y <= f_deadzone && p2_joy_axes.y >= -f_deadzone)
-		p2_joy_axes.y = 0;
-	if (p2_joy_axes.r <= f_deadzone && p2_joy_axes.r >= -f_deadzone)
-		p2_joy_axes.r = 0;
-
-	p2_joy_axes.x *= 2;
-	p2_joy_axes.y *= 2;
-	p2_joy_axes.r *= 2;
-#endif
+	if (Is_Dead_Zone_Soft()) {
+		const float f_deadzone = 1.0f / 32 * deadzone;
+		p2_joy_axes.x = Apply_Dead_Zone(p2_joy_axes.x * 2, f_deadzone);
+		p2_joy_axes.y = Apply_Dead_Zone(p2_joy_axes.y * 2, f_deadzone);
+		p2_joy_axes.r = Apply_Dead_Zone(p2_joy_axes.r * 2, f_deadzone);
+	}
+	else {
+		const float f_deadzone = 1.0f / 16 * deadzone;
+		p2_joy_axes.x = Cut_Dead_Zone(p2_joy_axes.x, f_deadzone) * 2;
+		p2_joy_axes.y = Cut_Dead_Zone(p2_joy_axes.y, f_deadzone) * 2;
+		p2_joy_axes.r = Cut_Dead_Zone(p2_joy_axes.r, f_deadzone) * 2;
+	}
 
 	if (p2_joy_axes.yaw_as_roll) {
 		p2_joy_axes.r = p2_joy_axes.x;
@@ -2218,9 +2217,9 @@ void LEGACY_JOY::Update() {
 	
 
 	float f_deadzone = *(float*)((BYTE*)p_p2_space_struct + SPACE_STRUCT_JOY_DEAD_ZONE);
-	p2_joy_axes.x = Apply_Dead_Zone(p2_joy_axes.x, f_deadzone);
-	p2_joy_axes.y = Apply_Dead_Zone(p2_joy_axes.y, f_deadzone);
-	p2_joy_axes.r = Apply_Dead_Zone(p2_joy_axes.r, f_deadzone);
+	p2_joy_axes.x = Is_Dead_Zone_Soft() ? Apply_Dead_Zone(p2_joy_axes.x, f_deadzone) : Cut_Dead_Zone(p2_joy_axes.x, f_deadzone);
+	p2_joy_axes.y = Is_Dead_Zone_Soft() ? Apply_Dead_Zone(p2_joy_axes.y, f_deadzone) : Cut_Dead_Zone(p2_joy_axes.y, f_deadzone);
+	p2_joy_axes.r = Is_Dead_Zone_Soft() ? Apply_Dead_Zone(p2_joy_axes.r, f_deadzone) : Cut_Dead_Zone(p2_joy_axes.r, f_deadzone);
 
 	if (p2_joy_axes.t <= f_deadzone)
 		p2_joy_axes.t = 0;
