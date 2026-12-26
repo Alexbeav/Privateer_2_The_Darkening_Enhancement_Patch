@@ -565,6 +565,11 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     rt_display2->Display(pd3d_PS_Brightness_Tex_32);
 
     HRESULT hr = g_d3dSwapChain->Present(1, 0);
+#ifdef TEST_DEVICE_LOST
+    static int pictures = 0;
+    if (++pictures % 200 == 0)
+        hr = DXGI_ERROR_DEVICE_REMOVED;
+#endif
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             Debug_Info_Error("Present: the graphics device is lost: %X", g_d3dDevice->GetDeviceRemovedReason());
