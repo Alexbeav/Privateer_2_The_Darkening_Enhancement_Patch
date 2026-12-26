@@ -36,13 +36,13 @@ void Modifications_Mouse();
 void SetWindowActivation(BOOL isActive);
 
 void P2_Active_App(BOOL activate);
+void P2_Active_App_Now();
 
 
 void Fade(BOOL out, BOOL instant);
 
 
 extern HMODULE hinst_DARK;
-extern BOOL wait_joy_config;//Pause space while configuring controllers.
 extern LARGE_INTEGER Frequency;
 
 extern UINT midi_device_id;

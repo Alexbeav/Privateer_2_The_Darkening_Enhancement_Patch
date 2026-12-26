@@ -49,9 +49,18 @@ using Microsoft::WRL::ComPtr;
 #include "shaders\compiled_h\PS_Greyscale_Tex_32.h"
 #include "shaders\compiled_h\PS_Brightness_Tex_32.h"
 #include "shaders\compiled_h\PS_Basic_Tex_8_scan_lines.h"
+#include "GamePause.h"
 
-//disable display while resizing.
-bool is_resizing = false;
+// Films show their pictures from their own threads. Whoever draws, or changes the surfaces, holds this.
+static CRITICAL_SECTION display_lock;
+static const bool is_display_lock_made = (InitializeCriticalSection(&display_lock), true);
+
+DISPLAY_LOCK::DISPLAY_LOCK() {
+    EnterCriticalSection(&display_lock);
+}
+DISPLAY_LOCK::~DISPLAY_LOCK() {
+    LeaveCriticalSection(&display_lock);
+}
 
 //Direct3D device and swap chain.
 ID3D11Device* g_d3dDevice = nullptr;
@@ -323,6 +332,9 @@ static void Surfaces_Resize(UINT width, UINT height) {
     if (surface_movieTGV)
         surface_movieTGV->ScaleTo((float)width, (float)height);
 
+    if (pMovie_vlc)
+        pMovie_vlc->SetScale();
+
     if (surface_space2D)
         surface_space2D->ScaleTo((float)width, (float)height);
     
@@ -397,9 +409,9 @@ RenderTarget* surface_nav_map = nullptr;
 
 //________________________________________________
 void Display_Dx_Present(PRESENT_TYPE present_type) {
-    if (is_resizing)
-        return;
-    if (!g_d3dDeviceContext)
+    Pause_Point();      // before anything is in use
+    DISPLAY_LOCK lock;
+    if (!g_d3dDeviceContext || !g_d3dRenderTargetView)
         return;
 
     last_present_type = present_type;
@@ -823,6 +835,8 @@ void Shader_Main_Destroy() {
 
 //_______________________
 void Display_Dx_Destroy() {
+
+    DISPLAY_LOCK lock;
 
     Space3D_Destroy();
     Palette_Destroy();
@@ -1253,6 +1267,8 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
 //_____________________________________________
 BOOL Display_Dx_Resize(UINT width, UINT height) {
 
+    DISPLAY_LOCK lock;
+
     if (g_d3dDevice == nullptr) {
         return FALSE;
     }
@@ -1262,11 +1278,14 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
         return FALSE;
     }
 
-    is_resizing = true;
+    clientWidth = width;
+    clientHeight = height;
 
     g_d3dDeviceContext->OMSetRenderTargets(0, 0, 0);
     //Release all outstanding references to its back buffers.
-    g_d3dRenderTargetView->Release();
+    if (g_d3dRenderTargetView)
+        g_d3dRenderTargetView->Release();
+    g_d3dRenderTargetView = nullptr;
 
     HRESULT hr;
     //Preserve the existing number of buffers in the swap chain and format.
@@ -1287,7 +1306,8 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
         Debug_Info_Critical_Error("Display_Dx_Resize - Failed pBuffer");
     if (hr != S_OK)
         Debug_Info_Critical_Error("Display_Dx_Resize - Failed CreateRenderTargetView");
-    pBuffer->Release();
+    if (pBuffer)
+        pBuffer->Release();
 
     //Resize the stencil buffer
     if (g_d3dDepthStencilBuffer != nullptr) {
@@ -1329,7 +1349,6 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
     Surfaces_Resize(width, height);
     RenderTargets_Destroy();
 
-    is_resizing = false;
     return TRUE;
 }
 

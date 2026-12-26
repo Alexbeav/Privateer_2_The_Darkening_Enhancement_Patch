@@ -28,6 +28,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "Display_DX11.h"
 #include "input.h"
 #include "libvlc_Movies.h"
+#include "GamePause.h"
 
 
 ///ddraw dummy structures, for the basic requirements here.-----------------------------------
@@ -87,6 +88,7 @@ static HRESULT __stdcall Movie_Create_Surface_1(LPDDSURFACEDESC lp_desc, DrawSur
         projected_height += projected_height;
     }
 
+    DISPLAY_LOCK lock;
     if (!surface_movieTGV || surface_movieTGV->GetWidth() != projected_width || surface_movieTGV->GetHeight() != projected_height) {
         if (surface_movieTGV)
             delete surface_movieTGV;
@@ -192,7 +194,10 @@ static HRESULT __stdcall Movie_Unlock_Surface_1(LPVOID) {
         return S_FALSE;
 
 
+    DISPLAY_LOCK lock;
     movie_tgv_1->Unlock();
+    if (!surface_movieTGV)      // the game is closing
+        return S_FALSE;
 
     ID3D11DepthStencilView* depthStencilView = GetDepthStencilView();
     surface_movieTGV->ClearRenderTarget(depthStencilView);
@@ -308,6 +313,7 @@ static BOOL Play_Movie(const char* tgv_path, BOOL clear_on_start, BOOL fade_out)
 
     if (pMovie_vlc)
         delete pMovie_vlc;
+    pMovie_vlc = nullptr;
 
     pMovie_vlc = new LibVlc_Movie(hd_movie_path.c_str());
 
@@ -323,6 +329,7 @@ static BOOL Play_Movie(const char* tgv_path, BOOL clear_on_start, BOOL fade_out)
         play_successfull = TRUE;
         while (!exit_flag) {
 
+            Pause_Point();
             escape_flag = Get_Key_State(VK_ESCAPE, 0x8, 0x10);
 
             if (mouse_double_click_left)

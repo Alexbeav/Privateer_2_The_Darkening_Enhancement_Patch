@@ -241,6 +241,7 @@ BOOL __cdecl NavMap_Show(BYTE* space) {
             }
             if (!surface || surface->GetWidth() != clientWidth || surface->GetHeight() != clientHeight) {
                 delete surface;
+                surface = nullptr;      // "new" can fail
                 surface = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
             }
             QueryPerformanceCounter(&now);

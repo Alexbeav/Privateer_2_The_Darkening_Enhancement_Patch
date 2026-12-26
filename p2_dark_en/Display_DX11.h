@@ -251,10 +251,10 @@ protected:
             lpd3dConstantBuffers = nullptr;
         }
     };
-    UINT ByteWidth;
-    UINT numConstantBuffers;
-    bool isUpdatedOften;
-    ID3D11Buffer** lpd3dConstantBuffers;
+    UINT ByteWidth = 0;
+    UINT numConstantBuffers = 0;
+    bool isUpdatedOften = false;
+    ID3D11Buffer** lpd3dConstantBuffers = nullptr;
 private:
 };
 
@@ -1155,6 +1155,16 @@ private:
 
 
 
+// Held by a thread while it draws or replaces surfaces.
+class DISPLAY_LOCK {
+public:
+    DISPLAY_LOCK();
+    ~DISPLAY_LOCK();
+    DISPLAY_LOCK(const DISPLAY_LOCK&) = delete;
+    DISPLAY_LOCK& operator=(const DISPLAY_LOCK&) = delete;
+};
+
+
 class DrawSurface8_RT : public RenderTarget {
 public:
     DrawSurface8_RT(float inX, float inY, DWORD inWidth, DWORD inHeight, DWORD in_colour_bits, DWORD in_bgColour, bool has_mask, BYTE pal_mask_offset) :
@@ -1171,6 +1181,7 @@ public:
         return staging->Lock(lpSurface, p_lPitch);
     }
     HRESULT Unlock() {
+        DISPLAY_LOCK lock;
         HRESULT result = staging->Unlock();
 
         ID3D11DepthStencilView* p_depthStencilView = GetDepthStencilView();
@@ -1183,6 +1194,7 @@ public:
         return result;
     };
     void Redraw_Staging() {
+        DISPLAY_LOCK lock;
         ID3D11DepthStencilView* p_depthStencilView = GetDepthStencilView();
         ClearRenderTarget(p_depthStencilView);
         SetRenderTarget(p_depthStencilView);

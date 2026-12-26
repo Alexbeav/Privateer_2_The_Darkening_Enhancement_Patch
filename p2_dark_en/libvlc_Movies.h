@@ -242,6 +242,7 @@ private:
     uint32_t format(char* chroma, uint32_t* width, uint32_t* height, uint32_t* p_pitch, uint32_t* lines) {
         memcpy(chroma, "BGRA", 4);
         Debug_Info_Movie("LibVlc_Movie: setVideoFormatCallbacks w:%d, h:%d", *width, *height);
+        DISPLAY_LOCK display_lock;
         if (!surface || *width != surface->GetWidth() || *height < surface->GetHeight() || surface->GetPixelWidth() != 4) {
             if (surface)
                 delete surface;

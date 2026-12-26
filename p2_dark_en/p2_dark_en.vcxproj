@@ -236,6 +236,7 @@
     <ClCompile Include="SurfaceMaps.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="GamePause.cpp" />
     <ClCompile Include="GameDataCheck.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

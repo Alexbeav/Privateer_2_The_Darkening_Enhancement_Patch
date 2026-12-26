@@ -33,6 +33,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "Mod_Wide.h"
 #include "Mod_NavMap.h"
 #include "Mod_Smooth.h"
+#include "GamePause.h"
 
 #define WIN_MODE_STYLE  WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 
@@ -374,11 +375,8 @@ static void Window_Resized() {
     RECT clientRect;
     GetClientRect(*p_p2_hWinMain, &clientRect);
 
-    //Get the window client width and height.
-    clientWidth = clientRect.right - clientRect.left;
-    clientHeight = clientRect.bottom - clientRect.top;
-
-    Display_Dx_Resize(clientWidth, clientHeight);
+    // The game may be drawing now, so it changes its surfaces itself.
+    Pause_Resize(clientRect.right - clientRect.left, clientRect.bottom - clientRect.top);
 
     if (is_cursor_clipped) {
         //Debug_Info("Window_Resized - is_cursor_clipped");
@@ -431,12 +429,14 @@ static void Toggle_WindowMode(HWND hwnd) {
         SetWindowPos(hwnd, is_borderless ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
         ShowWindow(hwnd, SW_MAXIMIZE);
     }
-    Display_Dx_Present();
 }
 
 
-void P2_Active_App(BOOL activate);
+void P2_Active_App_Now();
 static bool is_asking_to_quit = false;
+static const UINT WM_P2_CLOSE = WM_APP + 0x50;      // the game's thread has stopped, for good
+static const UINT_PTR CLOSE_TIMER = 0x5032;
+static const UINT CLOSE_TIMEOUT = 10000;
 
 // For Alt+F4 and for closing the window. The game itself waits while the question is open.
 //_______________________________
@@ -445,85 +445,126 @@ static void Ask_To_Quit(HWND hwnd) {
     if (is_asking_to_quit || hWin_Config_Control)
         return;
     is_asking_to_quit = true;
-    P2_Active_App(FALSE);
+    Pause_Set(PAUSE_QUESTION, true);
     ClipCursor(nullptr);
     is_cursor_clipped = false;
     ShowCursor(TRUE);
     const bool quit = MessageBoxW(hwnd, L"Quit Privateer 2?\n\nAnything since your last save is lost.", L"Privateer 2", MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDOK;
     ShowCursor(FALSE);
-    P2_Active_App(TRUE);
     if (quit) {
-        // The game may have been writing a saved game when it was stopped. Let it finish.
+        // The game stops at its next pause point, which it does not reach while it writes a saved game. Then WM_P2_CLOSE comes.
         ShowWindow(hwnd, SW_HIDE);
-        Sleep(500);
-        Debug_Info("Closed by the player");
-        TerminateProcess(GetCurrentProcess(), 0);
+        Debug_Info("Closing, asked for by the player");
+        Pause_Close();
+        SetTimer(hwnd, CLOSE_TIMER, CLOSE_TIMEOUT, nullptr);
+        return;
     }
+    P2_Active_App_Now();
+    Pause_Set(PAUSE_QUESTION, false);
     memset(p2_keyboard_state_main, 0, 256);
     is_asking_to_quit = false;
 }
 
 
-//_______________________________
-void P2_Active_App(BOOL activate) {
-    if (activate == FALSE) {
-        Debug_Info("P2_Active_App Deactivate");
-        *p_p2_is_app_active = FALSE;
+// The game has not reached a pause point for a long time: it loads something large, or it hangs.
+//____________________________________
+static void Close_Not_Answered(HWND hwnd) {
 
-        if (*p_p2_hThread_main != nullptr)
-            SuspendThread(*p_p2_hThread_main);
+    KillTimer(hwnd, CLOSE_TIMER);
+    if (MessageBoxW(hwnd, L"Privateer 2 does not answer. End it anyway?\n\nIf it is saving a game now, that saved game can be damaged.", L"Privateer 2",
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDYES) {
+        Debug_Info_Error("Ended by the player while the game did not answer");
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    SetTimer(hwnd, CLOSE_TIMER, CLOSE_TIMEOUT, nullptr);
+}
 
+
+// The four below are called by the game's thread.
+//____________________________________________________
+static void Game_Resize(unsigned width, unsigned height) {
+    Display_Dx_Resize(width, height);
+}
+
+
+//_______________________
+static void Game_Redraw() {
+    Display_Dx_Present();
+}
+
+
+//____________________________
+static void Game_Sound(bool on) {
+
+    Debug_Info(on ? "The game continues" : "The game pauses");
+    if (!on) {
         if (*pp_p2_wail32_sample_handle)
             p2_wail32_sample_suspend();
         if (*pp_p2_wail32_midi_sequence_handle)
             p2_wail32_midi_sequence_suspend();
-
-        if (*p_p2_movie_flag_unk != 2)
-            return;
-
-        if (!*p_p2_is_app_movie_suspended)
-            return;
+        if (pMovie_vlc)
+            pMovie_vlc->Pause(true);
+        return;
+    }
+    if (*pp_p2_wail32_sample_handle)
+        p2_wail32_sample_resume();
+    if (*pp_p2_wail32_midi_sequence_handle)
+        p2_wail32_midi_sequence_resume();
+    if (*p_p2_is_app_movie_suspended && *pp_p2_movie_active_flag) {
         p2_movie_active(*pp_p2_movie_active_flag);
-        *p_p2_is_app_movie_suspended = TRUE;
+        *p_p2_is_app_movie_suspended = FALSE;
+    }
+    if (pMovie_vlc)
+        pMovie_vlc->Pause(false);
+}
 
+
+//________________________
+static void Game_Closing() {
+    delete pMovie_vlc;
+    pMovie_vlc = nullptr;
+    PostMessageW(*p_p2_hWinMain, WM_P2_CLOSE, 0, 0);
+}
+
+
+//_______________________________________________
+static void __declspec(naked) game_thread_start() {
+    __asm {
+        pushad
+        call Pause_Game_Thread
+        popad
+        ret
+    }
+}
+
+
+//_______________________________
+void P2_Active_App(BOOL activate) {
+
+    Debug_Info(activate ? "P2_Active_App Activate" : "P2_Active_App Deactivate");
+    *p_p2_is_app_active = activate != FALSE;
+    Pause_Set(PAUSE_INACTIVE, !activate);
+    if (!activate) {
         if (is_cursor_clipped) {
             ClipCursor(nullptr);
             is_cursor_clipped = false;
-            //Debug_Info("WM_ACTIVATEAPP false, Mouse Cursor Un-Clipped");
         }
-
-        if (pMovie_vlc)
-            pMovie_vlc->Pause(true);
+        return;
     }
-    else {
-        Debug_Info("P2_Active_App Activate");
-        *p_p2_is_app_active = TRUE;
+    if (*p_p2_cursor)
+        SetCursor(*p_p2_cursor);
+    if (is_cursor_clipped)
+        ClipMouseCursor();
+}
 
-        if (*pp_p2_wail32_sample_handle)
-            p2_wail32_sample_resume();
-        if (*pp_p2_wail32_midi_sequence_handle)
-            p2_wail32_midi_sequence_resume();
 
-        if (*p_p2_hThread_main != nullptr)
-            ResumeThread(*p_p2_hThread_main);
+// After one of the game's own windows, while which WM_ACTIVATEAPP is not used.
+//_______________________
+void P2_Active_App_Now() {
 
-        if (*p_p2_is_app_movie_suspended) {
-            if (*pp_p2_movie_active_flag) {
-                p2_movie_active(*pp_p2_movie_active_flag);
-
-                *p_p2_is_app_movie_suspended = FALSE;
-            }
-        }
-        if (*p_p2_cursor)
-            SetCursor(*p_p2_cursor);
-        if (is_cursor_clipped) {
-            if (ClipMouseCursor()) {
-                //Debug_Info("WM_ACTIVATEAPP Mouse Cursor Clipped");
-            }
-        }
-        if (pMovie_vlc)
-            pMovie_vlc->Pause(false);
-    }
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    P2_Active_App(process == GetCurrentProcessId());
 }
 
 
@@ -715,9 +756,6 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
             if ((lParam & (1 << 29)) != 0) { //if ALT key is down.
 
                 if (wParam == VK_RETURN) {
-                    if (pMovie_vlc)
-                        pMovie_vlc->Pause(true);
-
                     Toggle_WindowMode(hwnd);
                     return 0;
                 }
@@ -761,11 +799,6 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
         case SC_SCREENSAVE:
         case SC_MONITORPOWER:
             return 0;
-            break;
-        case SC_MAXIMIZE:
-        case SC_RESTORE:
-            if (pMovie_vlc)
-                pMovie_vlc->Pause(true);
             break;
         default:
             break;
@@ -841,11 +874,6 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
             if (!(winpos->flags & (SWP_NOSIZE))) {
                 //Debug_Info("WM_WINDOWPOSCHANGED is_in_sizemove");
                 Window_Resized();
-                if (pMovie_vlc) {
-                    pMovie_vlc->Pause(false);
-                    pMovie_vlc->SetScale();
-                }
-
             }
             SetWindowTitle(hwnd, L"");
         }
@@ -855,20 +883,12 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
     case WM_ENTERSIZEMOVE:
         //Debug_Info("WM_ENTERSIZEMOVE");
         is_in_sizemove = true;
-        if (pMovie_vlc)
-            pMovie_vlc->Pause(true);
-
         return 0;
 
     case WM_EXITSIZEMOVE:
         //Debug_Info("WM_EXITSIZEMOVE");
         is_in_sizemove = false;
         Window_Resized();
-        if (pMovie_vlc) {
-            pMovie_vlc->Pause(false);
-            pMovie_vlc->SetScale();
-        }
- 
         SetWindowTitle(hwnd, L"");
         return 0;
 
@@ -876,6 +896,18 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
         Debug_Info("WM_CLOSE");
         Ask_To_Quit(hwnd);
         return 0;
+    case WM_P2_CLOSE:
+        // As the original does when its window closes: the message loop ends, and with it the program.
+        KillTimer(hwnd, CLOSE_TIMER);
+        Debug_Info("Closed by the player");
+        *p_p2_game_exit_flag = 1;
+        return 0;
+    case WM_TIMER:
+        if (wParam == CLOSE_TIMER) {
+            Close_Not_Answered(hwnd);
+            return 0;
+        }
+        break;
     case WM_DESTROY:
         // Clean up window-specific data objects. 
         Display_Exit();
@@ -887,64 +919,8 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
         SetWindowActivation(wParam);
         if (hWin_Config_Control || is_asking_to_quit)
             return 0;
-        if (wParam == FALSE) {
-            Debug_Info("WM_ACTIVATEAPP false");
-            *p_p2_is_app_active = FALSE;
-
-            if (*p_p2_hThread_main != nullptr)
-                SuspendThread(*p_p2_hThread_main);
-
-            if (*pp_p2_wail32_sample_handle)
-                p2_wail32_sample_suspend();
-            if (*pp_p2_wail32_midi_sequence_handle)
-                p2_wail32_midi_sequence_suspend();
-
-            if (*p_p2_movie_flag_unk != 2)
-                break;
-
-            if (!*p_p2_is_app_movie_suspended)
-                break;
-            p2_movie_active(*pp_p2_movie_active_flag);
-            *p_p2_is_app_movie_suspended = TRUE;
-
-            if (is_cursor_clipped) {
-                ClipCursor(nullptr);
-                is_cursor_clipped = false;
-                //Debug_Info("WM_ACTIVATEAPP false, Mouse Cursor Un-Clipped");
-            }
-
-            if (pMovie_vlc)
-                pMovie_vlc->Pause(true);
-        }
-        else {
-            Debug_Info("WM_ACTIVATEAPP true");
-            *p_p2_is_app_active = TRUE;
-
-            if (*pp_p2_wail32_sample_handle)
-                p2_wail32_sample_resume();
-            if (*pp_p2_wail32_midi_sequence_handle)
-                p2_wail32_midi_sequence_resume();
-
-            if (*p_p2_hThread_main != nullptr)
-                ResumeThread(*p_p2_hThread_main);
-
-            if (*p_p2_is_app_movie_suspended) {
-                if (*pp_p2_movie_active_flag) {
-                    p2_movie_active(*pp_p2_movie_active_flag);
-
-                    *p_p2_is_app_movie_suspended = FALSE;
-                }
-            }
-            if (*p_p2_cursor)
-                SetCursor(*p_p2_cursor);
-            if (is_cursor_clipped) {
-                if (ClipMouseCursor()) {
-                    //Debug_Info("WM_ACTIVATEAPP Mouse Cursor Clipped");
-                }
-            }
-            if (pMovie_vlc)
-                pMovie_vlc->Pause(false);
-            
+        P2_Active_App(wParam != FALSE);
+        if (wParam != FALSE) {
             //clear keyboard on re-activation.
             memset(p2_keyboard_state_main, 0, 256);
 
@@ -968,6 +944,8 @@ static LRESULT CALLBACK WinProc_Main(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
 
 //______________________________________
 static void Wait_Vblank_Cycles(LONG num) {
+
+        Pause_Point();
 
         Multimedia_Wait(f_cycle_Hz_GUI/num);
 }
@@ -1106,6 +1084,7 @@ static void __declspec(naked) clear_main_surface(void) {
 //_______________________
 static void Wait_Vblank() {
 
+    Pause_Point();
     Debug_Info("Wait_Vblank");
 }
 
@@ -1702,8 +1681,7 @@ static void Main_Space_Surface_Unlock_Display() {
 
     surface_space2D->Unlock();
 
-    while (wait_joy_config)
-        Sleep(0);
+    Pause_Point();
 
     Multimedia_Wait(f_cycle_Hz_Space);
     Display_Dx_Present(PRESENT_TYPE::space);
@@ -1803,8 +1781,7 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
         Wide_Clear_All();
     }
 
-    while (wait_joy_config)
-        Sleep(0);
+    Pause_Point();
     if (!with_normal)
         return;
     if (smooth)
@@ -2119,6 +2096,10 @@ void Modifications_Display() {
     MemWrite32(0x46AD5A, CS_VREDRAW | CS_HREDRAW | CS_DBLCLKS, CS_VREDRAW | CS_HREDRAW | CS_DBLCLKS | CS_NOCLOSE);
 
     //replace WinProc function
+    Pause_Setup({ Game_Resize, Game_Redraw, Game_Sound, Game_Closing });
+    // The first call in the game's own thread, to a routine which does nothing.
+    FuncReplace32(0x41CEB6, 0x04DE2E, (DWORD)&game_thread_start);
+
     MemWrite8(0x46A8E8, 0x53, 0xE9);
     FuncWrite32(0x46A8E9, 0x81555756, (DWORD)&WinProc_Main);
 

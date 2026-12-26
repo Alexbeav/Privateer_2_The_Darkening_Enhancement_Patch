@@ -28,6 +28,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "dark.h"
 #include "modifications.h"
 #include "configTools.h"
+#include "GamePause.h"
 
 using namespace winrt;
 using namespace Windows::Gaming::Input;
@@ -44,7 +45,6 @@ HWND hWin_Config_Keys1 = nullptr;
 HWND hWin_Config_Keys2 = nullptr;
 
 
-BOOL wait_joy_config = FALSE;
 
 BOOL joyList_Updated = 0;
 
@@ -5261,18 +5261,20 @@ static HWND JoyConfig_Create(HWND hwnd, HINSTANCE hinstance) {
 //___________________
 BOOL JoyConfig_Main() {
 
-	wait_joy_config = TRUE;
-	Sleep(100);
+	Pause_Set(PAUSE_JOYSTICK, true);
+	if (!Pause_Wait(2000)) {	// it loads something, or waits for a film
+		Pause_Set(PAUSE_JOYSTICK, false);
+		return FALSE;
+	}
 	PROFILE_TYPE saved_pro_type = current_pro_type;
 	current_pro_type = PROFILE_TYPE::Space;
 
 	if (!JoyConfig_Create(*p_p2_hWinMain, phinstDLL)) {
 		current_pro_type = saved_pro_type;
-		wait_joy_config = FALSE;
+		Pause_Set(PAUSE_JOYSTICK, false);
 		return FALSE;
 	}
 
-	P2_Active_App(FALSE);
 	ShowCursor(TRUE);
 
 	while (hWin_Config_Control != nullptr) {
@@ -5311,10 +5313,10 @@ BOOL JoyConfig_Main() {
 	current_switchArray = nullptr;
 
 	ShowCursor(FALSE);
-	P2_Active_App(TRUE);
+	P2_Active_App_Now();
 
 	current_pro_type = saved_pro_type;
-	wait_joy_config = FALSE;
+	Pause_Set(PAUSE_JOYSTICK, false);
 	//clear keyboard state
 	memset(p2_keyboard_state_main, 0, 256);
 
