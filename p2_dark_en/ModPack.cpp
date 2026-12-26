@@ -916,6 +916,7 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
         const auto whole = files.find(name);
         const auto parts = archives.find(name);
         const bool is_models = name == MODELS, is_textures = name == TEXTURES;
+        std::set<string> new_textures;
         Bytes out;
         if (parts == archives.end() && !is_models && !is_textures)
             out = std::move(whole->second.data);
@@ -969,11 +970,15 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
             }
             if (is_textures)
                 for (const Member& member : members)
-                    textures.insert(Lower(member.name));
+                    new_textures.insert(Lower(member.name));
         }
         wstring path;
-        if (cache.Write(name, out, path))
+        if (cache.Write(name, out, path)) {
             redirects[name] = path;
+            // Only now can a model count on them. If they were not written, the game has its own.
+            if (is_textures)
+                textures = std::move(new_textures);
+        }
         else
             Log(true, "Mods: cannot write %s, so the original is used", Narrow(path).c_str());
     }
