@@ -42,11 +42,13 @@
 #define KEPT_MATERIALS 100
 #define KEPT_TEXTURES 4
 #define SIMPLEST_MODEL "box_d1.iff"
+// The box takes about 1 KB while it loads. It may use what is otherwise kept free, but not more than there is.
+#define BOX_MEMORY 0x1000
 
 static void* p_load_model = (void*)0x449C9C;
 
 struct MODEL_NEED {
-    bool is_known = false;
+    bool is_known = false;              // only then the numbers mean anything
     DWORD memory = 0, largest = 0;      // all of it, and the largest single piece
     int materials = 0;
     std::vector<std::string> textures;
@@ -135,6 +137,10 @@ public:
         }
     }
 
+    bool Is_Open() const {
+        return !places.empty();
+    }
+
     std::vector<BYTE> Read(const std::string& name, DWORD most) const {
         std::vector<BYTE> data;
         const auto place = places.find(name);
@@ -156,19 +162,23 @@ private:
 };
 
 
-// How much a model takes. The numbers per point, surface and material are above what all 308 models of the game and of
+// How much a model takes. What cannot be worked out now is not remembered, so it is tried again the next time. The numbers per point, surface and material are above what all 308 models of the game and of
 // the ship and station mods took when measured (tests/models_test.cpp, "sizes").
 //____________________________________________________________
-static const MODEL_NEED& Get_Need(const std::string& file) {
+static MODEL_NEED Get_Need(const std::string& file) {
     static std::map<std::string, MODEL_NEED> needs;
-    static const Archive models("SPACEGEO.IFF"), pictures("SPACETEX.IFF");
+    static std::unique_ptr<const Archive> models, pictures;
     const auto known = needs.find(file);
     if (known != needs.end())
         return known->second;
+    if (!models || !models->Is_Open())
+        models = std::make_unique<Archive>("SPACEGEO.IFF");
+    if (!pictures || !pictures->Is_Open())
+        pictures = std::make_unique<Archive>("SPACETEX.IFF");
 
     MODEL_NEED need;
     MODEL_INFO info;
-    const std::vector<BYTE> data = models.Read(file, 16u << 20);
+    const std::vector<BYTE> data = models->Read(file, 16u << 20);
     if (!data.empty() && !Check_Model(data.data(), data.size(), info)) {
         need.is_known = true;
         const DWORD points = info.vertices * 110, surfaces = info.faces * 162;
@@ -178,20 +188,30 @@ static const MODEL_NEED& Get_Need(const std::string& file) {
         need.textures = info.textures;
         for (const std::string& name : info.textures) {
             // Width and height are 6 and 8 bytes into the first part.
-            const std::vector<BYTE> head = pictures.Read(name + ".iff", 34);
-            const DWORD size = head.size() < 34 ? 0x40000 : (head[26] | head[27] << 8) * (head[28] | head[29] << 8) + 400;
+            const std::vector<BYTE> head = pictures->Read(name + ".iff", 34);
+            if (head.size() < 34)
+                return MODEL_NEED();
+            const DWORD size = (head[26] | head[27] << 8) * (head[28] | head[29] << 8) + 400;
             need.memory += size;
             need.largest = max(need.largest, size);
         }
     }
-    return needs.emplace(file, need).first->second;
+    if (need.is_known)
+        needs.emplace(file, need);
+    return need;
 }
 
 
-// With "wanted" there is room to spare afterwards, without it there is just enough.
+// What is left afterwards.
+enum class ROOM { to_spare, enough, any };
+
+// False for a model whose need is not known. Takes no memory itself.
 //____________________________________________________________
-static bool Has_Room(const BYTE* space, const MODEL_NEED& need, bool wanted) {
-    const int kept_memory = wanted ? WANTED_MEMORY : KEPT_MEMORY, kept_materials = wanted ? WANTED_MATERIALS : KEPT_MATERIALS, kept_textures = wanted ? WANTED_TEXTURES : KEPT_TEXTURES;
+static bool Has_Room(const BYTE* space, const MODEL_NEED& need, ROOM room) {
+    if (!need.is_known)
+        return false;
+    const bool wanted = room == ROOM::to_spare, any = room == ROOM::any;
+    const int kept_memory = wanted ? WANTED_MEMORY : any ? BOX_MEMORY : KEPT_MEMORY, kept_materials = wanted ? WANTED_MATERIALS : any ? 0 : KEPT_MATERIALS, kept_textures = wanted ? WANTED_TEXTURES : any ? 0 : KEPT_TEXTURES;
     int textures = 0;
     for (const std::string& name : need.textures) {
         bool is_loaded = false;
@@ -209,7 +229,7 @@ static bool Has_Room(const BYTE* space, const MODEL_NEED& need, bool wanted) {
 
 //____________________________________________________________
 static void Make_Room(BYTE* space, const MODEL_NEED& need) {
-    for (int number = 0; number < MODEL_NUMBERS && !Has_Room(space, need, true); number++) {
+    for (int number = 0; number < MODEL_NUMBERS && !Has_Room(space, need, ROOM::to_spare); number++) {
         const short* users = (const short*)(space + SPACE_MODEL_USERS + number * 14);
         bool is_loaded = false, is_used = false;
         for (int size = 0; size < MODEL_SIZES; size++) {
@@ -222,7 +242,11 @@ static void Make_Room(BYTE* space, const MODEL_NEED& need) {
 }
 
 
-// The file to load: the one the game asked for, or a simpler one if there is no room for it.
+// The need of the simplest model, worked out while there is memory for that.
+static MODEL_NEED box_need;
+
+
+// The file to load: the one the game asked for, or a simpler one if there is no room for it. Null if neither is sure to fit.
 //____________________________________________________________
 static const char* Choose_File(BYTE* space, const char* file) {
     auto lower = [](std::string name) {
@@ -230,10 +254,14 @@ static const char* Choose_File(BYTE* space, const char* file) {
             c = (char)tolower((BYTE)c);
         return name;
     };
-    const MODEL_NEED& need = Get_Need(lower(file));
-    Make_Room(space, need);
-    // A file that cannot be read here is left to the game, which has its own message for it.
-    if (!need.is_known || Has_Room(space, need, false))
+    if (!box_need.is_known)
+        box_need = Get_Need(SIMPLEST_MODEL);
+    const MODEL_NEED need = Get_Need(lower(file));
+    if (need.is_known)
+        Make_Room(space, need);
+    else
+        Debug_Info_Error("Models: what %s needs cannot be worked out", file);
+    if (Has_Room(space, need, ROOM::enough))
         return file;
 
     const char* const* files = (const char* const*)MODEL_FILES;
@@ -242,14 +270,26 @@ static const char* Choose_File(BYTE* space, const char* file) {
             if (files[number * 8 + size] == file)
                 for (int simpler = size + 1; simpler < *(const int*)(files + number * 8 + 6) && simpler < MODEL_SIZES; simpler++) {
                     const char* other = files[number * 8 + simpler];
-                    if (other && Has_Room(space, Get_Need(lower(other)), false)) {
+                    if (other && Has_Room(space, Get_Need(lower(other)), ROOM::enough)) {
                         Debug_Info_Error("Models: no room for %s, so %s is shown", file, other);
                         return other;
                     }
                 }
-    // This one takes a single material and hardly any memory, so it may use what is otherwise kept free.
-    const bool has_place = Count_Free((const void* const*)(space + SPACE_MATERIALS), MATERIALS) > 0 && Free_Memory() >= 0x4000 && Largest_Free() >= 0x1000;
-    if (has_place && Get_Need(SIMPLEST_MODEL).is_known) {
+    return nullptr;
+}
+
+
+//____________________________________________________________
+static const char* __cdecl Choose_File_Safe(BYTE* space, const char* file) {
+    try {
+        if (const char* chosen = Choose_File(space, file))
+            return chosen;
+    }
+    catch (const std::exception&) {
+        // No memory outside the game's own to work it out with. The box needs none for that.
+    }
+    // A mod may have changed the box, so its real need counts too.
+    if (Has_Room(space, box_need, ROOM::any)) {
         Debug_Info_Error("Models: no room for %s, so it is not shown", file);
         return SIMPLEST_MODEL;
     }
@@ -257,18 +297,6 @@ static const char* Choose_File(BYTE* space, const char* file) {
     Debug_Info_Error("Models: no room for %s and nothing left to let go. The game cannot go on.", file);
     MessageBoxW(nullptr, L"The game has run out of room for its 3D models and has to close.", L"Privateer 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     ExitProcess(1);
-}
-
-
-//____________________________________________________________
-static const char* __cdecl Choose_File_Safe(BYTE* space, const char* file) {
-    try {
-        return Choose_File(space, file);
-    }
-    catch (const std::exception&) {
-        // No memory outside the game's own. The game's memory is separate, so its own check has to do.
-        return file;
-    }
 }
 
 
