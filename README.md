@@ -19,7 +19,7 @@ HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc
 - A recovery start and a problem report, see [When something goes wrong](#when-something-goes-wrong).
 
 ## Changes to how the game plays:
-These are on by default and each has its own setting in the "[SPACE]" section, 0 for off. The launcher's "Classic" button on the Gameplay page turns all of them off.
+These are on by default and each has its own setting in the "[SPACE]" section, 0 for off. The launcher's "Classic" button on the Gameplay page turns all of them off. It also sets side missions, banking and the speed after the afterburner as in the original game, and leaves the new graphics as they are.
 - "LONG_LANDING_RANGE": landing can be requested 48 units from a planet instead of 16. "NEW_LANDING_VIEW": the ship turns to the planet when landing.
 - "GATE_ROUTES": the autopilot and the map use system jumps when that is shorter, for 200 credits each. Without 200 credits they use the original course.
 - "SHOTS_FROM_GUNS": shots start in front of the gun after the ship has moved, for all ships.

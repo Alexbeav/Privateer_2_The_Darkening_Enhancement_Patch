@@ -294,27 +294,37 @@ namespace P2Launcher
             Choice(name, about, choices, now, i => Game.Write(file, section, key, i.ToString()));
         }
 
-        /// <summary>What changes how the game plays, as in the game without these additions.</summary>
-        public static readonly (string Section, string Key, string Value)[] Classic = Preset("0");
-        public static readonly (string Section, string Key, string Value)[] Standard = Preset("1");
+        /// <summary>What changes how the game plays, as in the game without these additions. "IsUser" is for the file with the player's own settings.
+        /// The new graphics are left as they are: see the text on the Gameplay page.</summary>
+        public static readonly (bool IsUser, string Section, string Key, string Value)[] Classic = Preset("0");
+        public static readonly (bool IsUser, string Section, string Key, string Value)[] Standard = Preset("1");
 
-        static (string Section, string Key, string Value)[] Preset(string on)
+        static (bool IsUser, string Section, string Key, string Value)[] Preset(string on)
         {
-            var list = new List<(string, string, string)> { ("SPACE", "AIM_ASSIST", "0"), ("SPACE", "HOSTILITY", "0"), ("SPACE", "WEALTH_RAISES_ENEMIES", "1"), ("MAIN", "SHORT_STORY_WAITS", "0") };
-            list.AddRange(new[] { "GUN_RANGE_MARK", "THREAT_MARK", "DAMAGE_EFFECTS", "FLIGHT_LOG", "GATE_ROUTES", "LONG_LANDING_RANGE", "NEW_LANDING_VIEW", "SHOTS_FROM_GUNS", "FAR_OBJECTS", "SOFT_DEAD_ZONE", "HUD_LAYOUT", "ONE_WEAPONS_PANEL", "NAV_PANEL" }.Select(k => ("SPACE", k, on)));
+            var list = new List<(bool, string, string, string)>
+            {
+                (false, "SPACE", "AIM_ASSIST", "0"), (false, "SPACE", "HOSTILITY", "0"), (false, "SPACE", "WEALTH_RAISES_ENEMIES", "1"), (false, "MAIN", "SHORT_STORY_WAITS", "0"),
+                (false, "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", "0"),
+                // The game of 1996 banks into turns, and keeps full speed after the afterburner.
+                (true, "SPACE", "ALT_FLIGHT_MODE", "1"), (true, "SPACE", "MAX_SPEED_AFTER_AFTERBURNER_JUMPING", on == "0" ? "1" : "0")
+            };
+            list.AddRange(new[] { "GUN_RANGE_MARK", "THREAT_MARK", "DAMAGE_EFFECTS", "FLIGHT_LOG", "GATE_ROUTES", "LONG_LANDING_RANGE", "NEW_LANDING_VIEW", "SHOTS_FROM_GUNS", "FAR_OBJECTS", "SOFT_DEAD_ZONE", "HUD_LAYOUT", "ONE_WEAPONS_PANEL", "NAV_PANEL" }.Select(k => (false, "SPACE", k, on)));
             return list.ToArray();
         }
 
         void ShowGameplay()
         {
-            Page.Children.Add(Text("Everything here can be switched on its own. The buttons set all of it at once; pictures and sharpness are on the Video page.", "Muted", 14, 10));
-            var presets = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            Page.Children.Add(Text("Everything here can be switched on its own. The buttons set how the game plays: combat, enemies, story and flying, and with them the flight display and the soft dead zone from the other pages. They leave the new graphics as they are, here from Modern lighting to Engine glow. For the look of 1996 switch off New 3D graphics on the Video page.", "Muted", 14, 10));
+            bool hasFiles = File.Exists(game.MainIni) && File.Exists(game.UserIni);
+            if (!hasFiles)
+                Page.Children.Add(Text("Start the game once to be able to use the buttons.", "Warn", 13));
+            var presets = new WrapPanel { Margin = new Thickness(0, 0, 0, 4), IsEnabled = hasFiles };
             foreach (var preset in new[] { (Name: "Classic: play as in 1996", Values: Classic), (Name: "The patch's own choice", Values: Standard) })
             {
                 var button = new Button { Content = preset.Name, Margin = new Thickness(0, 0, 8, 0) };
                 button.Click += (s, e) =>
                 {
-                    if (Try(() => { foreach (var one in preset.Values) Game.Write(game.MainIni, one.Section, one.Key, one.Value); }))
+                    if (Try(() => { foreach (var one in preset.Values) Game.Write(one.IsUser ? game.UserIni : game.MainIni, one.Section, one.Key, one.Value); }))
                         Say("Saved: " + preset.Name + ".");
                     Show("Gameplay");
                 };
