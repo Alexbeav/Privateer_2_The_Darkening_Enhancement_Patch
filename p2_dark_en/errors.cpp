@@ -47,6 +47,10 @@ static bool Is_Errors_Stream() {
             path.append(L"\\");
         path.append(VER_PRODUCTNAME_STR);
         path.append(L".log");
+        // The logs of the last three starts stay, so that starting again does not lose what went wrong.
+        const wstring name = path.substr(0, path.size() - 4);
+        for (int i = 3; i > 0; i--)
+            MoveFileEx(i == 1 ? path.c_str() : (name + L"." + to_wstring(i - 1) + L".log").c_str(), (name + L"." + to_wstring(i) + L".log").c_str(), MOVEFILE_REPLACE_EXISTING);
         errors_stream.open(path.c_str());
         errors_stream << VER_FILE_DESCRIPTION_STR << ", Version: " << VER_FILE_VERSION_STR << endl << endl;
     }

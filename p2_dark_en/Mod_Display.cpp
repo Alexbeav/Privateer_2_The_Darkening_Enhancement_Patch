@@ -234,6 +234,21 @@ static HWND __stdcall CreateWindowEx_DPIAware(DWORD dwExStyle, LPCSTR lpClassNam
 }
 
 
+// The window has no place of its own yet and covers the screen. A recovery start gets one of the game's own shape in the middle.
+//____________________________________________________________
+static void Set_Recovery_Window(RECT* place) {
+    RECT work;
+    if (!Is_Recovery_Start() || !SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0))
+        return;
+    const LONG height = (work.bottom - work.top) * 3 / 4, width = height * 4 / 3;
+    // Seen from the corner of the work area, as SetWindowPlacement wants it.
+    place->left = (work.right - work.left - width) / 2;
+    place->top = (work.bottom - work.top - height) / 2;
+    place->right = place->left + width;
+    place->bottom = place->top + height;
+}
+
+
 //_________________________________
 static BOOL Window_Setup(HWND hwnd) {
 
@@ -265,6 +280,7 @@ static BOOL Window_Setup(HWND hwnd) {
         else {
             GetWindowPlacement(hwnd, &winPlace);
             winPlace.showCmd = SW_SHOWNORMAL;
+            Set_Recovery_Window(&winPlace.rcNormalPosition);
             Debug_Info("is_windowed GetWindowPlacement");
         }
         if (winPlace.showCmd == SW_SHOWNORMAL) //if the window isn't maximized
@@ -414,6 +430,7 @@ static void Toggle_WindowMode(HWND hwnd) {
         else {
             GetWindowPlacement(hwnd, &winPlace);
             winPlace.showCmd = SW_SHOWNORMAL;
+            Set_Recovery_Window(&winPlace.rcNormalPosition);
             Debug_Info("is_windowed GetWindowPlacement");
         }
         if (winPlace.showCmd == SW_SHOWNORMAL) //if the window isn't maximized

@@ -169,6 +169,7 @@
     <ClInclude Include="Mod_Effects.h" />
     <ClInclude Include="Mod_Enemies.h" />
     <ClInclude Include="Mod_Route.h" />
+    <ClInclude Include="Mod_Saves.h" />
     <ClInclude Include="NavMap.h" />
     <ClInclude Include="Space3D.h" />
     <ClInclude Include="engines.h" />
@@ -223,6 +224,7 @@
     <ClCompile Include="Mod_Effects.cpp" />
     <ClCompile Include="Mod_Enemies.cpp" />
     <ClCompile Include="Mod_Route.cpp" />
+    <ClCompile Include="Mod_Saves.cpp" />
     <ClCompile Include="Mod_Sky.cpp" />
     <ClCompile Include="NavMap.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

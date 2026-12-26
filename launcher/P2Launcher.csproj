@@ -7,7 +7,7 @@
     <RootNamespace>P2Launcher</RootNamespace>
     <AssemblyTitle>Privateer 2 Launcher</AssemblyTitle>
     <Product>Privateer 2 Enhancement Patch</Product>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>

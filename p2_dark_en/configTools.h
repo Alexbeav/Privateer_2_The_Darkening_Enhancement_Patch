@@ -49,6 +49,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define  CONFIG_MAIN_NO_CD							1
 #define  CONFIG_MAIN_NO_CD_UNRESTRICTED_MISSIONS	0
 #define  CONFIG_MAIN_SHORT_STORY_WAITS				0
+// Every saved game is also copied to the folder "saves".
+#define  CONFIG_MAIN_KEEP_SAVES				1
 #define  CONFIG_MAIN_CD_NUM							1
 #define  CONFIG_MAIN_CYCLE_HZ_GUI		30
 
@@ -136,6 +138,9 @@ BOOL ConfigReadStruct(const wchar_t* lpszSection, const wchar_t* lpszKey, LPVOID
 BOOL ConfigWriteStruct(const wchar_t* lpszSection, const wchar_t* lpszKey, LPVOID lpStruct, UINT uSizeStruct);
 
 void ConfigRefreshCache();
+
+// Started with /recovery: original graphics, no mods, in a window. No setting is changed.
+bool Is_Recovery_Start();
 
 const wchar_t* GetAppPath();
 const char* GetAppPathA();

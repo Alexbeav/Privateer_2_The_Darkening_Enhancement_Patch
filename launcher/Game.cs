@@ -78,12 +78,14 @@ namespace P2Launcher
                 process.WaitForExit(15000);
         }
 
-        /// <summary>True if this patch can show the controller screen on its own. An older one would start the game instead.</summary>
-        public bool HasControls()
+        public bool HasControls() => HasOption("/controls");
+
+        /// <summary>True if this patch knows an option for its start. An older one would just start the game.</summary>
+        public bool HasOption(string option)
         {
             if (!HasPatch)
                 return false;
-            byte[] data = File.ReadAllBytes(Patch), text = Encoding.Unicode.GetBytes("/controls\0");
+            byte[] data = File.ReadAllBytes(Patch), text = Encoding.Unicode.GetBytes(option + "\0");
             for (int i = 0; i + text.Length <= data.Length; i += 2)
             {
                 int k = 0;
@@ -93,6 +95,15 @@ namespace P2Launcher
                     return true;
             }
             return false;
+        }
+
+        /// <summary>True while the game runs, from whichever folder.</summary>
+        public bool IsRunning()
+        {
+            Process[] all = Process.GetProcessesByName("DARK");
+            foreach (Process one in all)
+                one.Dispose();
+            return all.Length > 0;
         }
 
         public Process Start(string arguments = "") =>

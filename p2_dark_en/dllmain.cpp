@@ -33,6 +33,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "Mod_Effects.h"
 #include "Mod_Enemies.h"
 #include "Mod_Route.h"
+#include "Mod_Saves.h"
 #include "modifications.h"
 #include "Mod_Wide.h"
 
@@ -55,6 +56,7 @@ static void Initialize() {
     Modifications_Effects();
     Modifications_Enemies();
     Modifications_Route();
+    Modifications_Saves();
     Modifications_Movies();
     if (!Patch_End()) {
         std::wstring text = L"This DARK.EXE is not a version the enhancement patch knows, so the game was not started. Nothing was changed.\n\n"

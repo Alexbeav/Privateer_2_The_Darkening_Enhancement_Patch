@@ -14,9 +14,14 @@ namespace P2Launcher
 {
     public partial class MainWindow : Window
     {
-        static readonly string[] pages = { "Play", "Video", "Gameplay", "Controls", "Mods" };
+        static readonly string[] pages = { "Play", "Saves", "Video", "Gameplay", "Controls", "Mods", "Help" };
         readonly Game game;
         readonly ModList mods;
+        readonly SaveList saves;
+        /// <summary>The file of the saved game shown at the side.</summary>
+        string chosenSave = "";
+        /// <summary>Asks before something that cannot be undone.</summary>
+        Func<string, bool> ask;
         string page = "";
 
         public MainWindow()
@@ -26,6 +31,8 @@ namespace P2Launcher
             game = new Game(AppDomain.CurrentDomain.BaseDirectory);
             Try(game.Prepare);
             mods = new ModList(game);
+            saves = new SaveList(game);
+            ask = question => MessageBox.Show(this, question, Title, MessageBoxButton.YesNo) == MessageBoxResult.Yes;
             foreach (string name in pages)
             {
                 var tab = new Button { Content = name, HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8), FontSize = 16 };
@@ -34,7 +41,7 @@ namespace P2Launcher
             }
             AllowDrop = true;
             Drop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddMods(files); };
-            Activated += (s, e) => { if (page == "Mods") Show(page); };
+            Activated += (s, e) => { if (page == "Mods" || page == "Saves") Show(page); };
             string first = arguments.FirstOrDefault(a => a.StartsWith("/page:", StringComparison.OrdinalIgnoreCase));
             Show(pages.FirstOrDefault(p => first != null && p.Equals(first.Substring(6), StringComparison.OrdinalIgnoreCase)) ?? "Play");
         }
@@ -73,15 +80,18 @@ namespace P2Launcher
                 tab.Background = Colour(isThis ? "Button" : "Panel");
                 tab.BorderBrush = Colour(isThis ? "Edge" : "Line");
             }
+            Side.Visibility = Visibility.Collapsed;
             Page.Children.Clear();
             Page.Children.Add(new TextBlock { Text = name == "Play" ? "Ready to fly" : name, FontSize = 28, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 14) });
             switch (name)
             {
                 case "Play": ShowPlay(); break;
+                case "Saves": ShowSaves(); break;
                 case "Video": ShowVideo(); break;
                 case "Gameplay": ShowGameplay(); break;
                 case "Controls": ShowControls(); break;
                 case "Mods": Try(() => mods.Load(true)); ShowMods(); break;
+                case "Help": ShowHelp(); break;
             }
             Scroll.ScrollToVerticalOffset(at);
         }
@@ -198,6 +208,17 @@ namespace P2Launcher
         }
         [DllImport("user32", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE result);
+
+        /// <summary>The size and rate of each screen in use, for a report.</summary>
+        public static IEnumerable<string> CurrentScreens()
+        {
+            for (int i = 1; i <= 16; i++)
+            {
+                var screen = new DEVMODE { Size = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                if (EnumDisplaySettings(@"\\.\DISPLAY" + i, -1, ref screen))
+                    yield return screen.Width + " x " + screen.Height + ", " + screen.Frequency + " Hz";
+            }
+        }
 
         const int MaxSize = 2048;
         /// <summary>The sizes the patch can draw space in (Mod_Wide.cpp). With any other it uses 1920 x 1080.</summary>
@@ -368,6 +389,154 @@ namespace P2Launcher
             Switch("Pull back to climb", "Swaps up and down for the mouse in space.", "MOUSE", "INVERT_Y_AXIS", false, true);
             Switch("Ctrl turns faster", "With the keyboard, Ctrl speeds up turning. Off makes Ctrl slow it down.", "SPACE", "ROTATION_SPEED_KEY_REVERSE_ACTION", false, true);
         }
+
+        const string ShortDate = "d MMM yyyy  HH:mm";
+        static string Date(DateTime time, string format = ShortDate) => time.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        static string Credits(SavedGame save) => save.Credits.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture);
+
+        void ShowSaves()
+        {
+            if (!Try(saves.Load))
+                Page.Children.Add(Text("Not all saved games can be read. What is wrong is shown in the corner.", "Warn", 14, 10));
+            Page.Children.Add(Text("Every game you save is copied here on its own. Choose one to see it, or to put it back into a slot of the game.", "Muted", 14, 4));
+            if (Game.Read(game.MainIni, "MAIN", "KEEP_SAVES", "1") == "0")
+                Page.Children.Add(Text("KEEP_SAVES is off in p2_dark_en.ini, so copies are only made while this page is open.", "Warn", 14, 4));
+            Heading("Slots in the game");
+            for (int slot = 0; slot < SaveList.SlotCount; slot++)
+                Page.Children.Add(saves.Slots[slot] == null ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) : SaveRow(saves.Slots[slot]));
+            Heading("Copies: " + saves.Copies.Count + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
+            Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes, unless you always keep it.", "Muted", 13, 8));
+            foreach (SavedGame copy in saves.Copies)
+                Page.Children.Add(SaveRow(copy));
+            ShowSide();
+        }
+
+        IEnumerable<SavedGame> AllSaves => saves.Slots.Where(s => s != null).Concat(saves.Copies);
+
+        FrameworkElement SaveRow(SavedGame save)
+        {
+            var grid = new Grid();
+            foreach (double width in new[] { 1.7, 1.2, 1.4 })
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width, GridUnitType.Star) });
+            string where = save.Slot >= 0 ? "Slot " + (save.Slot + 1) + "   " : save.IsKept ? "\u2605  " : "";
+            string[] words = { where + save.Name, save.Place, Date(save.Time) };
+            for (int i = 0; i < words.Length; i++)
+            {
+                var word = new TextBlock { Text = words[i], FontSize = 14, Foreground = Colour(i == 0 ? "Text" : "Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 10, 0) };
+                Grid.SetColumn(word, i);
+                grid.Children.Add(word);
+            }
+            bool isChosen = save.Path == chosenSave;
+            var row = new Button { Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 5, 8, 6), Margin = new Thickness(0, 0, 0, 4), Background = Colour(isChosen ? "Button" : "Panel"), BorderBrush = Colour(isChosen ? "Edge" : "Line"), Tag = save.Path };
+            AutomationProperties.SetName(row, (save.Slot >= 0 ? "Slot " + (save.Slot + 1) : "Copy") + ": " + save.Name + ", " + save.Place + ", " + Date(save.Time));
+            row.Click += (s, e) => Choose(save.Path);
+            return row;
+        }
+
+        void Choose(string path)
+        {
+            chosenSave = path;
+            foreach (Button row in Page.Children.OfType<Button>().Where(b => b.Tag is string))
+            {
+                row.Background = Colour((string)row.Tag == path ? "Button" : "Panel");
+                row.BorderBrush = Colour((string)row.Tag == path ? "Edge" : "Line");
+            }
+            ShowSide();
+        }
+
+        /// <summary>The chosen saved game, beside the list so that it stays in view.</summary>
+        void ShowSide()
+        {
+            SideContent.Children.Clear();
+            Side.Visibility = Visibility.Visible;
+            SavedGame save = AllSaves.FirstOrDefault(s => s.Path == chosenSave);
+            if (save == null)
+            {
+                SideContent.Children.Add(Text("Choose a saved game to see where it is, what you fly and what you own.", "Muted", 14));
+                return;
+            }
+            SavedGame copy = save.Slot >= 0 ? saves.CopyOf(save) : save;
+            SideContent.Children.Add(new TextBlock { Text = save.Name, FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            SideContent.Children.Add(Text(save.Slot >= 0 ? "Slot " + (save.Slot + 1) + " in the game" : save.InSlots.Count > 0 ? "Copy, also in slot " + string.Join(" and ", save.InSlots.Select(s => s + 1)) : "Copy", "Orange", 13, 14));
+            foreach (var fact in new[] { ("Place", save.Place), ("Ship", save.Ship), ("Credits", Credits(save)), ("Kills", save.Kills.ToString()), ("Rating", save.Rating), ("Saved", Date(save.Time, "d MMM yyyy, HH:mm")) })
+            {
+                SideContent.Children.Add(Text(fact.Item1, "Muted", 12.5));
+                SideContent.Children.Add(Text(fact.Item2, "Text", 16.5, 9));
+            }
+            if (copy == null)
+                return;
+            void again(string said)
+            {
+                Show("Saves");
+                Say(said);
+            }
+            void button(string text, Action press, string colour = "Panel", double above = 8)
+            {
+                var one = new Button { Content = text, Margin = new Thickness(0, above, 0, 0), Background = Colour(colour) };
+                one.Click += (s, e) => press();
+                SideContent.Children.Add(one);
+            }
+            if (save.Slot < 0)
+            {
+                // First an empty slot, then the oldest game.
+                var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.Slots[s] == null ? DateTime.MinValue : saves.Slots[s].Time).ToList();
+                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.Slots[s]?.Name ?? "empty")).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
+                AutomationProperties.SetName(slots, "Slot to put it in");
+                SideContent.Children.Add(slots);
+                button("Put into this slot", () =>
+                {
+                    int slot = slots.SelectedIndex;
+                    string before = saves.Slots[slot]?.Name;
+                    if (Try(() => saves.PutInSlot(save, slot)))
+                        again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? "" : " " + before + " stays among the copies."));
+                }, "Button");
+            }
+            button(copy.IsKept ? "No longer always keep" : "Always keep", () =>
+            {
+                bool isChosen = chosenSave == copy.Path;
+                if (!Try(() => saves.Keep(copy, !copy.IsKept)))
+                    return;
+                if (isChosen)
+                    chosenSave = copy.Path;
+                again(copy.IsKept ? "This one stays until you delete it." : "This one goes when newer ones need the room.");
+            });
+            if (save.Slot < 0 && save.InSlots.Count == 0)
+                button("Delete this copy", () =>
+                {
+                    if (ask("Delete the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back.") && Try(() => saves.Delete(save)))
+                        again("Deleted.");
+                });
+        }
+
+        void ShowHelp()
+        {
+            bool isReady = game.IsFound && game.HasPatch, canRecover = false;
+            Try(() => canRecover = isReady && game.HasOption("/recovery"));
+            Heading("The game does not start or looks wrong");
+            Page.Children.Add(Text("A recovery start uses the original graphics in a window, with all mods and additions off, this one time. Your settings and your list of mods stay as they are. Saved games work as always.", "Muted", 14, 10));
+            var recover = new Button { Content = "Start in recovery mode", FontSize = 17, Padding = new Thickness(26, 10, 26, 10), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = canRecover };
+            recover.Click += (s, e) => { if (Try(() => game.Start("/recovery").Dispose())) Close(); };
+            Page.Children.Add(recover);
+            if (!canRecover)
+                Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("The patch in this folder cannot do that yet.", "Warn") });
+            Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("If that works, switch your mods back on one at a time to find the one at fault. It still needs DirectX 11, as the patch always does.", "Muted", 13) });
+            Heading("Tell somebody about a problem");
+            Page.Children.Add(Text("A report is one text file: versions, graphics card, mods, settings, the last logs and crashes. It stays on this computer until you pass it on. Your Windows user name and the computer's name are taken out, and saved games are not in it.", "Muted", 14, 10));
+            var report = new Button { Content = "Make a report", FontSize = 17, Padding = new Thickness(26, 10, 26, 10), HorizontalAlignment = HorizontalAlignment.Left };
+            report.Click += (s, e) =>
+            {
+                string path = "";
+                if (!Try(() => path = Report.Write(game, mods)))
+                    return;
+                Say("Report made: " + Path.GetFileName(path) + ", in the folder reports.");
+                open(path);
+            };
+            Page.Children.Add(report);
+            Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("Make it right after the problem. The logs of the last four starts are kept.", "Muted", 13) });
+        }
+
+        /// <summary>Shows a file in the player's own program for it.</summary>
+        Action<string> open = path => Process.Start(path)?.Dispose();
 
         static string TurnedOff(List<Mod> off)
         {

@@ -75,6 +75,8 @@ static BOOL Build_Config() {
 
     config_stream << "SHORT_STORY_WAITS=" << CONFIG_MAIN_SHORT_STORY_WAITS << endl;
 
+    config_stream << "KEEP_SAVES=" << CONFIG_MAIN_KEEP_SAVES << endl;
+
     config_stream << "CYCLE_HZ_GUI=" << CONFIG_MAIN_CYCLE_HZ_GUI << endl;
 
 
@@ -236,6 +238,9 @@ static BOOL Update_Config() {
  
     val = ConfigReadInt(L"MAIN", L"SHORT_STORY_WAITS", CONFIG_MAIN_SHORT_STORY_WAITS);
     ConfigWriteInt(L"MAIN", L"SHORT_STORY_WAITS", val);
+
+    val = ConfigReadInt(L"MAIN", L"KEEP_SAVES", CONFIG_MAIN_KEEP_SAVES);
+    ConfigWriteInt(L"MAIN", L"KEEP_SAVES", val);
 
     val = ConfigReadInt(L"MAIN", L"CYCLE_HZ_GUI", CONFIG_MAIN_CYCLE_HZ_GUI);
     ConfigWriteInt(L"MAIN", L"CYCLE_HZ_GUI", val);
@@ -599,6 +604,8 @@ static const wchar_t* Get_ConfigPath() {
 
 //____________________________________
 static void Check_Config_Files_Exist() {
+    if (Is_Recovery_Start())
+        return;
 
     if (GetFileAttributes(Get_ConfigPath()) == INVALID_FILE_ATTRIBUTES) {
         Debug_Info_Error("Building: %S.ini.", VER_PRODUCTNAME_STR);
@@ -663,6 +670,42 @@ void Check_Command_Line_Overrides() {
 }
 
 
+// The game reads its settings while it is still being loaded, long before it looks at its command line.
+//_______________________
+bool Is_Recovery_Start() {
+    static const bool is_recovery = [] {
+        bool is_found = false;
+        int count = 0;
+        LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+        for (int i = 1; arguments && i < count; i++)
+            is_found |= !_wcsicmp(arguments[i], L"/recovery");
+        LocalFree(arguments);
+        return is_found;
+    }();
+    return is_recovery;
+}
+
+
+// What a recovery start uses instead of the player's settings. All that this fork adds to space is off with 0.
+//_______________________
+static bool Get_Recovery_Value(const wchar_t* section, const wchar_t* key, UINT& value) {
+    if (!Is_Recovery_Start())
+        return false;
+    if (!_wcsicmp(section, L"MAIN") && !_wcsicmp(key, L"WINDOWED")) {
+        value = 1;
+        return true;
+    }
+    if (!_wcsicmp(section, L"MAIN") && (!_wcsicmp(key, L"BORDERLESS") || !_wcsicmp(key, L"SHORT_STORY_WAITS"))) {
+        value = 0;
+        return true;
+    }
+    if (_wcsicmp(section, L"SPACE") || !_wcsicmp(key, L"ALT_FLIGHT_MODE") || !_wcsicmp(key, L"MAX_SPEED_AFTER_AFTERBURNER_JUMPING") || !_wcsicmp(key, L"ROTATION_SPEED_KEY_REVERSE_ACTION"))
+        return false;
+    value = !_wcsicmp(key, L"CYCLE_HZ_SPACE") ? CONFIG_SPACE_CYCLE_HZ_SPACE : !_wcsicmp(key, L"WEALTH_RAISES_ENEMIES");
+    return true;
+}
+
+
 //_______________________
 void ConfigRefreshCache() {
     WritePrivateProfileString(nullptr, nullptr, nullptr, Get_ConfigPath());
@@ -677,12 +720,17 @@ DWORD ConfigReadString(const wchar_t* lpAppName, const wchar_t* lpKeyName, const
 
 //_________________________________________________________________________________________________
 BOOL ConfigWriteString(const wchar_t* lpAppName, const wchar_t* lpKeyName, const wchar_t* lpString) {
+    if (Is_Recovery_Start())
+        return TRUE;
     return WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath());
 }
 
 
 //__________________________________________________________________________________
 UINT ConfigReadInt(const wchar_t* lpAppName, const wchar_t* lpKeyName, int nDefault) {
+    UINT value;
+    if (Get_Recovery_Value(lpAppName, lpKeyName, value))
+        return value;
     return GetPrivateProfileInt(lpAppName, lpKeyName, nDefault, Get_ConfigPath());
 }
 
@@ -690,6 +738,9 @@ UINT ConfigReadInt(const wchar_t* lpAppName, const wchar_t* lpKeyName, int nDefa
 //_________________________________________________________________________________________
 UINT ConfigReadInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, int nDefault) {
 
+    UINT value;
+    if (Get_Recovery_Value(lpAppName, lpKeyName, value))
+        return value;
     nDefault = ConfigReadInt(lpAppName, lpKeyName, nDefault);// check for defaults in main ini file;
     return GetPrivateProfileInt(lpAppName, lpKeyName, nDefault, Get_ConfigPath_InGame());
 }
@@ -697,6 +748,8 @@ UINT ConfigReadInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, in
 
 //_________________________________________________________________________________
 BOOL ConfigWriteInt(const wchar_t* lpAppName, const wchar_t* lpKeyName, int intVal) {
+    if (Is_Recovery_Start())
+        return TRUE;
     wchar_t lpString[64]{0};
     swprintf_s(lpString, 64, L"%d", intVal);
     return WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath());
@@ -705,6 +758,8 @@ BOOL ConfigWriteInt(const wchar_t* lpAppName, const wchar_t* lpKeyName, int intV
 
 //________________________________________________________________________________________
 BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, int intVal) {
+    if (Is_Recovery_Start())
+        return TRUE;
     wchar_t lpString[64]{ 0 };
     swprintf_s(lpString, 64, L"%d", intVal);
     return WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath_InGame());
@@ -713,6 +768,8 @@ BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, i
 
 //___________________________________________________________________________________________________
 BOOL ConfigReadWinData(const wchar_t* lpAppName, const wchar_t* lpKeyName, WINDOWPLACEMENT* pWinData) {
+    if (Is_Recovery_Start())
+        return FALSE;
     pWinData->length = sizeof(WINDOWPLACEMENT);
     return GetPrivateProfileStruct(lpAppName, lpKeyName, pWinData, sizeof(WINDOWPLACEMENT), Get_ConfigPath_InGame());
 }
@@ -720,6 +777,8 @@ BOOL ConfigReadWinData(const wchar_t* lpAppName, const wchar_t* lpKeyName, WINDO
 
 //____________________________________________________________________________________________________
 BOOL ConfigWriteWinData(const wchar_t* lpAppName, const wchar_t* lpKeyName, WINDOWPLACEMENT* pWinData) {
+    if (Is_Recovery_Start())
+        return TRUE;
     return WritePrivateProfileStruct(lpAppName, lpKeyName, pWinData, sizeof(WINDOWPLACEMENT), Get_ConfigPath_InGame());
 }
 
@@ -732,5 +791,7 @@ BOOL ConfigReadStruct(const wchar_t* lpszSection, const wchar_t* lpszKey, LPVOID
 
 //___________________________________________________________________________________________________________
 BOOL ConfigWriteStruct(const wchar_t* lpszSection, const wchar_t* lpszKey, LPVOID lpStruct, UINT uSizeStruct) {
+    if (Is_Recovery_Start())
+        return TRUE;
     return WritePrivateProfileStruct(lpszSection, lpszKey, lpStruct, uSizeStruct, Get_ConfigPath());
 }

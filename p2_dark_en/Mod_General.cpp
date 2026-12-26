@@ -244,6 +244,10 @@ static const wchar_t* Get_Mod_File(const char* file_name) {
     static std::once_flag once;
 
     std::call_once(once, [] {
+        if (Is_Recovery_Start()) {
+            Debug_Info_Error("Recovery start: original graphics, no mods. No setting is changed.");
+            return;
+        }
         std::wstring game = GetAppPath(), data = GetAppDataPath();
         std::wstring mods = game + L"\\mods";
         const DWORD attributes = GetFileAttributes(mods.c_str());
