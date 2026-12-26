@@ -22,8 +22,9 @@ struct SPACE3D_LAYERS {
     UINT width;
     UINT height;
     const BYTE* hud;
-    UINT hud_left;
-    UINT hud_width;
+    float hud_left;
+    float hud_width;
+    UINT hud_units = 640;   // how many pixels "hud" is wide
 };
 
 // Two pictures can be built side by side: the normal one and the one in between.

@@ -16,12 +16,13 @@
 #include "Mod_Wide.h"
 #include "Mod_Sky.h"
 #include "Mod_Smooth.h"
+#include "Mod_Hud.h"
 #include "Space3D.h"
 #include "SpaceTexture.h"
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 41
+#define EFFECTS_BUILD 42
 #endif
 #include "Mod_Effects.h"
 
@@ -225,12 +226,27 @@ void Wide_3D_Copy_To_In_Between() {
 }
 
 
+// The HUD with what is moved to the sides of it: "side" units more on both, and where that is in the wide view.
+//_________________________________________________________________________________________
+static const BYTE* Wide_Hud(const BYTE* hud, int& side, float& left, float& width) {
+    hud = Hud_Get_Picture(hud, side);
+    const float unit = (float)hud_width / GUI_WIDTH;
+    // A little to the left, so that no pixel is lost to rounding.
+    left = side ? hud_left - side * unit - 0.01f : (float)hud_left;
+    width = side ? hud_width + 2 * side * unit : (float)hud_width;
+    return hud;
+}
+
+
 //____________________________________________________
 bool Wide_3D_Show(const BYTE* hud, bool in_between) {
 
     if (!Wide_3D_Is_On() || !surface_space2D || !main_pal)
         return false;
-    const SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, hud, hud_left, hud_width };
+    float left = 0.0f, width = 0.0f;
+    int side = 0;
+    const BYTE* const picture = Wide_Hud(hud, side, left, width);
+    const SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, picture, left, width, (UINT)(GUI_WIDTH + 2 * side) };
     return Space3D_Render(GetD3dDevice(), GetD3dDeviceContext(), surface_space2D->GetTextureRenderTargetView(),
         main_pal->GetShaderResourceView(), in_between ? Smooth_Picture() : SPACE3D_NORMAL, layers);
 }
@@ -427,8 +443,10 @@ static void Layer_Run(void* routine, BYTE* space, LAYER_KIND kind, bool in_betwe
 static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
 
     // The stars are the first thing drawn, after everything has moved.
-    if (kind == LAYER_STARS)
+    if (kind == LAYER_STARS) {
         Effects_Update(space);
+        Hud_New_Update();
+    }
     if (!wide_active) {
         Layer_Call_Routine(routine, space);
         return;
@@ -668,6 +686,7 @@ static void Wide_Activate() {
     }
     Set_BRender_Buffers((DWORD)wide_colour, (DWORD)wide_depth, wide_width, wide_height);
     wide_active = true;
+    Hud_Set_Picture(p_p2_main_image_buffer->buff, (int)((hud_left * GUI_WIDTH + hud_width - 1) / hud_width));
     if (option_smooth)
         Smooth_Begin(wide_width, wide_height, wide_colour, option_to_screen);
     Wide_Clear_All();
@@ -693,6 +712,7 @@ void Wide_End() {
     if (!wide_active)
         return;
     wide_active = false;
+    Hud_Set_Picture(nullptr, 0);
     Smooth_End();
     Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
     Debug_Info("Wide_End");
@@ -705,6 +725,7 @@ static void Wide_Apply_Options(BYTE* space) {
 
     if (in_flight && wide_active) {
         wide_active = false;
+        Hud_Set_Picture(nullptr, 0);
         Smooth_End();
         Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
         Set_BRender_Buffers(game_colour_pixels, game_depth_pixels, GUI_WIDTH, GUI_HEIGHT);
@@ -1039,6 +1060,24 @@ static void __declspec(naked) draw_line_hook(void) {
 void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between) {
 
     const BYTE* scene = in_between ? Smooth_Colour() : wide_colour;
+    float left = 0.0f, width = 0.0f;
+    int side = 0;
+    hud = Wide_Hud(hud, side, left, width);
+    if (side) {
+        const int units = GUI_WIDTH + 2 * side;
+        static std::vector<int> columns;
+        columns.resize(wide_width);
+        for (UINT x = 0; x < wide_width; x++)
+            columns[x] = max(0, min((int)((x - left) * units / width), units - 1));
+        for (UINT y = 0; y < wide_height; y++, to_buff += to_pitch) {
+            memcpy(to_buff, scene + y * wide_width, wide_width);
+            const BYTE* row = hud + (y * GUI_HEIGHT / wide_height) * units;
+            for (UINT x = 0; x < wide_width; x++)
+                if (row[columns[x]])
+                    to_buff[x] = row[columns[x]];
+        }
+        return;
+    }
 
     for (UINT y = 0; y < wide_height; y++) {
         memcpy(to_buff, scene + y * wide_width, wide_width);
@@ -1079,6 +1118,11 @@ void Modifications_Wide() {
     if (EFFECTS_BUILD >= 24)
         Modifications_Sky();
     Wide_Choose_Size();
+
+    if (EFFECTS_BUILD >= 42) {
+        Hud_Set_Layout((HUD_LAYOUT)ConfigReadInt(L"SPACE", L"HUD_LAYOUT", CONFIG_SPACE_HUD_LAYOUT));
+        Modifications_Hud();
+    }
 
     // One minute at the rate the game updates in space.
     int space_hz = ConfigReadInt(L"SPACE", L"CYCLE_HZ_SPACE", CONFIG_SPACE_CYCLE_HZ_SPACE);

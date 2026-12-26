@@ -1016,10 +1016,10 @@ bool Upload_Layer(ID3D11DeviceContext* context, int slot, const BYTE* now, const
 
 
 //______________________________________________________________________________________________________________
-void Draw_Layer(ID3D11DeviceContext* context, int slot, bool is_bottom, UINT left, UINT width, bool keeps_glow = false) {
+void Draw_Layer(ID3D11DeviceContext* context, int slot, bool is_bottom, float left, float width, bool keeps_glow = false) {
 
     Layer_Constants constants{};
-    constants.left_top[0] = (float)left;
+    constants.left_top[0] = left;
     constants.scale[0] = (float)gpu.layer_width[slot] / width;
     constants.scale[1] = (float)gpu.layer_height[slot] / gpu.target.Height;
     constants.layer_size[0] = (float)gpu.layer_width[slot];
@@ -1778,7 +1778,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     }
     if (!Upload_Layer(context, 0, bottom, nullptr, width, height) ||
         !Upload_Layer(context, 2, layers.scene, picture.step[3].data(), width, height) ||
-        !Upload_Layer(context, 3, layers.hud, nullptr, 640, 480))
+        !Upload_Layer(context, 3, layers.hud, nullptr, layers.hud_units, 480))
         return false;
     if (picture.has_distant && !Upload_Layer(context, 1, picture.step[2].data(), picture.step[1].data(), width, height))
         return false;
@@ -1814,12 +1814,12 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         context->PSSetSamplers(0, 3, gpu.samplers);
         Upload_Surfaces();
         context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
-        Draw_Layer(context, 0, true, 0, gpu.target.Width, true);
+        Draw_Layer(context, 0, true, 0, (float)gpu.target.Width, true);
         Draw_Sky(context, sky_view);
         if (picture.has_distant) {
             Draw_Models(context, picture, false, &shadows);
             Draw_Planets(context, picture);
-            Draw_Layer(context, 1, false, 0, gpu.target.Width, true);
+            Draw_Layer(context, 1, false, 0, (float)gpu.target.Width, true);
             context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
         }
         Draw_Models(context, picture, true, &shadows, false, true);
@@ -1833,18 +1833,18 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         Draw_Glow(context, picture, target);
         context->RSSetViewports(1, &viewport);
         Draw_Glare(context, picture, sky_view, target);
-        Draw_Layer(context, 2, false, 0, gpu.target.Width);
+        Draw_Layer(context, 2, false, 0, (float)gpu.target.Width);
         Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
         return true;
     }
 
     context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
-    Draw_Layer(context, 0, true, 0, gpu.target.Width);
+    Draw_Layer(context, 0, true, 0, (float)gpu.target.Width);
     Draw_Sky(context, sky_view);
     if (picture.has_distant) {
         Draw_Models(context, picture, false);
         Draw_Planets(context, picture);
-        Draw_Layer(context, 1, false, 0, gpu.target.Width);
+        Draw_Layer(context, 1, false, 0, (float)gpu.target.Width);
         context->ClearDepthStencilView(gpu.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
     }
     Draw_Models(context, picture, true);
@@ -1853,7 +1853,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     context->OMSetRenderTargets(1, &target, nullptr);
     context->ResolveSubresource(target_texture, 0, gpu.colour, 0, gpu.target.Format);
     Draw_Glare(context, picture, sky_view, target);
-    Draw_Layer(context, 2, false, 0, gpu.target.Width);
+    Draw_Layer(context, 2, false, 0, (float)gpu.target.Width);
     Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
     return true;
 }

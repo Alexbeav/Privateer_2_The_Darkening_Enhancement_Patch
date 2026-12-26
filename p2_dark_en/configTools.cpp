@@ -85,6 +85,7 @@ static BOOL Build_Config() {
     config_stream << "WIDE_HEIGHT=" << CONFIG_SPACE_WIDE_HEIGHT << endl;
     config_stream << "SMOOTH=" << CONFIG_SPACE_SMOOTH << endl;
     config_stream << "SMOOTH_TO_SCREEN=" << CONFIG_SPACE_SMOOTH_TO_SCREEN << endl;
+    config_stream << "HUD_LAYOUT=" << CONFIG_SPACE_HUD_LAYOUT << endl;
     config_stream << "NEW_3D=" << CONFIG_SPACE_NEW_3D << endl;
     config_stream << "DAMAGE_EFFECTS=" << CONFIG_SPACE_DAMAGE_EFFECTS << endl;
     config_stream << "AIM_ASSIST=" << CONFIG_SPACE_AIM_ASSIST << endl;
@@ -243,6 +244,9 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"SMOOTH", val);
     val = ConfigReadInt(L"SPACE", L"SMOOTH_TO_SCREEN", CONFIG_SPACE_SMOOTH_TO_SCREEN);
     ConfigWriteInt(L"SPACE", L"SMOOTH_TO_SCREEN", val);
+
+    val = ConfigReadInt(L"SPACE", L"HUD_LAYOUT", CONFIG_SPACE_HUD_LAYOUT);
+    ConfigWriteInt(L"SPACE", L"HUD_LAYOUT", val);
     val = ConfigReadInt(L"SPACE", L"NEW_3D", CONFIG_SPACE_NEW_3D);
     ConfigWriteInt(L"SPACE", L"NEW_3D", val);
     val = ConfigReadInt(L"SPACE", L"DAMAGE_EFFECTS", CONFIG_SPACE_DAMAGE_EFFECTS);

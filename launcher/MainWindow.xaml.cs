@@ -228,6 +228,7 @@ namespace P2Launcher
                 Game.Write(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", i == 1 ? "0" : "1");
             });
             Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
+            Level("Flight display", "Where the panels are in widescreen. The last one follows hud.ini in the game's folder, which you can change while you fly.", new[] { "Original", "Panels at the edges", "My own (hud.ini)" }, game.MainIni, "SPACE", "HUD_LAYOUT", "0");
             Heading("Picture");
             Switch("Smooth the cockpit gauges", "Softens the gauges when they are enlarged. Off shows square pixels.", "MAIN", "ENABLE_LINEAR_UPSCALING_HUD", true);
             Switch("Smooth rooms and menus", "The same for pictures outside space flight.", "MAIN", "ENABLE_LINEAR_UPSCALING_GUI", true);
