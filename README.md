@@ -71,12 +71,15 @@ The cursor movement speed key can be changed in the "Alt + J" config screen.
 
 
 #### Saved games:
-- The game has ten slots. Each game you save is also copied to the folder "saves", next to your saved games, whether you start the game with the launcher or not. The last 50 are kept.
-- The launcher's "Saves" page shows the slots and the copies with their place, ship, credits, kills and rating. It puts a copy back into a slot, after copying what was there. A copy marked "Always keep" stays until you delete it; at most 40 can be marked.
+- The game has ten slots. Each game you save is also copied to the folder "saves", next to your saved games, whether you start the game with the launcher or not. The last 50 are kept. One more can be there, see below.
+- The launcher's "Saves" page shows the slots and the copies with their place, ship, credits, kills and rating. It puts a copy back into a slot, after copying what was there. A copy marked "Always keep" stays until you delete it; at most 40 can be marked. Only a complete saved game can be put into a slot. This checks that every part is there and has the right size, not what the game does with it.
+- When there are more than 50 copies, the one put aside longest ago goes. Marked copies, games that are in a slot, and the game that was last replaced in a slot never go. With 40 marked and ten different games in the slots that makes 51.
+- Only files the patch or the launcher made are ever cleaned up: the name says when the copy was made (UTC) and holds a checksum of what is in it. Files you rename, change or put there yourself are left alone. So are copies of builds 52 and 53, whose names do not have the checksum: they stay until you delete them, and do not count.
 - "KEEP_SAVES=0" in the "[MAIN]" section of "p2_dark_en.ini" turns the copies off while playing.
 
 #### When something goes wrong:
-- "Start in recovery mode" on the launcher's "Help" page, or "DARK.EXE /recovery", starts once with the original graphics in a window and with all mods and this fork's additions off. No setting is changed, also not by what you switch in the game during that time.
+- "Start in recovery mode" on the launcher's "Help" page, or "DARK.EXE /recovery", starts once with the original graphics in a window and with all mods and this fork's additions off. Side missions follow the story, whatever is set. No setting, key or controller assignment is saved, also not what you change in the game during that time: it works until the game closes.
+- Saving works during a recovery start. The game you save over is copied first, to a file ending in "-recovery.iff" which is never cleaned up. No other copy is made, renamed or removed. The log files are written as always.
 - "Make a report" writes a text file to the folder "reports" with versions, checksums, graphics cards, mods, settings, logs and recent crashes. The names of the Windows user and the computer are taken out. It is not sent anywhere. Read it before you pass it on.
 - The logs of the last four starts are kept: "p2_dark_en.log" and "p2_dark_en.1.log" to "p2_dark_en.3.log".
 

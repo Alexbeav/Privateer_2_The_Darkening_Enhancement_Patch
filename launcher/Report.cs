@@ -49,6 +49,8 @@ namespace P2Launcher
             part("Versions", () =>
             {
                 line("Launcher: " + typeof(Report).Assembly.GetName().Version);
+                // The one that is running, wherever it was started from.
+                line(FileLine(typeof(Report).Assembly.Location));
                 long v = game.PatchVersion;
                 line("Patch: " + (v == 0 ? "missing" : v / 1000000000 + "." + v / 1000000 % 1000 + "." + v / 1000 % 1000 + "." + v % 1000));
                 foreach (string name in new[] { "p2den.dll", "DARK.EXE", "WAIL32.dll", "MSS32.dll", "libvlc.dll" })

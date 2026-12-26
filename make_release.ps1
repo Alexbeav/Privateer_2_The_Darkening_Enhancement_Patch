@@ -53,6 +53,8 @@ Invoke-Tool 'The launcher' 'dotnet' @('build', "$launcher\P2Launcher.csproj", '-
 
 $version = (Get-Item -LiteralPath "$work\p2_dark_en\p2_dark_en.dll").VersionInfo
 $number = '{0}.{1}.{2}.{3}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart, $version.FilePrivatePart
+$launcherNumber = (Get-Item -LiteralPath "$work\launcher\P2Launcher.exe").VersionInfo.FileVersion
+if ($launcherNumber -ne $number) { throw "The launcher says it is $launcherNumber, the patch $number. Change launcher\P2Launcher.csproj." }
 $name = "p2_dark_en_fork_$number" + $(if ($isChanged) { '-test' })
 
 # Only what is named here goes in. Game files, MSS32.dll, VLC and mods never do.

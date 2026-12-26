@@ -7,7 +7,8 @@
     <RootNamespace>P2Launcher</RootNamespace>
     <AssemblyTitle>Privateer 2 Launcher</AssemblyTitle>
     <Product>Privateer 2 Enhancement Patch</Product>
-    <Version>0.2.0</Version>
+    <!-- The number in p2_dark_en/version.h. make_release.ps1 refuses another one. -->
+    <Version>0.5.1.54</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>
