@@ -3,9 +3,10 @@
 // The game adds ships by chance in two cases: on arrival at a point, and during flight while few ships are around. Both
 // go through the routine at 0x44467A. Ships of a mission or of the story are added elsewhere and stay as they are.
 //
-// Each point has eight chances: traders, patrols, bounty hunters and then five gangs which attack the player. Every one is
-// tried on its own and brings one or two ships, so an arrival can meet ten attackers. Below the original hostility the gangs'
-// chances are smaller and only one gang comes at a time. The first three stay as they are.
+// The routine reads seven chances of a point: traders, patrols and then five gangs which attack the player (Kindred, Jincilla,
+// Kiowan, Chirichan, Papogod). Every one is tried on its own and brings one or two ships, so an arrival can meet ten
+// attackers. Below the original hostility the gangs' chances are smaller and only one gang comes at a time. The first two stay
+// as they are. The byte after them (0x4CC73B) belongs to another routine, for calls about work.
 //
 // The enemy level (0x52E24C, 0 to 15) sets how often enemies fire, how fast they turn and how many come. The game takes
 // the highest of three: a level from the player's kills, one from cash, cargo, ship and equipment, and one set by the story.
@@ -31,7 +32,7 @@
 static void* p_add_ships = (void*)0x44467A;
 // A gang's chance in percent of the original, by hostility (original, calmer, quiet), on arrival and in flight.
 static const int chances[3][2]{ {100, 100}, {50, 33}, {20, 0} };
-#define POINT_GANGS 0x4CC737            // five chances, every 20 bytes
+#define POINT_GANGS 0x4CC736            // five chances, every 20 bytes
 #define GANGS 5
 #define CURRENT_POINT 0x52E2FC
 #define ENEMY_LEVEL 0x52E24C
