@@ -24,7 +24,7 @@
     </Link>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)post_build_copy_to_game_folder.cmd" "$(OutDir)$(TargetName)$(TargetExt)"</Command>
-      <Message>Copy "ddraw.dll" to WC3 game folder.</Message>
+      <Message>Copy the DLL to the folder in P2_GAME_FOLDER, if that is set.</Message>
     </PostBuildEvent>
     <FxCompile>
       <EntryPointName>%(Filename)</EntryPointName>

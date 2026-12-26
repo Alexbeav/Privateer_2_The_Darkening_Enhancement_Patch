@@ -1,0 +1,105 @@
+<#
+Builds the patch, WAIL32.dll and the launcher and puts them into one zip with a list of checksums.
+Nothing is sent anywhere: the zip stays in the folder given with -Out.
+
+  .\make_release.ps1                     from a clean copy of the source, all changes committed
+  .\make_release.ps1 -AllowChanges       to try it out; the zip is marked "-test"
+
+Needs Visual Studio 2022 or its Build Tools with C++, the .NET SDK, and what README.md lists under "Compiling".
+#>
+[CmdletBinding()]
+param([string]$Out = (Join-Path $PSScriptRoot '..\release'), [switch]$AllowChanges)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+function Invoke-Tool([string]$What, [string]$Program, [string[]]$Arguments) {
+    $lines = & $Program @Arguments 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { $lines | Select-Object -Last 30 | Out-Host; throw "$What failed." }
+    $lines
+}
+
+$source = $PSScriptRoot
+$commit = "$(Invoke-Tool 'git' 'git' @('-C', $source, 'rev-parse', 'HEAD'))".Trim()
+$isChanged = [bool](Invoke-Tool 'git' 'git' @('-C', $source, 'status', '--porcelain'))
+if ($isChanged -and -not $AllowChanges) { throw 'There are changes which are not committed. Commit them, or use -AllowChanges for a test.' }
+
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio or its Build Tools were not found.' }
+$msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+if (-not $msbuild) { throw 'MSBuild was not found.' }
+
+$Out = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out))
+$work = Join-Path $Out ('build-' + $commit.Substring(0, 8))
+New-Item -ItemType Directory -Force $work | Out-Null
+
+# The same source gives the same files: no build time in them, and no path of this computer.
+$before = $env:_CL_, $env:_LINK_, $env:P2_GAME_FOLDER
+try {
+    $env:_CL_ = '/Brepro'; $env:_LINK_ = '/Brepro /PDBALTPATH:%_PDB%'; $env:P2_GAME_FOLDER = ''
+    foreach ($project in 'p2_dark_en', 'WAIL32') {
+        Write-Host "Building $project"
+        Invoke-Tool $project $msbuild @((Join-Path $source "$project\$project.vcxproj"), '/t:Rebuild', '/m', '/nologo', '/v:minimal', '/p:Configuration=Release', '/p:Platform=Win32',
+            "/p:SolutionDir=$source\", "/p:OutDir=$work\$project\", "/p:IntDir=$work\obj-$project\", '/p:PostBuildEventUseInBuild=false') | Out-Null
+    }
+} finally { $env:_CL_, $env:_LINK_, $env:P2_GAME_FOLDER = $before }
+Write-Host 'Building the launcher'
+Invoke-Tool 'The launcher' 'dotnet' @('build', (Join-Path $source 'launcher\P2Launcher.csproj'), '-c', 'Release', '--no-incremental', '-nologo', '-v', 'q', '-p:ContinuousIntegrationBuild=true', '-o', "$work\launcher") | Out-Null
+
+$version = (Get-Item -LiteralPath "$work\p2_dark_en\p2_dark_en.dll").VersionInfo
+$number = '{0}.{1}.{2}.{3}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart, $version.FilePrivatePart
+$name = "p2_dark_en_fork_$number" + $(if ($isChanged) { '-test' })
+
+# Only what is named here goes in. Game files, MSS32.dll, VLC and mods never do.
+$files = [ordered]@{
+    'LICENSE.txt'               = "$source\LICENSE"
+    'LICENSE-miniz.txt'         = "$source\p2_dark_en\miniz\LICENSE"
+    'MODS.md'                   = "$source\MODS.md"
+    'P2Launcher.exe'            = "$work\launcher\P2Launcher.exe"
+    'P2Launcher.exe.config'     = "$work\launcher\P2Launcher.exe.config"
+    'WAIL32.dll'                = "$work\WAIL32\WAIL32.dll"
+    'p2_dark_en_readme.md'      = "$source\README.md"
+    'p2den.dll'                 = "$work\p2_dark_en\p2_dark_en.dll"
+}
+$content = [ordered]@{}
+foreach ($file in $files.Keys) {
+    $data = [IO.File]::ReadAllBytes($files[$file])
+    foreach ($text in [Text.Encoding]::ASCII.GetString($data), [Text.Encoding]::Unicode.GetString($data)) {
+        if ($text.IndexOf([Environment]::GetFolderPath('UserProfile'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file holds a path of this computer's user." }
+    }
+    $content[$file] = $data
+}
+$content['INSTALL.txt'] = [Text.Encoding]::ASCII.GetBytes((@(
+    "Privateer 2 Enhancement Patch, fork build $number"
+    "Source: commit $commit$(if ($isChanged) { ' with changes that are not committed' })"
+    ''
+    'For the Windows version whose DARK.EXE loads P2DEN.dll, as the one on Steam does.'
+    '1. Install the original patch 0.5.1 first, with its libvlc pack. MSS32.dll and libvlc come with those and are not in this zip:'
+    '   https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases'
+    '2. Keep a copy of p2den.dll and WAIL32.dll, then put the files of this zip into the folder of DARK.EXE.'
+    '3. Start P2Launcher.exe, or DARK.EXE as before.'
+    'To go back, put the two old files back.'
+    ''
+) -join "`r`n"))
+$sha = [Security.Cryptography.SHA256]::Create()
+function Get-Sum([byte[]]$Data) { [BitConverter]::ToString($sha.ComputeHash($Data)).Replace('-', '').ToLowerInvariant() }
+$content['SHA256SUMS.txt'] = [Text.Encoding]::ASCII.GetBytes((($content.Keys | ForEach-Object { "$(Get-Sum $content[$_])  $_" }) -join "`n") + "`n")
+
+Add-Type -AssemblyName System.IO.Compression
+$zip = Join-Path $Out "$name.zip"
+# Every file has the time of the commit.
+$time = [DateTimeOffset]::FromUnixTimeSeconds([long]"$(Invoke-Tool 'git' 'git' @('-C', $source, 'log', '-1', '--format=%ct'))".Trim())
+$stream = [IO.File]::Create($zip)
+$archive = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($file in $content.Keys) {
+        $entry = $archive.CreateEntry($file, [IO.Compression.CompressionLevel]::Optimal)
+        $entry.LastWriteTime = $time
+        $to = $entry.Open()
+        $to.Write($content[$file], 0, $content[$file].Length)
+        $to.Dispose()
+    }
+} finally { $archive.Dispose(); $stream.Dispose() }
+
+$sum = Get-Sum ([IO.File]::ReadAllBytes($zip))
+[IO.File]::WriteAllText("$zip.sha256", "$sum  $name.zip`n")
+Write-Host "$zip`n$((Get-Item -LiteralPath $zip).Length) bytes, SHA-256 $sum`nNothing was published."

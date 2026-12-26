@@ -7,6 +7,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "p2_dark_en", "p2_dark_en\p2
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "WAIL32", "WAIL32\WAIL32.vcxproj", "{9A1D91C7-6D30-4FB7-A648-B634373C6B71}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "P2Launcher", "launcher\P2Launcher.csproj", "{4C0A8B54-6D1E-4B0C-9A75-2F6E1C7D5B32}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x86 = Debug|x86
@@ -21,6 +23,8 @@ Global
 		{9A1D91C7-6D30-4FB7-A648-B634373C6B71}.Debug|x86.Build.0 = Debug|Win32
 		{9A1D91C7-6D30-4FB7-A648-B634373C6B71}.Release|x86.ActiveCfg = Release|Win32
 		{9A1D91C7-6D30-4FB7-A648-B634373C6B71}.Release|x86.Build.0 = Release|Win32
+		{4C0A8B54-6D1E-4B0C-9A75-2F6E1C7D5B32}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{4C0A8B54-6D1E-4B0C-9A75-2F6E1C7D5B32}.Release|x86.ActiveCfg = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
