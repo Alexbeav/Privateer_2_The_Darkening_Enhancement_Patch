@@ -11,7 +11,7 @@
 #include "Mod_Models.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 46
+#define EFFECTS_BUILD 48
 #endif
 
 #define MODEL_NUMBERS 0x84

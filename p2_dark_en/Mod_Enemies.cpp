@@ -112,6 +112,7 @@ static void __declspec(naked) add_ships_hook(void) {
 
 static struct { int type, side; } logged[LOG_SHIPS];
 static int logged_point = -1, logged_target = -1;
+static bool is_logging = false;
 static bool was_military_after_player = false;
 
 static void Log_Line(const char* format, ...) {
@@ -152,6 +153,7 @@ static const char* Side_Name(int side) {
 }
 
 void Contacts_New_Flight() {
+    is_logging = ConfigReadInt(L"SPACE", L"FLIGHT_LOG", CONFIG_SPACE_FLIGHT_LOG) != 0;
     memset(logged, 0, sizeof(logged));
     logged_point = logged_target = -1;
     was_military_after_player = false;
@@ -159,6 +161,8 @@ void Contacts_New_Flight() {
 
 void Contacts_Update(const BYTE* space) {
 
+    if (!is_logging)
+        return;
     const int player = *(const int*)(space + 0x2785C), point = *(const int*)CURRENT_POINT;
     if (player < 0 || player >= LOG_SHIPS)
         return;

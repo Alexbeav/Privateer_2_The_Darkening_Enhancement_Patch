@@ -15,7 +15,6 @@ struct HUD_BLIP {
     float height;                       // above the plane of the radar
     BYTE colour;                        // in the game's palette
     bool is_target;
-    bool is_hostile = false, is_ship = false;
 };
 
 // Sides of a shield in the order of the game's records: front, then around.

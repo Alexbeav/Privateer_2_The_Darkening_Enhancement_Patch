@@ -228,7 +228,7 @@ namespace P2Launcher
                 Game.Write(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", i == 1 ? "0" : "1");
             });
             Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
-            Level("Flight display", "Where the panels are in widescreen. The last one follows hud.ini in the game's folder, which you can change while you fly.", new[] { "Original", "Panels at the edges", "My own (hud.ini)" }, game.MainIni, "SPACE", "HUD_LAYOUT", "0");
+            Level("Flight display", "Where the panels are in widescreen: as far in as on a 4:3 screen, or in the corners of yours. The last one follows hud.ini in the game's folder, which you can change while you fly.", new[] { "Original 4:3 places", "Screen corners", "My own (hud.ini)" }, game.MainIni, "SPACE", "HUD_LAYOUT", "1");
             Heading("Picture");
             Switch("Smooth the cockpit gauges", "Softens the gauges when they are enlarged. Off shows square pixels.", "MAIN", "ENABLE_LINEAR_UPSCALING_HUD", true);
             Switch("Smooth rooms and menus", "The same for pictures outside space flight.", "MAIN", "ENABLE_LINEAR_UPSCALING_GUI", true);
@@ -266,6 +266,7 @@ namespace P2Launcher
             Switch("Show damage on ships", "Hits on bare hull throw sparks. A failing side smokes, then burns.", "SPACE", "DAMAGE_EFFECTS", true);
             Heading("Enemies");
             Level("Hostility", "How often gangs attack by chance. Below Original only one gang comes at a time. Missions and the story are not changed.", new[] { "Original", "Calmer", "Quiet" }, game.MainIni, "SPACE", "HOSTILITY", "0");
+            Switch("Flight log", "Notes who turns up near you, whether they are hostile, and what you target, in p2_flight.log in the game's folder.", "SPACE", "FLIGHT_LOG", true);
             Switch("Wealth makes enemies tougher", "As in the original. Off leaves it to your kills and the story. Changes at your next landing.", "SPACE", "WEALTH_RAISES_ENEMIES", true);
             Heading("Story and flying");
             Switch("Courses use system jumps", "The autopilot and the map take a system jump when that is shorter. Each costs 200 credits, as always.", "SPACE", "GATE_ROUTES", true);
