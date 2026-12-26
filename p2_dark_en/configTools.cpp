@@ -568,6 +568,14 @@ static const wchar_t* Get_ConfigPath_InGame() {
         wConfigPath.append(L".ini");
 
         if (GetFileAttributes(wConfigPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            // A recovery start makes no files: it reads the one in the game's folder, or uses the defaults.
+            if (Is_Recovery_Start()) {
+                wstring local_ini = GetAppPath();
+                local_ini.append(L"\\").append(VER_PRODUCTNAME_STR).append(L"_ingame.ini");
+                if (GetFileAttributes(local_ini.c_str()) != INVALID_FILE_ATTRIBUTES)
+                    wConfigPath = local_ini;
+                return wConfigPath.c_str();
+            }
             if (!is_app_folder) { //if no ini file exists on the UAC path, first attempt to copy the ini from the local path.
                 wstring local_ini = GetAppPath();
                 local_ini.append(L"\\");
@@ -696,6 +704,11 @@ static bool Get_Recovery_Value(const wchar_t* section, const wchar_t* key, UINT&
         return true;
     }
     if (!_wcsicmp(section, L"MAIN") && (!_wcsicmp(key, L"BORDERLESS") || !_wcsicmp(key, L"SHORT_STORY_WAITS"))) {
+        value = 0;
+        return true;
+    }
+    // Side missions follow the story, as in the original.
+    if (!_wcsicmp(section, L"MAIN") && !_wcsicmp(key, L"NO_CD_UNRESTRICTED_MISSIONS")) {
         value = 0;
         return true;
     }

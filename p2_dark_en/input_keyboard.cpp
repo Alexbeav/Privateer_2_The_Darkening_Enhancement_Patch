@@ -220,6 +220,9 @@ static const DWORD keys_file_size = static_cast<DWORD>(P2_ACTIONS::Strafe_Up) * 
 //______________
 BOOL Keys_Save() {
 
+    if (Is_Recovery_Start())
+        return TRUE;
+
     wstring w_path = GetAppDataPath();
 
     if (!w_path.empty())
@@ -272,7 +275,9 @@ BOOL Keys_Load() {
             local_path.assign(VER_PRODUCTNAME_STR);
             local_path.append(L"_keys");
             local_path.append(L".dat");
-            if (GetFileAttributes(local_path.c_str()) != INVALID_FILE_ATTRIBUTES)
+            if (Is_Recovery_Start())
+                w_path = local_path;
+            else if (GetFileAttributes(local_path.c_str()) != INVALID_FILE_ATTRIBUTES)
                 CopyFile(local_path.c_str(), w_path.c_str(), TRUE);
         }
         //save the current keys if no files are found in the local or appdata paths.

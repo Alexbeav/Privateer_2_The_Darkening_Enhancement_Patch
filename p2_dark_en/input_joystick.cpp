@@ -135,6 +135,8 @@ bool Get_Joystick_Config_Path(wstring *p_ret_string) {
 	Debug_Info_Joy("Get_Joystick_Config_Path: %S", p_ret_string->c_str());
 
 	if (GetFileAttributes(p_ret_string->c_str()) == INVALID_FILE_ATTRIBUTES) {
+		if (Is_Recovery_Start())//makes no folders, there is nothing to read in one that is missing.
+			return true;
 		if (!CreateDirectory(p_ret_string->c_str(), nullptr)) {
 			Debug_Info_Error("Get_Joystick_Config_Path: could not create path: %S", p_ret_string->c_str());
 			p_ret_string->clear();
@@ -156,7 +158,7 @@ bool Get_Joystick_Config_Preset_Path(wstring* p_ret_string, bool create_if_not_e
 	if (GetFileAttributes(p_ret_string->c_str()) == INVALID_FILE_ATTRIBUTES) {
 		if (!create_if_not_exist)
 			return false;
-		if (!CreateDirectory(p_ret_string->c_str(), nullptr)) {
+		if (!Is_Recovery_Start() && !CreateDirectory(p_ret_string->c_str(), nullptr)) {
 			Debug_Info_Error("Get_Joystick_Config_Preset_Path: could not create presets path: %S", p_ret_string->c_str());
 			return false;
 		}
@@ -198,7 +200,7 @@ bool Get_Joystick_Config_Preset_Path_Local(wstring* p_ret_string, bool create_if
 	if (GetFileAttributes(p_ret_string->c_str()) == INVALID_FILE_ATTRIBUTES) {
 		if (!create_if_not_exist)
 			return false;
-		if (!CreateDirectory(p_ret_string->c_str(), nullptr)) {
+		if (!Is_Recovery_Start() && !CreateDirectory(p_ret_string->c_str(), nullptr)) {
 			Debug_Info_Error("Get_Joystick_Config_Preset_Path_Local: could not create presets path: %S", p_ret_string->c_str());
 			return false;
 		}
@@ -1457,6 +1459,9 @@ BOOL JOYSTICK::Profile_Load_First_Preset() {
 
 //___________________________________________________
 BOOL JOYSTICK::Profile_Save(const wchar_t* file_path) {
+
+	if (Is_Recovery_Start())//the new assignments work until the game closes, the files stay as they are.
+		return TRUE;
 
 	FILE* fileCache = nullptr;
 	DWORD profile_type = GAME_CODE;
