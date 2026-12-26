@@ -4955,6 +4955,7 @@ static void Stop_Space_Midi_Music() {
 
 
 static bool is_config_only = false;
+static bool is_all_saved = true;	//by the last OK
 
 //_____________________________________________________
 static void Set_Midi_Device_ID(UINT new_midi_device_id) {
@@ -5177,12 +5178,14 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 	case WM_COMMAND:
 		switch (LOWORD(wParam)) {
 		case IDOK: {
+			is_all_saved = true;
 			if (controller_enhancements_enabled)
-				Joysticks.Save();
+				is_all_saved = Joysticks.Save() != FALSE;
 			else
 				Legacy_Joystick.Save();
 			Mouse.Save();
-			Keys_Save();
+			if (!Keys_Save())
+				is_all_saved = false;
 			Set_Midi_Device_ID(midi_device_id_temp);
 			//EnableWindow(hwndParent, TRUE);
 			DestroyWindow(hwndDlg);
@@ -5261,15 +5264,19 @@ static HWND JoyConfig_Create(HWND hwnd, HINSTANCE hinstance) {
 //___________________
 BOOL JoyConfig_Main() {
 
-	Pause_Set(PAUSE_JOYSTICK, true);
-	if (!Pause_Wait(2000)) {	// it loads something, or waits for a film
-		Pause_Set(PAUSE_JOYSTICK, false);
-		return FALSE;
+	//Without the game there is no thread of it that could pause.
+	if (!is_config_only) {
+		Pause_Set(PAUSE_JOYSTICK, true);
+		if (!Pause_Wait(2000)) {	// it loads something, or waits for a film
+			Pause_Set(PAUSE_JOYSTICK, false);
+			return FALSE;
+		}
 	}
 	PROFILE_TYPE saved_pro_type = current_pro_type;
 	current_pro_type = PROFILE_TYPE::Space;
 
 	if (!JoyConfig_Create(*p_p2_hWinMain, phinstDLL)) {
+		Debug_Info_Error("JoyConfig_Main: the window could not be made, error %u", GetLastError());
 		current_pro_type = saved_pro_type;
 		Pause_Set(PAUSE_JOYSTICK, false);
 		return FALSE;
@@ -5324,8 +5331,9 @@ BOOL JoyConfig_Main() {
 }
 
 
+//The exit code of the program, which the launcher tells the player about.
 //___________________
-void JoyConfig_Only() {
+int JoyConfig_Only() {
 
 	is_config_only = true;
 	SetProcessDPIAware();
@@ -5339,5 +5347,7 @@ void JoyConfig_Only() {
 	SystemParametersInfo(SPI_GETWORKAREA, 0, &rc, 0);
 	*p_p2_hWinMain = CreateWindowEx(0, L"STATIC", L"", WS_POPUP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hinst_DARK, nullptr);
 
-	JoyConfig_Main();
+	if (!JoyConfig_Main())
+		return 2;
+	return is_all_saved ? 0 : 3;
 }

@@ -671,10 +671,8 @@ void Check_Command_Line_Overrides() {
 
     Check_Config_Files_Exist();
 
-    if (is_controls_only) {
-        JoyConfig_Only();
-        ExitProcess(0);
-    }
+    if (is_controls_only)
+        ExitProcess(JoyConfig_Only());
 }
 
 

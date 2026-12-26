@@ -246,7 +246,7 @@ BOOL Keys_Save() {
         fclose(fileCache);
     }
     else {
-        Debug_Info_Error("Keys_Save(), _wfopen_s failed: %S", w_path);
+        Debug_Info_Error("Keys_Save(), _wfopen_s failed: %S", w_path.c_str());
         return FALSE;
     }
     //Debug_Info("Keys_Save(), Save Success: %S", w_path);
@@ -316,7 +316,7 @@ BOOL Keys_Load() {
         fclose(fileCache);
     }
     else {
-        Debug_Info_Error("Keys_Load(), _wfopen_s failed: %S", w_path);
+        Debug_Info_Error("Keys_Load(), _wfopen_s failed: %S", w_path.c_str());
         return FALSE;
     }
     //Debug_Info("Keys_Load(), Load Success: %S", w_path);

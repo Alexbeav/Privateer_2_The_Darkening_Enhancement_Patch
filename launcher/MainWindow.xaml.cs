@@ -373,21 +373,37 @@ namespace P2Launcher
             {
                 Process process = game.Start("/controls");
                 IsEnabled = false;
-                Say("The controller window is open.");
-                process.EnableRaisingEvents = true;
-                void done() => Dispatcher.BeginInvoke((Action)(() =>
+                Say("Opening the controller window.");
+                // Only what can be seen counts: a program that starts and ends has not opened anything yet.
+                bool wasSeen = false;
+                var look = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+                look.Tick += (a, b) =>
                 {
-                    if (IsEnabled)
+                    bool hasEnded = process.HasExited;
+                    if (!hasEnded)
+                    {
+                        if (!wasSeen && Game.HasWindow(process))
+                        {
+                            wasSeen = true;
+                            Say("The controller window is open.");
+                        }
                         return;
+                    }
+                    look.Stop();
+                    int code = process.ExitCode;
+                    process.Dispose();
                     IsEnabled = true;
                     Activate();
                     Show("Controls");
-                    Say("The controller window is closed.");
-                    process.Dispose();
-                }));
-                process.Exited += (a, b) => done();
-                if (process.HasExited)
-                    done();
+                    // 0: closed as it should. 3: a file could not be written. See JoyConfig_Only.
+                    if (code == 3)
+                        Say("Not all of your controls could be saved. The patch's log in the game's folder says which file could not be written.", true);
+                    else if (code != 0 || !wasSeen)
+                        Say("The controller window could not be opened" + (code != 0 ? " (code " + code + ")" : "") + ". Press Alt+J in the game instead.", true);
+                    else
+                        Say("The controller window is closed.");
+                };
+                look.Start();
             });
             Page.Children.Add(open);
             if (!isReady)

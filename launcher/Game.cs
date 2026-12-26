@@ -106,6 +106,28 @@ namespace P2Launcher
             return all.Length > 0;
         }
 
+        delegate bool WindowCallback(IntPtr window, IntPtr value);
+        [DllImport("user32")]
+        static extern bool EnumWindows(WindowCallback callback, IntPtr value);
+        [DllImport("user32")]
+        static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32")]
+        static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+        /// <summary>True once a program shows a window, dialogs included.</summary>
+        public static bool HasWindow(Process process)
+        {
+            uint wanted = (uint)process.Id;
+            bool isFound = false;
+            EnumWindows((window, value) =>
+            {
+                GetWindowThreadProcessId(window, out uint owner);
+                isFound |= owner == wanted && IsWindowVisible(window);
+                return !isFound;
+            }, IntPtr.Zero);
+            return isFound;
+        }
+
         public Process Start(string arguments = "") =>
             Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
     }
