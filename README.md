@@ -14,8 +14,16 @@ HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc
 - Optional HD wide screen space view, see [Wide screen space](#wide-screen-space).
 - Optional 60 fps space flight at the normal game speed, see [Smooth space flight](#smooth-space-flight).
 
-## Intended future enhancements:
-- Wide screen placement for the cockpit gauges, radar and comms.
+- Mods with new models, textures and settings (see [MODS.md](MODS.md)) and a launcher for settings and mods.
+
+## Changes to how the game plays:
+These are on by default and each has its own setting in the "[SPACE]" section, 0 for off. The launcher's "Classic" button on the Gameplay page turns all of them off.
+- "LONG_LANDING_RANGE": landing can be requested 48 units from a planet instead of 16. "NEW_LANDING_VIEW": the ship turns to the planet when landing.
+- "GATE_ROUTES": the autopilot and the map use system jumps when that is shorter, for 200 credits each. Without 200 credits they use the original course.
+- "SHOTS_FROM_GUNS": shots start in front of the gun after the ship has moved, for all ships.
+- "FAR_OBJECTS": things are drawn up to 5120 units away instead of 1024.
+- "SOFT_DEAD_ZONE": joystick movement starts from zero at the edge of the dead zone, which is half as wide for the same setting.
+- "GUN_RANGE_MARK", "THREAT_MARK", "DAMAGE_EFFECTS": extra marks and effects. "FLIGHT_LOG": notes ships near you in "p2_flight.log".
 
 
 ## Acknowledgements:
@@ -48,19 +56,21 @@ The cursor movement speed key can be changed in the "Alt + J" config screen.
 
 
 #### Wide screen space:
-- Space flight can be displayed in high resolution wide screen. This is off by default. To enable it set the size in the "[SPACE]" section of "p2_dark_en.ini", eg. "WIDE_WIDTH=1920" and "WIDE_HEIGHT=1080". Set both to 0 to disable it.
+- Space flight can be displayed in high resolution wide screen. This is off by default. To enable it set the size in the "[SPACE]" section of "p2_dark_en.ini", eg. "WIDE_WIDTH=1920" and "WIDE_HEIGHT=1080". To turn it off set "WIDE=0". Setting both sizes to 0 turns it off only while the file has no "WIDE" line. Any other size that cannot be used counts as 1920x1080.
 - The largest supported size is 2048 in either direction, the result is scaled to fit your display. The height must be at least 480 and the shape 4:3 or wider.
-- The cockpit gauges, radar and comms remain in the centre 4:3 area. Menus and planet screens are unchanged.
+- The gauges, radar and comms move to the corners of the screen. "HUD_LAYOUT=0" keeps them in the centre 4:3 area. Menus and planet screens are unchanged.
 
 
 #### Smooth space flight:
-- The game moves everything a fixed amount per frame, so raising "CYCLE_HZ_SPACE" also speeds up the game. Setting "SMOOTH=1" in the "[SPACE]" section of "p2_dark_en.ini" instead shows an extra in-between picture for each game update, giving 60 fps at the default 30 Hz. This is off by default and needs the wide screen space view to be enabled.
+- The game moves everything a fixed amount per frame, so raising "CYCLE_HZ_SPACE" also speeds up the game. Setting "SMOOTH=1" in the "[SPACE]" section of "p2_dark_en.ini" instead shows extra in-between pictures for each game update: as many as your screen can show, up to 180 a second, or 60 with "SMOOTH_TO_SCREEN=0". On a screen slower than 60 Hz there are fewer. This is off by default. It works with or without the wide screen view.
+- The game's speed stays the same as long as the computer keeps up. When it does not, the game slows down, as the original does.
 - Ships, planets, stars, dust, target markers and lens flares are smoothed. The cockpit gauges, radar and comms still update at the normal rate.
-- Controls respond about 1/60 of a second later than without it.
+- Controls respond up to 1/30 of a second later than without it.
 
 
 ## Compiling:
 - To compile, this project requires the [VLC media player sdk vlc-3.0.21](https://download.videolan.org/pub/videolan/vlc/last/win32/) and the [libvlcpp C++ bindings](https://github.com/videolan/libvlcpp). I've set up relative paths for these, and they should be installed adjacent to the projects solution folder to avoid the need to modify any project settings.
+- The NuGet package Microsoft.Windows.CppWinRT 2.0.250303.1 is needed as well. Restore the packages of the solution before the first build.
 - There is also an included batch file "post_build_copy_to_game_folder.cmd". That is set to copy the newly created DLL to your game folder after the build process completes. This should be edited to match your game installation path.
 
 ## Donations:
