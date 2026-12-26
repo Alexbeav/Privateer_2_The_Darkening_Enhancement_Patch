@@ -63,6 +63,8 @@ $files = [ordered]@{
 $content = [ordered]@{}
 foreach ($file in $files.Keys) {
     $data = [IO.File]::ReadAllBytes($files[$file])
+    # Git may give the texts either kind of line end.
+    if ($file -match '\.(txt|md)$') { $data = [Text.Encoding]::UTF8.GetBytes(([Text.Encoding]::UTF8.GetString($data) -replace "`r?`n", "`r`n")) }
     foreach ($text in [Text.Encoding]::ASCII.GetString($data), [Text.Encoding]::Unicode.GetString($data)) {
         foreach ($path in [Environment]::GetFolderPath('UserProfile'), $source) {
             if ($text.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file holds a path of this computer." }
