@@ -386,6 +386,7 @@ static void RenderTargets_Destroy() {
 }
 
 
+// The surface in use is only given up once the new one is complete. FALSE: it is still there.
 //___________________________________________________
 BOOL Space2D_Surface_Recreate(UINT width, UINT height) {
 
@@ -394,9 +395,20 @@ BOOL Space2D_Surface_Recreate(UINT width, UINT height) {
     if (surface_space2D->GetWidth() == width && surface_space2D->GetHeight() == height)
         return TRUE;
 
+    DrawSurface8_RT* surface = nullptr;
+    try {
+        surface = new DrawSurface8_RT(0, 0, width, height, 32, 0x00000000, false, 0);
+    }
+    catch (const std::bad_alloc&) {
+    }
+    if (!surface || !surface->Is_Complete()) {
+        delete surface;
+        Debug_Info_Error("Space2D_Surface_Recreate: no surface of %u x %u", width, height);
+        return FALSE;
+    }
     ID3D11SamplerState* p_sampler = surface_space2D->Get_Default_SamplerState();
     delete surface_space2D;
-    surface_space2D = new DrawSurface8_RT(0, 0, width, height, 32, 0x00000000, false, 0);
+    surface_space2D = surface;
     surface_space2D->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
     surface_space2D->Set_Default_SamplerState(p_sampler);
     return TRUE;
@@ -464,7 +476,7 @@ bool Display_Dx_Recover() {
             HudDraw_Release_Target();
             NavMap_Release_Target();
             Display_Dx_Destroy();
-            is_good = Display_Dx_Setup(display_window, clientWidth, clientHeight) != 0;
+            is_good = Display_Dx_Setup(display_window, clientWidth, clientHeight) != 0 && Space2D_Surface_Recreate(space_width, space_height);
         }
         if (!is_good) {
             Debug_Info_Error("The graphics device cannot be set up again");
@@ -476,7 +488,6 @@ bool Display_Dx_Recover() {
         colour_options_buff = colours;
         colour_options_buff_data->UpdateData(g_d3dDeviceContext, 0, &colour_options_buff);
         surface_gui->Set_Copy(gui);
-        Space2D_Surface_Recreate(space_width, space_height);
         surface_space2D->Set_Default_SamplerState(is_sharp ? pd3dPS_SamplerState_Point : pd3dPS_SamplerState_Linear);
         device_number++;
         is_device_lost = false;

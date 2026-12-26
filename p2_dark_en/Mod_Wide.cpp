@@ -653,22 +653,32 @@ static void Wide_Free_Buffers() {
 }
 
 
+// The buffers in use are only given up once all the new ones are there.
 //______________________________
 static bool Wide_Get_Buffers() {
 
     if (wide_colour && buffer_width == wide_width && buffer_height == wide_height)
         return true;
-    Wide_Free_Buffers();
 
-    wide_colour = new (std::nothrow) BYTE[wide_width * wide_height];
-    wide_depth = new (std::nothrow) WORD[wide_width * wide_height];
-    hud_x_map = new (std::nothrow) int[hud_width];
-    layer = new (std::nothrow) BYTE[layer_width * LAYER_HEIGHT];
-    layer_scene = new (std::nothrow) BYTE[layer_width * LAYER_HEIGHT];
-    if (!wide_colour || !wide_depth || !hud_x_map || !layer || !layer_scene) {
-        Wide_Free_Buffers();
+    BYTE* const new_colour = new (std::nothrow) BYTE[wide_width * wide_height];
+    WORD* const new_depth = new (std::nothrow) WORD[wide_width * wide_height];
+    int* const new_x_map = new (std::nothrow) int[hud_width];
+    BYTE* const new_layer = new (std::nothrow) BYTE[layer_width * LAYER_HEIGHT];
+    BYTE* const new_scene = new (std::nothrow) BYTE[layer_width * LAYER_HEIGHT];
+    if (!new_colour || !new_depth || !new_x_map || !new_layer || !new_scene) {
+        delete[] new_colour;
+        delete[] new_depth;
+        delete[] new_x_map;
+        delete[] new_layer;
+        delete[] new_scene;
         return false;
     }
+    Wide_Free_Buffers();
+    wide_colour = new_colour;
+    wide_depth = new_depth;
+    hud_x_map = new_x_map;
+    layer = new_layer;
+    layer_scene = new_scene;
     for (UINT x = 0; x < hud_width; x++)
         hud_x_map[x] = (int)(x * GUI_WIDTH / hud_width);
     buffer_width = wide_width;
@@ -693,20 +703,19 @@ static void Set_BRender_Buffers(DWORD colour_pixels, DWORD depth_pixels, UINT wi
 }
 
 
-//__________________________
-static void Wide_Activate() {
+static bool view_failed = false;     // this flight is not shown as the settings say
+static bool smooth_failed = false;
 
+// Starts drawing at the size that was set. False if there is no room for it: nothing is drawn that way then.
+//__________________________
+static bool Wide_Activate() {
+
+    smooth_failed = false;
     if (!wide_width)
-        return;
+        return Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT) != FALSE;
     if (!Wide_Get_Buffers() || !Space2D_Surface_Recreate(wide_width, wide_height)) {
-        Debug_Info_Error("Wide_Activate: setup failed, using the original drawing.");
-        if (!Wide_Set_Size(0, 0)) {
-            // The view cannot be shown, and the game's code is not made for its own.
-            MessageBoxW(nullptr, L"The view in space could neither be changed nor put back, so the game has to close.\n\nYour saved games are not affected.",
-                L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-            TerminateProcess(GetCurrentProcess(), 1);
-        }
-        return;
+        Debug_Info_Error("Wide_Activate: no room for a view of %u x %u.", wide_width, wide_height);
+        return false;
     }
     Set_BRender_Buffers((DWORD)wide_colour, (DWORD)wide_depth, wide_width, wide_height);
     wide_active = true;
@@ -717,9 +726,44 @@ static void Wide_Activate() {
     }
     Hud_Set_Picture(p_p2_main_image_buffer->buff, (int)((hud_left * GUI_WIDTH + hud_width - 1) / hud_width));
     if (option_smooth)
-        Smooth_Begin(wide_width, wide_height, wide_colour, option_to_screen);
+        smooth_failed = !Smooth_Begin(wide_width, wide_height, wide_colour, option_to_screen);
     Wide_Clear_All();
-    Debug_Info("Wide_Activate: %d x %d, smooth %d", wide_width, wide_height, option_smooth);
+    Debug_Info("Wide_Activate: %d x %d, smooth %d", wide_width, wide_height, option_smooth && !smooth_failed);
+    return true;
+}
+
+
+// Stops drawing that way. The surface keeps its size until the next one is there.
+//____________________________
+static void Wide_Deactivate() {
+
+    if (!wide_active)
+        return;
+    wide_active = false;
+    Hud_Set_Picture(nullptr, 0);
+    Smooth_End();
+    Set_BRender_Buffers(game_colour_pixels, game_depth_pixels, GUI_WIDTH, GUI_HEIGHT);
+    memset((void*)game_colour_pixels, 0, GUI_WIDTH * GUI_HEIGHT);
+    memset((void*)game_depth_pixels, 0xFF, GUI_WIDTH * GUI_HEIGHT * sizeof(WORD));
+}
+
+
+// The last resort: the game's own drawing for this flight. The settings stay, and are tried again later.
+//________________________________
+static void Wide_Use_Original() {
+
+    view_failed = true;
+    if (!Wide_Set_Size(0, 0)) {
+        // The view cannot be shown, and the game's code is not made for its own.
+        MessageBoxW(nullptr, L"The view in space could neither be changed nor put back, so the game has to close.\n\nYour saved games are not affected.",
+            L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
+    Debug_Info_Error("The view of the settings cannot be shown, so this flight uses the original drawing.");
+    MessageBoxW(nullptr, L"The view in space that is set cannot be shown now, most likely because memory is short, so this flight uses the original one.\n\n"
+        L"Your settings are not changed. They are tried again when you close the options screen (Alt+O) and in the next flight.",
+        L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 
@@ -756,7 +800,13 @@ static void Wide_Begin() {
     Keep_Spare_Memory();
     Effects_New_Flight();
     Contacts_New_Flight();
-    Wide_Activate();
+    // After a flight without them, the settings are tried again. The game makes its cameras later than this.
+    const bool is_set = !view_failed || Wide_Choose_Size();
+    view_failed = false;
+    if (!is_set || (wide_width && !Wide_Activate()))
+        Wide_Use_Original();
+    else
+        view_failed = smooth_failed;
 }
 
 
@@ -775,38 +825,40 @@ void Wide_End() {
 }
 
 
-// Change the drawing during a flight. False if it stays as it was.
+// Change the drawing during a flight. False if it stays as it was. The new choice only counts once it can be drawn.
 //_________________________________________
 static bool Wide_Apply_Options(BYTE* space) {
 
-    if (in_flight && wide_active) {
-        wide_active = false;
-        Hud_Set_Picture(nullptr, 0);
-        Smooth_End();
-        Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
-        Set_BRender_Buffers(game_colour_pixels, game_depth_pixels, GUI_WIDTH, GUI_HEIGHT);
-        memset((void*)game_colour_pixels, 0, GUI_WIDTH * GUI_HEIGHT);
-        memset((void*)game_depth_pixels, 0xFF, GUI_WIDTH * GUI_HEIGHT * sizeof(WORD));
-    }
+    if (in_flight)
+        Wide_Deactivate();
 
-    // If it cannot be changed, the old view is still what everything is set to, and goes on.
-    const bool is_changed = Wide_Choose_Size();
+    // Without the spare memory: it is there to keep the flight going, not for a larger picture.
+    const std::new_handler handler = std::set_new_handler(nullptr);
+    const bool is_changed = Wide_Choose_Size() && (!in_flight || (Wide_Activate() && !smooth_failed));
+    std::set_new_handler(handler);
     if (is_changed) {
+        view_failed = false;
         used_wide = option_wide;
         used_smooth = option_smooth;
         used_to_screen = option_to_screen;
         used_3d = option_3d;
     }
     else {
-        Debug_Info_Error("The view could not be changed, so it stays as it was.");
+        Debug_Info_Error("The view could not be changed. Going back to the one before.");
+        if (in_flight)
+            Wide_Deactivate();
         option_wide = used_wide;
         option_smooth = used_smooth;
         option_to_screen = used_to_screen;
         option_3d = used_3d;
+        // What was in use is still there, so this needs no new memory, except for the pictures in between.
+        const bool is_back = Wide_Choose_Size() && (!in_flight || Wide_Activate());
+        view_failed = in_flight && smooth_failed;
+        if (!is_back)
+            Wide_Use_Original();
     }
     if (!in_flight)
         return is_changed;
-    Wide_Activate();
 
     // Main and background cameras. The aspect is at +0x10 in the camera data, which the actor points to at +0x5C.
     for (DWORD offset : { 0x24428, 0x26860 }) {
@@ -923,9 +975,10 @@ void __cdecl Wide_Options_Closed(BYTE* space) {
         ConfigWriteInt(L"MAIN", L"SHORT_STORY_WAITS", option_short_waits);
     }
 
-    if (option_wide == used_wide && option_smooth == used_smooth && option_to_screen == used_to_screen && option_3d == used_3d)
+    const bool is_same = option_wide == used_wide && option_smooth == used_smooth && option_to_screen == used_to_screen && option_3d == used_3d;
+    if (is_same && !view_failed)
         return;
-    if (!Wide_Apply_Options(space))
+    if (!Wide_Apply_Options(space) || is_same)
         return;
     ConfigWriteInt(L"SPACE", L"NEW_3D", option_3d);
     ConfigWriteInt(L"SPACE", L"WIDE", option_wide);

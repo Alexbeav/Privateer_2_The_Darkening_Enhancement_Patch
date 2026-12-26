@@ -1249,6 +1249,10 @@ public:
         SetRenderTarget(p_depthStencilView);
         staging->Display_Masked();
     }
+    // False if the graphics card had no room for it.
+    bool Is_Complete() {
+        return isTexture() && isVertex() && staging && staging->isTexture() && staging->isVertex();
+    }
     BOOL Clear_Texture(DWORD colour) {
         std::fill(copy.begin(), copy.end(), (BYTE)colour);
         staging->Clear_Texture(colour);
