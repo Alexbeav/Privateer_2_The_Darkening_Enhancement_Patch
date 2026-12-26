@@ -34,7 +34,7 @@ namespace P2Launcher
             }
             AllowDrop = true;
             Drop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddMods(files); };
-            Activated += (s, e) => { if (page == "Mods") { mods.Load(); Show(page); } };
+            Activated += (s, e) => { if (page == "Mods") Show(page); };
             string first = arguments.FirstOrDefault(a => a.StartsWith("/page:", StringComparison.OrdinalIgnoreCase));
             Show(pages.FirstOrDefault(p => first != null && p.Equals(first.Substring(6), StringComparison.OrdinalIgnoreCase)) ?? "Play");
         }
@@ -81,7 +81,7 @@ namespace P2Launcher
                 case "Video": ShowVideo(); break;
                 case "Gameplay": ShowGameplay(); break;
                 case "Controls": ShowControls(); break;
-                case "Mods": ShowMods(); break;
+                case "Mods": Try(() => mods.Load(true)); ShowMods(); break;
             }
             Scroll.ScrollToVerticalOffset(at);
         }
@@ -172,8 +172,11 @@ namespace P2Launcher
                 return;
             bool on(string key) => Game.Read(game.MainIni, "SPACE", key, "0") == "1";
             Heading("Your set-up");
-            Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + Game.Read(game.MainIni, "SPACE", "WIDE_WIDTH", "1920") + " x " + Game.Read(game.MainIni, "SPACE", "WIDE_HEIGHT", "1080") : "original 4:3") +
+            Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + SpaceSize().Width + " x " + SpaceSize().Height : "original 4:3") +
                 (!on("SMOOTH") ? ", 30 fps" : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? ", frames as fast as the screen" : ", 60 fps") + (on("NEW_3D") ? ", new 3D graphics" : ", original 3D graphics"), "Text", 15, 6));
+            Try(() => mods.Load());
+            if (mods.IsUnreadable)
+                Page.Children.Add(Text("All mods are off: mods.ini cannot be read.", "Warn", 14, 4));
             var active = mods.Mods.Where(m => m.IsOn && m.Problem == "").Select(m => m.Name).ToList();
             Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
             foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Problem != ""))
@@ -196,6 +199,30 @@ namespace P2Launcher
         [DllImport("user32", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE result);
 
+        const int MaxSize = 2048;
+        /// <summary>The sizes the patch can draw space in (Mod_Wide.cpp). With any other it uses 1920 x 1080.</summary>
+        static bool CanDraw(int width, int height) => width <= MaxSize && height <= MaxSize && height >= 480 && width * 3 >= height * 4;
+
+        /// <summary>The size space is really drawn in, whatever the file says.</summary>
+        (int Width, int Height) SpaceSize()
+        {
+            int read(string key, int otherwise) => int.TryParse(Game.Read(game.MainIni, "SPACE", key, ""), out int n) ? n : otherwise;
+            int width = read("WIDE_WIDTH", 1920), height = read("WIDE_HEIGHT", 1080);
+            return CanDraw(width, height) ? (width & ~7, height) : (1920, 1080);
+        }
+
+        /// <summary>The sizes to choose from: those of the screen, and for a finer screen the largest of its shape.</summary>
+        public static List<(int Width, int Height)> SpaceSizes(IEnumerable<(int Width, int Height)> screens, (int Width, int Height) now)
+        {
+            var sizes = new List<(int Width, int Height)> { now, (1280, 720), (1600, 900), (1920, 1080) };
+            foreach (var screen in screens.Where(s => s.Height >= 720 && s.Width > s.Height))
+            {
+                double by = Math.Min(1, Math.Min(MaxSize / (double)screen.Width, MaxSize / (double)screen.Height));
+                sizes.Add(((int)(screen.Width * by) & ~7, (int)Math.Round(screen.Height * by) & ~1));
+            }
+            return sizes.Where(s => CanDraw(s.Width, s.Height)).Distinct().OrderBy(s => s.Width * s.Height).ThenBy(s => s.Width).ToList();
+        }
+
         void ShowVideo()
         {
             Heading("Display");
@@ -206,15 +233,13 @@ namespace P2Launcher
                     Game.Write(game.UserIni, "MAIN", "BORDERLESS", i.ToString());
                 Game.Write(game.UserIni, "MAIN", "WINDOWED", i == 2 ? "1" : "0");
             }, File.Exists(game.UserIni));
-            int read(string key, int otherwise) => int.TryParse(Game.Read(game.MainIni, "SPACE", key, ""), out int n) ? n : otherwise;
-            var now = (Width: read("WIDE_WIDTH", 1920), Height: read("WIDE_HEIGHT", 1080));
-            var sizes = new List<(int Width, int Height)> { now };
+            var now = SpaceSize();
+            var screens = new List<(int Width, int Height)>();
             var screen = new DEVMODE { Size = (short)Marshal.SizeOf(typeof(DEVMODE)) };
             for (int i = 0; EnumDisplaySettings(null, i, ref screen); i++)
-                if (screen.Height >= 720 && screen.Width > screen.Height && !sizes.Contains((screen.Width, screen.Height)))
-                    sizes.Add((screen.Width, screen.Height));
-            sizes = sizes.OrderBy(s => s.Width * s.Height).ThenBy(s => s.Width).ToList();
-            Choice("Resolution", "How finely widescreen space flight is drawn. Higher is sharper, but more work for the processor.", sizes.Select(s => s.Width + " x " + s.Height).ToList(), sizes.IndexOf(now), i =>
+                screens.Add((screen.Width, screen.Height));
+            var sizes = SpaceSizes(screens, now);
+            Choice("Drawing size in space", "How finely widescreen space flight is drawn, at most 2048 across. The result is enlarged to fill your screen, whose own setting stays as it is. Higher is sharper, but more work for the processor.", sizes.Select(s => s.Width + " x " + s.Height).ToList(), sizes.IndexOf(now), i =>
             {
                 Game.Write(game.MainIni, "SPACE", "WIDE_WIDTH", sizes[i].Width.ToString());
                 Game.Write(game.MainIni, "SPACE", "WIDE_HEIGHT", sizes[i].Height.ToString());
@@ -222,7 +247,7 @@ namespace P2Launcher
             Heading("Space flight");
             Switch("Widescreen", "Fill a wide screen in space. Rooms and menus stay 4:3.", "SPACE", "WIDE", false);
             int rate = Game.Read(game.MainIni, "SPACE", "SMOOTH", "0") != "1" ? 0 : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? 2 : 1;
-            Choice("Frames a second in space", "The game's own speed stays the same. The last one shows as many as your screen, up to 180: set the screen itself to 120 Hz or more in Windows.", new[] { "30", "60", "Same as the screen" }, rate, i =>
+            Choice("Frames a second in space", "The game's own speed stays the same while the computer keeps up. The last one shows as many as your screen, up to 180: set the screen itself to 120 Hz or more in Windows.", new[] { "30", "60", "Same as the screen" }, rate, i =>
             {
                 Game.Write(game.MainIni, "SPACE", "SMOOTH", i > 0 ? "1" : "0");
                 Game.Write(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", i == 1 ? "0" : "1");
@@ -248,12 +273,38 @@ namespace P2Launcher
             Choice(name, about, choices, now, i => Game.Write(file, section, key, i.ToString()));
         }
 
+        /// <summary>What changes how the game plays, as in the game without these additions.</summary>
+        public static readonly (string Section, string Key, string Value)[] Classic = Preset("0");
+        public static readonly (string Section, string Key, string Value)[] Standard = Preset("1");
+
+        static (string Section, string Key, string Value)[] Preset(string on)
+        {
+            var list = new List<(string, string, string)> { ("SPACE", "AIM_ASSIST", "0"), ("SPACE", "HOSTILITY", "0"), ("SPACE", "WEALTH_RAISES_ENEMIES", "1"), ("MAIN", "SHORT_STORY_WAITS", "0") };
+            list.AddRange(new[] { "GUN_RANGE_MARK", "THREAT_MARK", "DAMAGE_EFFECTS", "FLIGHT_LOG", "GATE_ROUTES", "LONG_LANDING_RANGE", "NEW_LANDING_VIEW", "SHOTS_FROM_GUNS", "FAR_OBJECTS", "SOFT_DEAD_ZONE", "HUD_LAYOUT", "ONE_WEAPONS_PANEL", "NAV_PANEL" }.Select(k => ("SPACE", k, on)));
+            return list.ToArray();
+        }
+
         void ShowGameplay()
         {
+            Page.Children.Add(Text("Everything here can be switched on its own. The buttons set all of it at once; pictures and sharpness are on the Video page.", "Muted", 14, 10));
+            var presets = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            foreach (var preset in new[] { (Name: "Classic: play as in 1996", Values: Classic), (Name: "The patch's own choice", Values: Standard) })
+            {
+                var button = new Button { Content = preset.Name, Margin = new Thickness(0, 0, 8, 0) };
+                button.Click += (s, e) =>
+                {
+                    if (Try(() => { foreach (var one in preset.Values) Game.Write(game.MainIni, one.Section, one.Key, one.Value); }))
+                        Say("Saved: " + preset.Name + ".");
+                    Show("Gameplay");
+                };
+                presets.Children.Add(button);
+            }
+            Page.Children.Add(presets);
             Heading("Combat");
             Level("Aim assist", "Turns your shots towards the target when they would pass close to it. Large helps from furthest away.", new[] { "Off", "Small", "Medium", "Large" }, game.MainIni, "SPACE", "AIM_ASSIST", "0");
             Switch("Gun range mark", "A ring around the lead marker while your guns can reach the target. Green for all guns, yellow for some.", "SPACE", "GUN_RANGE_MARK", true);
             Switch("Danger mark", "Five bars under your target and every ship hunting you. More bars: fewer hits from its guns destroy your ship. No bars lit: no guns.", "SPACE", "THREAT_MARK", true);
+            Switch("Shots start at the guns", "Yours and everyone's. Off is as in 1996: a fast ship flies into its own shots, so they seem to come out of it.", "SPACE", "SHOTS_FROM_GUNS", true);
             Switch("Modern lighting", "Shadows, softer dark sides, darker corners and glow. Explosions light up ships near them. Needs the new 3D graphics.", "SPACE", "MODERN_LIGHT", true);
             Switch("Detailed ship surfaces", "Bumps, metal, glass and lights on ships that a mod has these for. Needs modern lighting.", "SPACE", "SURFACE_MAPS", true);
             Switch("New sky", "Sharp stars, the Milky Way, and coloured clouds in six regions of the map. Needs the new 3D graphics.", "SPACE", "NEW_SKY", true);
@@ -272,6 +323,9 @@ namespace P2Launcher
             Switch("Wealth makes enemies tougher", "As in the original. Off leaves it to your kills and the story. Changes at your next landing.", "SPACE", "WEALTH_RAISES_ENEMIES", true);
             Heading("Story and flying");
             Switch("Courses use system jumps", "The autopilot and the map take a system jump when that is shorter. Each costs 200 credits, as always.", "SPACE", "GATE_ROUTES", true);
+            Switch("Ask to land from further away", "At 48 units from a planet. Off is as in 1996: 16.", "SPACE", "LONG_LANDING_RANGE", true);
+            Switch("New landing flight", "The ship turns to the planet and flies there, seen from behind. Off shows the original one.", "SPACE", "NEW_LANDING_VIEW", true);
+            Switch("See bases and ships from further away", "Five times as far as in 1996.", "SPACE", "FAR_OBJECTS", true);
             Switch("Short story waits", "The next part of the story comes after one minute, instead of a long wait.", "MAIN", "SHORT_STORY_WAITS", false);
             Switch("Side missions from the whole game", "Random missions are not held back by how far the story is.", "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", false);
             Switch("Bank when turning", "The ship rolls into a turn. Off steers and rolls separately.", "SPACE", "ALT_FLIGHT_MODE", true, true);
@@ -309,6 +363,7 @@ namespace P2Launcher
                 Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("The patch in this folder cannot do that yet. Press Alt+J in the game instead.", "Warn") });
             Heading("Flying with a stick");
             Level("Dead zone", "How far the stick moves before the ship turns. Use the least that keeps the ship still when you let go.", Enumerable.Range(0, 11).Select(i => (i * 3.125).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%").ToArray(), game.UserIni, "MAIN", "DEAD_ZONE", "1");
+            Switch("Soft edge of the dead zone", "Turning starts gently at the edge. Off is as before: it starts at once, and the zone is twice as wide.", "SPACE", "SOFT_DEAD_ZONE", true);
             Heading("Flying with the mouse");
             Switch("Pull back to climb", "Swaps up and down for the mouse in space.", "MOUSE", "INVERT_Y_AXIS", false, true);
             Switch("Ctrl turns faster", "With the keyboard, Ctrl speeds up turning. Off makes Ctrl slow it down.", "SPACE", "ROTATION_SPEED_KEY_REVERSE_ACTION", false, true);
@@ -354,6 +409,8 @@ namespace P2Launcher
             bar.Children.Add(add);
             bar.Children.Add(folder);
             Page.Children.Add(bar);
+            if (mods.IsUnreadable)
+                Page.Children.Add(Text("All mods are off, because mods.ini cannot be read. It is left as it is. Close what is using it, or delete it to start a new list: " + game.ModsIni, "Warn", 14, 10));
             if (mods.Mods.Count == 0)
                 Page.Children.Add(Text("No mods yet. Drop a .p2mod file on this window to add one.", "Text", 15));
             foreach (Mod mod in mods.Mods)
@@ -366,9 +423,15 @@ namespace P2Launcher
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var picture = ReadPicture(mod.Preview);
-            if (picture != null)
-                grid.Children.Add(new Image { Source = picture, Width = 128, MaxHeight = 80, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Top });
+            // Read once the page is there, one after another. Only the small picture is kept, and only while the page is shown.
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, (Action)(() =>
+            {
+                if (page != "Mods" || !mods.Mods.Contains(mod))
+                    return;
+                var picture = ReadPicture(mods.Preview(mod));
+                if (picture != null)
+                    grid.Children.Add(new Image { Source = picture, Width = 128, MaxHeight = 80, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Top });
+            }));
             var words = new StackPanel();
             words.Children.Add(Text((mod.Name + "  " + mod.Version).Trim(), mod.IsOn ? "Text" : "Muted", 16.5));
             words.Children.Add(Text((mod.Author == "" ? "" : "by " + mod.Author + ",  ") + mod.FileName, "Muted", 12.5, 3));
@@ -411,9 +474,11 @@ namespace P2Launcher
             AutomationProperties.SetName(box, mod.Name);
             box.Click += (s, e) =>
             {
-                mod.IsOn = box.IsChecked == true;
-                var off = mod.IsOn ? mods.TurnOffRivals(mod) : new List<Mod>();
-                if (Try(mods.Save))
+                mod.IsOn = false;
+                var off = box.IsChecked == true ? mods.TurnOn(mod) : new List<Mod>();
+                if (box.IsChecked == true && !mod.IsOn)
+                    Say(mod.Name + " stays off. " + mod.Problem, true);
+                else if (Try(mods.Save))
                     Say(off.Count > 0 ? mod.Name + " is on." + TurnedOff(off) : "Saved.");
                 else
                 {
@@ -437,7 +502,11 @@ namespace P2Launcher
                 var picture = new BitmapImage();
                 picture.BeginInit();
                 picture.StreamSource = new MemoryStream(data);
-                picture.DecodePixelWidth = 256;
+                // The longer side, so that a very tall picture is not large either. The size was checked before.
+                if (data[16] * 16777216L + data[17] * 65536 + data[18] * 256 + data[19] >= data[20] * 16777216L + data[21] * 65536 + data[22] * 256 + data[23])
+                    picture.DecodePixelWidth = 256;
+                else
+                    picture.DecodePixelHeight = 256;
                 picture.CacheOption = BitmapCacheOption.OnLoad;
                 picture.EndInit();
                 return picture;

@@ -23,6 +23,18 @@ namespace P2Launcher
         public bool IsFound => File.Exists(Exe);
         public bool HasPatch => File.Exists(Patch);
 
+        /// <summary>The installed patch, as ModList.VersionNumber gives it. 0 if there is none.</summary>
+        public long PatchVersion
+        {
+            get
+            {
+                if (!HasPatch)
+                    return 0;
+                FileVersionInfo v = FileVersionInfo.GetVersionInfo(Patch);
+                return ((v.FileMajorPart * 1000L + v.FileMinorPart) * 1000 + v.FileBuildPart) * 1000 + v.FilePrivatePart;
+            }
+        }
+
         public Game(string folder) { Folder = folder.TrimEnd('\\'); }
 
         public string DataFolder
