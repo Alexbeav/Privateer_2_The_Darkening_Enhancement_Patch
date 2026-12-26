@@ -1222,6 +1222,15 @@ void Palette_Clear_Colour3(BYTE* p_pal_buff, DWORD brightness_shift);
 void Palette_Set_Entries3(DWORD dwBase, DWORD dwNumEntries, BYTE* p_pal_buff, DWORD brightness_shift);
 void Palette_Get_Entries(DWORD dwBase, DWORD dwNumEntries, DWORD* p_pal_buff, DWORD brightness_shift);
 void Palette_Get_Entries3(DWORD dwBase, DWORD dwNumEntries, BYTE* p_pal_buff, DWORD brightness_shift);
+// All 256 colours as red, green, blue. Palette_Get_Entries3 gives them as they are stored: blue, green, red.
+inline void Palette_Get_RGB(BYTE* p_pal_buff) {
+    Palette_Get_Entries3(0, 256, p_pal_buff, 0);
+    for (int i = 0; i < 768; i += 3) {
+        const BYTE blue = p_pal_buff[i];
+        p_pal_buff[i] = p_pal_buff[i + 2];
+        p_pal_buff[i + 2] = blue;
+    }
+}
 
 DrawSurface8_RT* Get_Space2D_Surface();
 BOOL Space2D_Surface_Recreate(UINT width, UINT height);

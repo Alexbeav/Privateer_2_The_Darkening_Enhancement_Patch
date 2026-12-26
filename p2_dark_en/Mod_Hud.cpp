@@ -285,7 +285,7 @@ void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
     if (!is_sharp || frame.items.empty() || ++shown > MOST_SHOWN)
         return;
     BYTE palette[768];
-    Palette_Get_Entries3(0, 256, palette, 0);
+    Palette_Get_RGB(palette);
     if (!HudDraw_Show(target, frame, left, unit, palette)) {
         Debug_Info_Error("Flight display: sharp drawing failed, using the original");
         is_sharp = false;

@@ -28,8 +28,8 @@ float4 PS_Space3D_Finish(float4 position : SV_Position) : SV_Target {
         float3 sum = 0.0f;
         for (int k = 0; k < 16; k++)
             sum += picture.SampleLevel(linear_sampler, 0.5f + from * (1.0f - 0.42f * arrival * (k + shake) / 16.0f), 0).rgb;
-        colour = lerp(colour, sum / 16.0f * (1.0f + 0.5f * arrival), saturate(arrival * 3.0f));
-        colour = 1.0f - (1.0f - saturate(colour)) * (1.0f - float3(0.20f, 0.34f, 0.60f) * arrival * arrival * (0.35f + 1.6f * dot(from, from)));
+        colour = lerp(colour, sum / 16.0f * (1.0f + 0.25f * arrival), saturate(arrival * 3.0f));
+        colour = 1.0f - (1.0f - saturate(colour)) * (1.0f - float3(0.10f, 0.17f, 0.30f) * arrival * arrival * (0.35f + 1.6f * dot(from, from)));
     }
     float3 light = saturate(glow.SampleLevel(linear_sampler, position.xy / size, 0).rgb * amount);
     // Mostly around bright places, less on them, so that explosions keep their shape.

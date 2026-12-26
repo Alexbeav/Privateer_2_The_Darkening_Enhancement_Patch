@@ -129,7 +129,7 @@ static void Read_Planets(NAVMAP_DATA& data, int picture_of_planet[NAV_PLANETS + 
     static const std::vector<std::string> files{ "pkar", "phep", "pbex", "pjan", "pcri", "pher", "phad", "panh", "mpet" };
     std::fill_n(picture_of_planet, NAV_PLANETS + 1, -1);
     BYTE palette[768];
-    Palette_Get_Entries3(0, 256, palette, 0);
+    Palette_Get_RGB(palette);
 
     SpaceTexture_Read(Get_Game_File_Path("SPACETEX.IFF"), files, [&](size_t which, int width, int height, int row, const std::vector<BYTE>& pixels) {
         NAVMAP_PICTURE picture{ width, height };
