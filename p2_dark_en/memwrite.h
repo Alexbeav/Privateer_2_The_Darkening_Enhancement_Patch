@@ -31,6 +31,8 @@ bool CompareCharArray_IgnoreCase(const char* msg1, const char* msg2, DWORD numCh
 #define __FILENAME__ (strrchr(__FILE__, '\\') ? strrchr(__FILE__, '\\') + 1 : __FILE__)
 
 // All changes between these two are made, or none. Patch_End is true if they were made. Groups can lie inside each other.
+// Each change is written at once. If one fails, those before it are taken back and looked at again. If that cannot be done
+// either, the game's code is no longer known, and Patch_End stops the game.
 void Patch_Begin();
 bool Patch_End();
 // What went wrong in the last group, in words.

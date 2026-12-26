@@ -33,6 +33,9 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 struct PATCH {
     DWORD address;
     std::vector<BYTE> before;
+    DWORD protection;                   // of the memory before the change
+    bool had_hook;                      // a call or jump of this DLL was there already,
+    DWORD hook;                         // and this is what it had written
 };
 static std::vector<PATCH> patches;
 static int patch_depth = 0;
@@ -43,14 +46,48 @@ static std::map<DWORD, DWORD> own_hooks;
 
 
 //____________________________________________________________
-static bool Write_Bytes(DWORD address, const void* data, DWORD length) {
-    DWORD protection = 0, last = 0;
-    if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &protection))
+static DWORD Protection_Of(DWORD address) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery((LPCVOID)address, &info, sizeof(info)))
+        return 0;
+    // Once such a page has been written to, Windows calls it writable.
+    return info.Protect == PAGE_WRITECOPY ? PAGE_READWRITE : info.Protect == PAGE_EXECUTE_WRITECOPY ? PAGE_EXECUTE_READWRITE : info.Protect;
+}
+
+
+// True if the data is there, the memory is protected as it is given here, and the processor knows of it. When this is false
+// the data may be there all the same.
+//____________________________________________________________
+static bool Write_Bytes(DWORD address, const void* data, DWORD length, DWORD protection) {
+    DWORD last = 0;
+    if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &last))
         return false;
     memcpy((void*)address, data, length);
-    VirtualProtect((LPVOID)address, length, protection, &last);
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)address, length);
-    return true;
+    const bool is_protected = VirtualProtect((LPVOID)address, length, protection, &last) != FALSE;
+    const DWORD error = GetLastError();
+    const bool is_known = FlushInstructionCache(GetCurrentProcess(), (LPCVOID)address, length) != FALSE;
+    if (!is_protected)
+        SetLastError(error);
+    return is_protected && is_known && !memcmp((const void*)address, data, length);
+}
+
+
+//____________________________________________________________
+static bool Take_Back(const PATCH& patch) {
+    const DWORD length = (DWORD)patch.before.size();
+    if (!memcmp((const void*)patch.address, patch.before.data(), length) && Protection_Of(patch.address) == patch.protection)
+        return true;
+    return Write_Bytes(patch.address, patch.before.data(), length, patch.protection) && Protection_Of(patch.address) == patch.protection;
+}
+
+
+// The code is neither the old nor the new one. Going on could do anything, also to a saved game.
+//____________________________________________________________
+static void Stop_Game(int left) {
+    Debug_Info_Error("Patch: %d changes could not be taken back. The game cannot go on.", left);
+    MessageBoxW(nullptr, L"The enhancement patch could not finish or undo a change to the running game, so the game has to close.\n\nYour saved games are not affected.",
+        L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    TerminateProcess(GetCurrentProcess(), 1);
 }
 
 
@@ -75,7 +112,13 @@ static bool Fault(const char* file, int line, DWORD address, const char* reason)
 //____________________________________________________________
 static bool Patch(const char* file, int line, DWORD address, const void* expected, const void* change_to, DWORD length) {
 
-    if (patch_depth && patch_failed)
+    // One on its own is a group too, so that it is taken back like the others.
+    if (!patch_depth) {
+        Patch_Begin();
+        Patch(file, line, address, expected, change_to, length);
+        return Patch_End();
+    }
+    if (patch_failed)
         return false;
     if (!Is_Readable(address, length)) {
         Debug_Info_Error("Patch: no memory at %X, %s line %d", address, file, line);
@@ -85,13 +128,13 @@ static bool Patch(const char* file, int line, DWORD address, const void* expecte
         Error_RecordMemMisMatch(file, line, address, (const unsigned char*)expected, (const unsigned char*)address, length);
         return Fault(file, line, address, "other data than expected");
     }
-    PATCH patch{ address, std::vector<BYTE>((const BYTE*)address, (const BYTE*)address + length) };
-    if (!Write_Bytes(address, change_to, length)) {
+    // Noted first: a write that fails half way has to be taken back as well.
+    const auto own = own_hooks.find(address);
+    patches.push_back({ address, std::vector<BYTE>((const BYTE*)address, (const BYTE*)address + length), Protection_Of(address), own != own_hooks.end(), own != own_hooks.end() ? own->second : 0 });
+    if (!Write_Bytes(address, change_to, length, patches.back().protection)) {
         Debug_Info_Error("Patch: memory at %X cannot be changed, error %u, %s line %d", address, GetLastError(), file, line);
         return Fault(file, line, address, "memory which cannot be changed");
     }
-    if (patch_depth)
-        patches.push_back(std::move(patch));
     return true;
 }
 
@@ -111,11 +154,17 @@ bool Patch_End() {
     if (--patch_depth)
         return !patch_failed;
     if (patch_failed) {
-        for (size_t i = patches.size(); i-- > 0;)
-            Write_Bytes(patches[i].address, patches[i].before.data(), patches[i].before.size());
-        for (const PATCH& patch : patches)
-            own_hooks.erase(patch.address);
-        Debug_Info_Error("Patch: %s. %u changes were taken back.", patch_fault, (unsigned)patches.size());
+        int left = 0;
+        for (size_t i = patches.size(); i-- > 0;) {
+            left += !Take_Back(patches[i]);
+            if (patches[i].had_hook)
+                own_hooks[patches[i].address] = patches[i].hook;
+            else
+                own_hooks.erase(patches[i].address);
+        }
+        Debug_Info_Error("Patch: %s. %u of %u changes were taken back.", patch_fault, (unsigned)patches.size() - left, (unsigned)patches.size());
+        if (left)
+            Stop_Game(left);
     }
     patches.clear();
     return !patch_failed;

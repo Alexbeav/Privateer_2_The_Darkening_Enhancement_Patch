@@ -70,7 +70,7 @@ static UINT hud_width = 0;
 // Stars, dust, target markers and lens flares are drawn by the game at 640x480 scale, positioned from the screen
 // centre. They are redirected to this 480 line high layer, which is as wide as the wide view, and then merged.
 #define LAYER_HEIGHT GUI_HEIGHT
-static UINT layer_width = 0;
+static UINT layer_width = GUI_WIDTH;
 static BYTE* layer = nullptr;
 static BYTE* layer_scene = nullptr;
 static bool layer_active = false;
@@ -543,9 +543,9 @@ static void __cdecl Layer_Line(LONG x1, LONG y1, LONG x2, LONG y2, LONG colour) 
 }
 
 
-// Move the centre and the right hand limits used by the redirected drawing functions.
+// Move the centre and the right hand limits used by the redirected drawing functions. Part of a group of changes.
 //________________________________________
-static void Layer_Patch_Limits(DWORD width) {
+static void Layer_Patch_Limits(DWORD current, DWORD width) {
 
     static const struct {
         DWORD address;
@@ -578,62 +578,61 @@ static void Layer_Patch_Limits(DWORD width) {
         { 0x454A59, true, 0 },
     };
 
-    static DWORD current = GUI_WIDTH;
     if (width == current)
         return;
-
-    Patch_Begin();
     for (auto& limit : limits)
         MemWrite32(limit.address, (limit.from_centre ? current / 2 : current) + limit.offset, (limit.from_centre ? width / 2 : width) + limit.offset);
     MemWrite16(0x45412E, (WORD)(current / 2), (WORD)(width / 2));
     MemWrite32(0x4A0DDC, Float_Bits((float)(current / 2)), Float_Bits((float)(width / 2)));
-    if (Patch_End())
-        current = width;
 }
 
 
 // Sets the size of the 3D view and changes the game's code to match. 0 for the original drawing.
+// All of it or nothing: when it is false, the size, the view and the code are what they were.
 //__________________________________________________
-static void Wide_Set_Size(UINT width, UINT height) {
+static bool Wide_Set_Size(UINT width, UINT height) {
 
-    static DWORD current_aspect = ORIGINAL_ASPECT_BITS;
     DWORD aspect = ORIGINAL_ASPECT_BITS;
+    UINT new_hud_width = hud_width, new_hud_left = hud_left, new_layer_width = GUI_WIDTH;
 
-    wide_width = width & ~7u;
-    wide_height = height;
-    layer_width = GUI_WIDTH;
-
-    if (wide_width) {
-        hud_width = min(wide_height * 4 / 3, wide_width);
-        hud_left = (wide_width - hud_width) / 2;
+    width &= ~7u;
+    if (width) {
+        new_hud_width = min(height * 4 / 3, width);
+        new_hud_left = (width - new_hud_width) / 2;
         // Even, so that it has an exact centre, and wide enough to reach both edges.
-        layer_width = ((wide_width * LAYER_HEIGHT + wide_height - 1) / wide_height + 1) & ~1u;
+        new_layer_width = ((width * LAYER_HEIGHT + height - 1) / height + 1) & ~1u;
         // Scale the game's own 1.33 camera aspect, so the centre 4:3 area matches the original projection.
-        if (wide_width * 3 != wide_height * 4)
-            aspect = Float_Bits(1.33f * ((float)wide_width / wide_height) / (4.0f / 3.0f));
+        if (width * 3 != height * 4)
+            aspect = Float_Bits(1.33f * ((float)width / height) / (4.0f / 3.0f));
     }
 
-    if (aspect != current_aspect) {
-        Patch_Begin();
-        MemWrite32(0x438CB7, current_aspect, aspect);
-        MemWrite32(0x44B143, current_aspect, aspect);
-        if (Patch_End())
-            current_aspect = aspect;
+    Patch_Begin();
+    if (aspect != view_aspect) {
+        MemWrite32(0x438CB7, view_aspect, aspect);
+        MemWrite32(0x44B143, view_aspect, aspect);
     }
+    Layer_Patch_Limits(layer_width, new_layer_width);
+    if (!Patch_End())
+        return false;
+
     view_aspect = aspect;
-    Layer_Patch_Limits(layer_width);
+    layer_width = new_layer_width;
+    hud_width = new_hud_width;
+    hud_left = new_hud_left;
+    wide_width = width;
+    wide_height = height;
+    return true;
 }
 
 
 // Smooth motion uses the same drawing, so without wide screen it runs at the original size.
 //________________________________
-static void Wide_Choose_Size() {
+static bool Wide_Choose_Size() {
     if (option_wide)
-        Wide_Set_Size(option_width, option_height);
-    else if (option_smooth || option_3d)
-        Wide_Set_Size(GUI_WIDTH, GUI_HEIGHT);
-    else
-        Wide_Set_Size(0, 0);
+        return Wide_Set_Size(option_width, option_height);
+    if (option_smooth || option_3d)
+        return Wide_Set_Size(GUI_WIDTH, GUI_HEIGHT);
+    return Wide_Set_Size(0, 0);
 }
 
 
@@ -701,7 +700,12 @@ static void Wide_Activate() {
         return;
     if (!Wide_Get_Buffers() || !Space2D_Surface_Recreate(wide_width, wide_height)) {
         Debug_Info_Error("Wide_Activate: setup failed, using the original drawing.");
-        Wide_Set_Size(0, 0);
+        if (!Wide_Set_Size(0, 0)) {
+            // The view cannot be shown, and the game's code is not made for its own.
+            MessageBoxW(nullptr, L"The view in space could neither be changed nor put back, so the game has to close.\n\nYour saved games are not affected.",
+                L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            TerminateProcess(GetCurrentProcess(), 1);
+        }
         return;
     }
     Set_BRender_Buffers((DWORD)wide_colour, (DWORD)wide_depth, wide_width, wide_height);
@@ -771,9 +775,9 @@ void Wide_End() {
 }
 
 
-// Change the drawing during a flight.
+// Change the drawing during a flight. False if it stays as it was.
 //_________________________________________
-static void Wide_Apply_Options(BYTE* space) {
+static bool Wide_Apply_Options(BYTE* space) {
 
     if (in_flight && wide_active) {
         wide_active = false;
@@ -785,9 +789,23 @@ static void Wide_Apply_Options(BYTE* space) {
         memset((void*)game_depth_pixels, 0xFF, GUI_WIDTH * GUI_HEIGHT * sizeof(WORD));
     }
 
-    Wide_Choose_Size();
+    // If it cannot be changed, the old view is still what everything is set to, and goes on.
+    const bool is_changed = Wide_Choose_Size();
+    if (is_changed) {
+        used_wide = option_wide;
+        used_smooth = option_smooth;
+        used_to_screen = option_to_screen;
+        used_3d = option_3d;
+    }
+    else {
+        Debug_Info_Error("The view could not be changed, so it stays as it was.");
+        option_wide = used_wide;
+        option_smooth = used_smooth;
+        option_to_screen = used_to_screen;
+        option_3d = used_3d;
+    }
     if (!in_flight)
-        return;
+        return is_changed;
     Wide_Activate();
 
     // Main and background cameras. The aspect is at +0x10 in the camera data, which the actor points to at +0x5C.
@@ -796,6 +814,7 @@ static void Wide_Apply_Options(BYTE* space) {
         if (camera)
             *(DWORD*)(*(BYTE**)(camera + 0x5C) + 0x10) = view_aspect;
     }
+    return is_changed;
 }
 
 
@@ -906,15 +925,12 @@ void __cdecl Wide_Options_Closed(BYTE* space) {
 
     if (option_wide == used_wide && option_smooth == used_smooth && option_to_screen == used_to_screen && option_3d == used_3d)
         return;
-    used_wide = option_wide;
-    used_smooth = option_smooth;
-    used_to_screen = option_to_screen;
-    used_3d = option_3d;
+    if (!Wide_Apply_Options(space))
+        return;
     ConfigWriteInt(L"SPACE", L"NEW_3D", option_3d);
     ConfigWriteInt(L"SPACE", L"WIDE", option_wide);
     ConfigWriteInt(L"SPACE", L"SMOOTH", option_smooth);
     ConfigWriteInt(L"SPACE", L"SMOOTH_TO_SCREEN", option_to_screen);
-    Wide_Apply_Options(space);
 }
 
 
