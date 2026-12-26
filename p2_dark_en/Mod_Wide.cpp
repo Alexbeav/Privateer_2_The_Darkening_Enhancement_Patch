@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 38
+#define EFFECTS_BUILD 39
 #endif
 #include "Mod_Effects.h"
 
@@ -647,6 +647,7 @@ static void Wide_Begin() {
     game_colour_pixels = *(DWORD*)0x51F9D4;
     game_depth_pixels = *(DWORD*)0x51FA20;
     in_flight = true;
+    Effects_New_Flight();
     Wide_Activate();
 }
 

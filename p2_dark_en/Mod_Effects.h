@@ -8,6 +8,9 @@ void Modifications_Effects();
 // Once per game update, after everything has moved and before anything is drawn.
 void Effects_Update(BYTE* space);
 
+// When a flight starts, after the game has thrown away what it had loaded.
+void Effects_New_Flight();
+
 // For the new 3D graphics. True if the object was a shot, which is then drawn.
 bool Effects_Draw_Shot(const BYTE* actor);
 // The dust is drawn by the renderer.

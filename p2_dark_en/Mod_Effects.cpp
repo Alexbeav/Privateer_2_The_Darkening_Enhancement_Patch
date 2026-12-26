@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 38
+#define EFFECTS_BUILD 39
 #endif
 
 #include <cmath>
@@ -52,6 +52,7 @@
 #define REC_GUNS 0x188              // 8 kinds of shot, 8 bytes apart, -1 after the last
 #define REC_ON_SCREEN 0x398
 
+#define ACTOR_PARENT 0x0C
 #define ACTOR_VISIBLE 0x12
 #define ACTOR_MODEL 0x18
 #define ACTOR_MATRIX 0x2C           // rows right, up, back, position
@@ -198,7 +199,7 @@ struct SMOKE_TRAIL { int ship; float seed; int count; PUFF puffs[SMOKE_UPDATES];
 static std::vector<SMOKE_TRAIL> smokes;
 
 // How the camera sees points given in the axes of the ship it is on.
-struct CAMERA { bool is_known; bool is_new; int ship; float to_screen[16]; float eye[3]; };
+struct CAMERA { bool is_known; float lens[4]; bool is_new; int ship; float to_screen[16]; float eye[3]; };
 static CAMERA smoke_camera;
 
 // Dust stands still in space: some places in a cube, repeated all around the camera.
@@ -514,6 +515,17 @@ static void Find_Camera(const BYTE* actor) {
         for (int k = 0; k < 4; k++)
             smoke_camera.to_screen[row * 4 + k] = Dot(to, m[0]) * s[k] + Dot(to, m[1]) * s[4 + k] + Dot(to, m[2]) * s[8 + k] + (row == 3 ? s[12 + k] : 0.0f);
     }
+    // What the camera does with depth and size, the same for every object: the screen matrix without the view.
+    const float* seen = (const float*)0x55D6E8;
+    for (int k = 0; k < 3; k++) {
+        float sum = 0.0f, size = 0.0f;
+        for (int row = 0; row < 3; row++) {
+            sum += seen[row * 3 + k] * s[row * 4 + k];
+            size += seen[row * 3 + k] * seen[row * 3 + k];
+        }
+        smoke_camera.lens[k] = size > 0.0f ? sum / size : 0.0f;
+    }
+    smoke_camera.lens[3] = s[14] - smoke_camera.lens[2] * seen[11];
     float eye[3];
     Space3D_Eye((const float*)0x55D6E8, eye);
     const VEC place = m[0] * eye[0] + m[1] * eye[1] + m[2] * eye[2] + m[3] - v[3];
@@ -613,6 +625,150 @@ bool Effects_Has_Dust() {
 
 
 static void Draw_Blasts(const VEC* v, bool in_between);
+static void Draw_Far_Base();
+
+
+// Bases and jump gates far away.
+//
+// The game switches everything off which is more than about 2000 units away, and does not draw past 1024. A base next to a
+// navigation point then appears out of nothing. The picture now reaches further, and a base which is switched off is drawn
+// here. For the game it stays switched off, because missions wait for ships to come near.
+#define TYPE_FIRST_BASE 0x0A
+#define TYPE_LAST_BASE 0x12             // jump gates, after the kinds of bases. Navigation points are 0x11.
+#define TYPE_NAV_POINT 0x11
+#define TYPE_LAB_1 0x7E
+#define TYPE_LAB_2 0x7F
+#define TYPE_KAPPA_LABS 0x83
+#define BASES_REACH 50000.0f         // the closest navigation point to a base, apart from its own, is 56000 away.
+#define FURTHEST_DRAWN 4000.0f       // anything beyond is drawn here and smaller, which looks the same.
+#define SPACE_CAMERA 0x24428
+#define SPACE_MODEL_USERS 0x256C2       // 14 bytes per model number: int16
+#define SPACE_MODEL_SLOTS 0x256C8       // int16
+#define SPACE_MODELS 0x24430
+#define REC_MAP_PLACE 0x9C              // 3 int, in 16 units
+#define REC_PRESENT 0x92
+
+static int far_base = -1;               // the ship record of the one which is drawn here
+static int far_model = -1;              // its model number, kept loaded for that long
+
+
+// Everything loaded is thrown away between flights.
+//____________________________________________________________
+void Effects_New_Flight() {
+    far_base = far_model = -1;
+}
+
+
+//____________________________________________________________
+static void Use_Model(BYTE* space, int number, bool is_used) {
+    if (is_used)
+        __asm {
+            pushad
+            mov eax, space
+            mov edx, number
+            mov ecx, 0x449548
+            call ecx
+            popad
+        }
+    else
+        __asm {
+            pushad
+            mov eax, space
+            mov edx, number
+            xor ebx, ebx
+            mov ecx, 0x449734
+            call ecx
+            popad
+        }
+}
+
+
+//____________________________________________________________
+static VEC Base_Place(const BYTE* space, const BYTE* record) {
+    const int* place = (const int*)(record + REC_MAP_PLACE);
+    const int* origin = (const int*)(space + SPACE_ORIGIN);
+    return { (place[0] - origin[0]) * 16.0f, (place[1] - origin[1]) * 16.0f, (place[2] - origin[2]) * 16.0f };
+}
+
+
+static bool Is_Base(WORD type) {
+    return (type >= TYPE_FIRST_BASE && type <= TYPE_LAST_BASE && type != TYPE_NAV_POINT) || type == TYPE_LAB_1 || type == TYPE_LAB_2 || type == TYPE_KAPPA_LABS;
+}
+
+
+// Which base to draw, at most one: they are much further apart than this reaches.
+//____________________________________________________________
+static void Update_Far_Base(BYTE* space) {
+
+    int found = -1;
+    float nearest = BASES_REACH;
+    const int player = Read<int>(space, SPACE_PLAYER);
+    const VEC* from = player >= 0 && player < SHIP_COUNT ? Read<const VEC*>(space + SHIP_RECORD + player * SHIP_SIZE, REC_POSITION) : nullptr;
+    for (int i = 0; from && Wide_3D_Is_On() && EFFECTS_BUILD >= 39 && i < SHIP_COUNT; i++) {
+        const BYTE* record = space + SHIP_RECORD + i * SHIP_SIZE;
+        const WORD type = Read<WORD>(record, REC_TYPE);
+        if (!Is_Base(type) || record[REC_PRESENT] || !Read<const BYTE*>(record, REC_ACTOR))
+            continue;
+        const float distance = Length(Base_Place(space, record) - *from);
+        if (distance < nearest)
+            nearest = distance, found = i;
+    }
+    const int number = found >= 0 ? *(const short*)(0x4C6912 + Read<WORD>(space + SHIP_RECORD + found * SHIP_SIZE, REC_TYPE) * 0x48) : -1;
+    if (number != far_model) {
+        const int wanted = number;
+        const short users = wanted >= 0 ? Read<short>(space, SPACE_MODEL_USERS + wanted * 14) : 0;
+        if (wanted >= 0)
+            Use_Model(space, wanted, true);
+        // Without a free place the game does not load it, and there is nothing to give back later.
+        const bool is_loaded = wanted >= 0 && Read<short>(space, SPACE_MODEL_USERS + wanted * 14) > users;
+        if (far_model >= 0 && Read<short>(space, SPACE_MODEL_USERS + far_model * 14) > 0)
+            Use_Model(space, far_model, false);
+        far_model = is_loaded ? wanted : -1;
+    }
+    far_base = far_model >= 0 ? found : -1;
+}
+
+
+// The camera is worked out from its place in the scene, since there may be nothing else in the picture.
+//____________________________________________________________
+static void Draw_Far_Base() {
+
+    if (far_base < 0 || far_model < 0 || !smoke_camera.is_known)
+        return;
+    const BYTE* record = current_space + SHIP_RECORD + far_base * SHIP_SIZE;
+    const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
+    const BYTE* camera = Read<const BYTE*>(current_space, SPACE_CAMERA);
+    const short slot = Read<short>(current_space, SPACE_MODEL_SLOTS + far_model * 14);
+    const BYTE* model = slot >= 0 ? Read<const BYTE*>(current_space, SPACE_MODELS + slot * 4) : nullptr;
+    if (record[REC_PRESENT] || !actor || !camera || !model)
+        return;
+
+    VEC eye[4];
+    memcpy(eye, camera + ACTOR_MATRIX, sizeof(eye));
+    for (const BYTE* on = Read<const BYTE*>(camera, ACTOR_PARENT); on && Read<const BYTE*>(on, ACTOR_PARENT); on = Read<const BYTE*>(on, ACTOR_PARENT)) {
+        const VEC* m = (const VEC*)(on + ACTOR_MATRIX);
+        for (int row = 0; row < 4; row++)
+            eye[row] = m[0] * eye[row].x + m[1] * eye[row].y + m[2] * eye[row].z + (row == 3 ? m[3] : VEC{});
+    }
+    const VEC* m = (const VEC*)(actor + ACTOR_MATRIX);
+    const VEC away = Base_Place(current_space, record) - eye[3];
+    const float size = min(1.0f, FURTHEST_DRAWN / max(Length(away), 1.0f));
+    float to_view[12], to_screen[16];
+    for (int row = 0; row < 4; row++) {
+        const VEC to = (row < 3 ? m[row] : away) * size;
+        for (int k = 0; k < 3; k++) {
+            to_view[row * 3 + k] = Dot(to, eye[k]);
+            to_screen[row * 4 + k] = to_view[row * 3 + k] * smoke_camera.lens[k];
+        }
+        to_screen[row * 4 + 2] += row == 3 ? smoke_camera.lens[3] : 0.0f;
+        to_screen[row * 4 + 3] = -to_view[row * 3 + 2];
+    }
+    SPACE3D_VIEW view;
+    Wide_3D_Get_View(view);
+    view.model_to_view = to_view;
+    view.model_to_screen = to_screen;
+    Space3D_Add_Model(model, nullptr, view);
+}
 
 
 // Drawn apart from the missiles, so smoke stays when its missile is out of the picture or gone.
@@ -624,6 +780,7 @@ void Effects_Scene_End(bool in_between) {
     if (ship >= 0 && ship < SHIP_COUNT && smoke_camera.is_known) {
         const BYTE* from = Read<const BYTE*>(current_space + SHIP_RECORD + ship * SHIP_SIZE, REC_ACTOR);
         const VEC* v = from ? (const VEC*)(from + ACTOR_MATRIX) : nullptr;
+        Draw_Far_Base();
         if (v && dust_on)
             Draw_Dust(v);
         if (v && blasts_on)
@@ -1128,6 +1285,8 @@ void Effects_Update(BYTE* space) {
         blasts.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
     }
+    Update_Far_Base(space);
+
     // The game moves its zero point along with the player.
     const VEC shift{ (origin[0] - last_origin[0]) * 16.0f, (origin[1] - last_origin[1]) * 16.0f, (origin[2] - last_origin[2]) * 16.0f };
     memcpy(last_origin, origin, sizeof(last_origin));
@@ -1692,6 +1851,11 @@ void Modifications_Effects() {
 #endif
 #if EFFECTS_BUILD < 13
     threat_mark_on = false;
+#endif
+
+#if EFFECTS_BUILD >= 39
+    // How far the main picture reaches: 5120 units instead of 1024.
+    MemWrite32(0x438CDD, 0x44800000, 0x45A00000);
 #endif
 
     FuncReplace32(0x44BED8, 0xFFFC717E, (DWORD)&draw_explosion_hook);
