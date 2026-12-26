@@ -414,8 +414,10 @@ namespace P2Launcher
             Heading("Slots in the game");
             for (int slot = 0; slot < SaveList.SlotCount; slot++)
                 Page.Children.Add(saves.Slots[slot] == null ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) : SaveRow(saves.Slots[slot]));
-            Heading("Copies: " + saves.Copies.Count + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
-            Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes, unless you always keep it.", "Muted", 13, 8));
+            int others = saves.Copies.Count - saves.ManagedCount;
+            Heading("Copies: " + saves.ManagedCount + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
+            Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes. These never do: the ones you always keep, games that are in a slot, and the last one that was replaced in a slot." +
+                (others == 0 ? "" : " " + others + (others == 1 ? " file here does" : " files here do") + " not count: from an earlier build, from a recovery start, or not made here. They stay until you delete them."), "Muted", 13, 8));
             foreach (SavedGame copy in saves.Copies)
                 Page.Children.Add(SaveRow(copy));
             ShowSide();
@@ -467,12 +469,14 @@ namespace P2Launcher
             }
             SavedGame copy = save.Slot >= 0 ? saves.CopyOf(save) : save;
             SideContent.Children.Add(new TextBlock { Text = save.Name, FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            SideContent.Children.Add(Text(save.Slot >= 0 ? "Slot " + (save.Slot + 1) + " in the game" : save.InSlots.Count > 0 ? "Copy, also in slot " + string.Join(" and ", save.InSlots.Select(s => s + 1)) : "Copy", "Orange", 13, 14));
+            SideContent.Children.Add(Text(save.Slot >= 0 ? "Slot " + (save.Slot + 1) + " in the game" : !save.IsManaged ? "Not one of the counted copies. It stays until you delete it." : save.InSlots.Count > 0 ? "Copy, also in slot " + string.Join(" and ", save.InSlots.Select(s => s + 1)) : "Copy", "Orange", 13, 14));
             foreach (var fact in new[] { ("Place", save.Place), ("Ship", save.Ship), ("Credits", Credits(save)), ("Kills", save.Kills.ToString()), ("Rating", save.Rating), ("Saved", Date(save.Time, "d MMM yyyy, HH:mm")) })
             {
                 SideContent.Children.Add(Text(fact.Item1, "Muted", 12.5));
                 SideContent.Children.Add(Text(fact.Item2, "Text", 16.5, 9));
             }
+            if (save.Fault != "")
+                SideContent.Children.Add(Text("This saved game is not complete: " + save.Fault + ". It is kept as it is, but it cannot be put into a slot.", "Warn", 13, 8));
             if (copy == null)
                 return;
             void again(string said)
@@ -486,7 +490,7 @@ namespace P2Launcher
                 one.Click += (s, e) => press();
                 SideContent.Children.Add(one);
             }
-            if (save.Slot < 0)
+            if (save.Slot < 0 && save.Fault == "")
             {
                 // First an empty slot, then the oldest game.
                 var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.Slots[s] == null ? DateTime.MinValue : saves.Slots[s].Time).ToList();
@@ -501,16 +505,17 @@ namespace P2Launcher
                         again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? "" : " " + before + " stays among the copies."));
                 }, "Button");
             }
-            button(copy.IsKept ? "No longer always keep" : "Always keep", () =>
-            {
-                bool isChosen = chosenSave == copy.Path;
-                if (!Try(() => saves.Keep(copy, !copy.IsKept)))
-                    return;
-                if (isChosen)
-                    chosenSave = copy.Path;
-                again(copy.IsKept ? "This one stays until you delete it." : "This one goes when newer ones need the room.");
-            });
-            if (save.Slot < 0 && save.InSlots.Count == 0)
+            if (copy.IsManaged)
+                button(copy.IsKept ? "No longer always keep" : "Always keep", () =>
+                {
+                    bool isChosen = chosenSave == copy.Path;
+                    if (!Try(() => saves.Keep(copy, !copy.IsKept)))
+                        return;
+                    if (isChosen)
+                        chosenSave = copy.Path;
+                    again(copy.IsKept ? "This one stays until you delete it." : "This one goes when newer ones need the room.");
+                });
+            if (save.Slot < 0 && (save.InSlots.Count == 0 || !save.IsManaged))
                 button("Delete this copy", () =>
                 {
                     if (ask("Delete the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back.") && Try(() => saves.Delete(save)))
@@ -523,7 +528,7 @@ namespace P2Launcher
             bool isReady = game.IsFound && game.HasPatch, canRecover = false;
             Try(() => canRecover = isReady && game.HasOption("/recovery"));
             Heading("The game does not start or looks wrong");
-            Page.Children.Add(Text("A recovery start uses the original graphics in a window, with all mods and additions off, this one time. Your settings and your list of mods stay as they are. Saved games work as always.", "Muted", 14, 10));
+            Page.Children.Add(Text("A recovery start uses the original graphics in a window, with all mods and additions off, this one time. Your settings, controller assignments and list of mods stay as they are. You can save as always; the game you save over is copied first, and no copy is cleaned up.", "Muted", 14, 10));
             var recover = new Button { Content = "Start in recovery mode", FontSize = 17, Padding = new Thickness(26, 10, 26, 10), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = canRecover };
             recover.Click += (s, e) => { if (Try(() => game.Start("/recovery").Dispose())) Close(); };
             Page.Children.Add(recover);
