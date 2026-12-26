@@ -216,6 +216,7 @@ BOOL __cdecl NavMap_Show(BYTE* space) {
 
     bool is_drawn = false;
     RenderTarget* surface = nullptr;
+    UINT device = 0;
     try {
         if (!Open_Map(space))
             return FALSE;
@@ -239,13 +240,19 @@ BOOL __cdecl NavMap_Show(BYTE* space) {
                 Sleep(20);
                 continue;
             }
-            if (!surface || surface->GetWidth() != clientWidth || surface->GetHeight() != clientHeight) {
+            if (!surface || surface->GetWidth() != clientWidth || surface->GetHeight() != clientHeight || device != Display_Dx_Device_Number()) {
+                NavMap_Release_Target();
                 delete surface;
                 surface = nullptr;      // "new" can fail
                 surface = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
+                device = Display_Dx_Device_Number();
             }
             QueryPerformanceCounter(&now);
             if (!NavMap_Draw(surface->GetTexture(), (double)(now.QuadPart - start.QuadPart) / frequency.QuadPart)) {
+                if (Display_Dx_Is_Lost()) {
+                    Display_Dx_Present(PRESENT_TYPE::nav_map);      // sets it up again
+                    continue;
+                }
                 Debug_Info_Error("Navigation map: drawing failed, using the original map");
                 break;
             }

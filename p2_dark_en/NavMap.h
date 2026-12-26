@@ -41,6 +41,8 @@ typedef bool (*NavMap_Code)(const char* text);
 
 bool NavMap_Open(NAVMAP_DATA&& data, NavMap_Code code);
 void NavMap_Close();
+// Lets go of the surface it draws on.
+void NavMap_Release_Target();
 // key: value = virtual key. wheel: value = wheel movement.
 void NavMap_Event(NAVMAP_EVENT type, int value, int x, int y);
 void NavMap_Mouse(int x, int y);

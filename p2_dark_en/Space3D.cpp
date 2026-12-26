@@ -6,6 +6,8 @@
 // lights and camera.
 
 #include "Space3D.h"
+
+#include <dxgi1_4.h>
 #include "SurfaceMaps.h"
 
 #include <cstdint>
@@ -87,7 +89,9 @@
 #define LIGHT_SOURCE 0x50
 
 #define MAX_LIGHTS 8
-#define MAX_VERTICES 3000000
+#define MAX_VERTICES 2000000        // of one picture, 64 MB
+#define MAX_ALL_VERTICES 5000000    // of all pictures together, 160 MB
+#define KEPT_FRAMES 1200            // how long a texture is kept without being drawn
 #define PLANET_RADIUS 5.0f
 #define MAX_PLANET_MAPS 3           // about 45 MB each
 #define SAMPLES 4
@@ -284,6 +288,7 @@ struct Image {
     std::vector<BYTE> pixels;
     UINT width = 0;
     UINT height = 0;
+    UINT last_used = 0;
     ID3D11ShaderResourceView* view = nullptr;
 };
 
@@ -293,7 +298,8 @@ struct Surface {
     ID3D11ShaderResourceView* view[SURFACE_MAPS]{};
     int next = 0;                   // the next one to give to the graphics card
     bool is_asked = false;          // being read, or done
-    bool is_wanted = false;         // something with this texture was drawn
+    UINT last_used = 0;             // when something with this texture was drawn, 0: never
+    UINT64 bytes = 0;               // on the graphics card
 };
 
 // The pictures of one planet, only in memory while it is seen.
@@ -345,8 +351,16 @@ struct Picture {
     bool has_main = false;
     UINT width = 0;
     UINT height = 0;
+    UINT little_used = 0;           // how many times most of the room for vertices was not needed
+    bool is_short = false;          // something did not fit
 
     void Clear() {
+        little_used = vertices.size() * 4 < vertices.capacity() ? little_used + 1 : 0;
+        if (little_used > 300 && vertices.capacity() > 100000) {
+            std::vector<Vertex>().swap(vertices);
+            little_used = 0;
+        }
+        is_short = false;
         vertices.clear();
         draws.clear();
         ships.clear();
@@ -399,6 +413,8 @@ UINT frame_number = 1;
 bool modern = false;
 bool has_surfaces = false;
 std::unordered_map<uint64_t, Surface> surfaces;     // by the texture they replace
+UINT64 surface_bytes = 0;           // of all surfaces on the graphics card
+bool has_low_memory = false;
 
 UINT stat_pictures = 0;
 UINT stat_skipped = 0;
@@ -442,6 +458,7 @@ struct Gpu {
     UINT layer_width[4]{};
     UINT layer_height[4]{};
     bool failed = false;
+    UINT64 surface_budget = 0;      // the most the surfaces may take of the graphics card's memory
     bool is_working = false;        // the last picture was drawn
 
     // For engine flames and trails.
@@ -520,6 +537,34 @@ struct Gpu {
 } gpu;
 
 
+// Room for more vertices in the current picture. All vertices are added after this, so adding them cannot fail.
+//_____________________________________________________________________________________
+bool Has_Room(size_t more) {
+
+    std::vector<Vertex>& vertices = current->vertices;
+    const size_t need = vertices.size() + more;
+    if (need <= vertices.capacity())
+        return true;
+    size_t others = 0;
+    for (const Picture& picture : pictures)
+        if (&picture != current)
+            others += picture.vertices.capacity();
+    const size_t most = others < MAX_ALL_VERTICES ? min((size_t)MAX_ALL_VERTICES - others, (size_t)MAX_VERTICES) : 0;
+    if (need <= most) {
+        for (size_t size : { min(most, max(need, vertices.capacity() * 3 / 2)), need })
+            try {
+                vertices.reserve(size);
+                return true;
+            }
+            catch (const std::bad_alloc&) {
+                has_low_memory = true;
+            }
+    }
+    current->is_short = true;
+    return false;
+}
+
+
 //_____________________________________________________________________________________
 uint64_t Hash_Pixels(const BYTE* pixels, int row_bytes, UINT width, UINT height) {
 
@@ -550,11 +595,14 @@ uint64_t Get_Image(const BYTE* map) {
     pixels += row_bytes * Read<WORD>(map, MAP_BASE_Y) + Read<WORD>(map, MAP_BASE_X);
 
     auto seen = seen_maps.find(pixels);
-    if (seen != seen_maps.end() && seen->second.frame == frame_number)
+    if (seen != seen_maps.end() && seen->second.frame == frame_number) {
+        images[seen->second.key].last_used = frame_number;
         return seen->second.key;
+    }
 
     const uint64_t hash = Hash_Pixels(pixels, row_bytes, width, height);
     Image& image = images[hash];
+    image.last_used = frame_number;
     if (image.pixels.empty()) {
         image.width = width;
         image.height = height;
@@ -564,6 +612,21 @@ uint64_t Get_Image(const BYTE* map) {
     }
     seen_maps[pixels] = { hash, frame_number };
     return hash;
+}
+
+
+// Textures which were not drawn for a while are let go of. They are found again when they are.
+//_____________________________________________________________________________________
+void Let_Go_Of_Images(UINT kept) {
+    for (auto item = images.begin(); item != images.end();)
+        if (frame_number - item->second.last_used > kept) {
+            Free(item->second.view);
+            item = images.erase(item);
+        }
+        else
+            ++item;
+    for (auto item = seen_maps.begin(); item != seen_maps.end();)
+        item = frame_number - item->second.frame > kept ? seen_maps.erase(item) : std::next(item);
 }
 
 
@@ -856,6 +919,19 @@ bool Upload_Noise(ID3D11DeviceContext* context) {
 bool Create_Device_Objects(ID3D11Device* device) {
 
     gpu.device = device;
+    // A third of what Windows lets this program have of the card, at most 2 GB.
+    gpu.surface_budget = 512ull << 20;
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIAdapter3* adapter3 = nullptr;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&adapter3))) &&
+        SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget)
+        gpu.surface_budget = min(max(info.Budget / 3, 256ull << 20), 2048ull << 20);
+    Free(adapter3);
+    Free(adapter);
+    Free(dxgi);
     ID3D11Device1* device1 = nullptr;
     if (FAILED(device->QueryInterface(__uuidof(ID3D11Device1), (void**)&device1)))
         return false;
@@ -1080,15 +1156,54 @@ ID3D11ShaderResourceView* Create_Surface_View(const SURFACE_PICTURE& picture, DX
 }
 
 
+// Off the graphics card. Its pictures are read again when they are wanted.
+//______________________________________________________________________
+void Let_Go(Surface& surface) {
+
+    for (auto& view : surface.view)
+        Free(view);
+    surface_bytes -= surface.bytes;
+    surface.bytes = 0;
+    if (!surface.is_asked)
+        return;
+    // One which is being read now finishes on its own.
+    auto files = std::make_shared<SURFACE_FILES>();
+    for (int i = 0; i < SURFACE_MAPS; i++)
+        files->path[i] = surface.files->path[i];
+    surface.files = files;
+    surface.next = 0;
+    surface.is_asked = false;
+}
+
+
+//______________________________________________________________________
+bool Is_Wanted(const Surface& surface) {
+    return surface.last_used && frame_number - surface.last_used < KEPT_FRAMES;
+}
+
+
 // One texture at a time: its pictures take 90 MB until they are on the graphics card. What is in sight goes first.
 //______________________________________________________________________
 void Read_Next_Surface() {
+    static const UINT64 most_for_one = 4ull * 2048 * 2048 * 4 * 4 / 3;
     Surface* next = nullptr;
-    for (auto& item : surfaces)
-        if (!item.second.is_asked && (!next || (item.second.is_wanted && !next->is_wanted)))
-            next = &item.second;
+    Surface* oldest = nullptr;
+    for (auto& item : surfaces) {
+        Surface& surface = item.second;
+        if (!surface.is_asked && (!next || (Is_Wanted(surface) && !Is_Wanted(*next))))
+            next = &surface;
+        if (surface.next == SURFACE_MAPS && surface.bytes && !Is_Wanted(surface) && (!oldest || surface.last_used < oldest->last_used))
+            oldest = &surface;
+    }
     if (!next)
         return;
+    if (gpu.surface_budget && surface_bytes + most_for_one > gpu.surface_budget) {
+        // Only what is in sight, in the place of what is not.
+        if (!Is_Wanted(*next) || !oldest)
+            return;
+        Let_Go(*oldest);
+        return;
+    }
     next->is_asked = true;
     SurfaceMaps_Read({ next->files });
 }
@@ -1115,8 +1230,11 @@ void Upload_Surfaces() {
             picture.width = picture.height = 1;
             picture.sizes.push_back(std::vector<BYTE>(plain[surface.next], plain[surface.next] + 4));
         }
-        if (!picture.sizes.empty())
-            surface.view[surface.next] = Create_Surface_View(picture, format);
+        if (!picture.sizes.empty() && (surface.view[surface.next] = Create_Surface_View(picture, format)) != nullptr)
+            for (const auto& size : picture.sizes) {
+                surface.bytes += size.size();
+                surface_bytes += size.size();
+            }
         picture = {};
         surface.next++;
         return;
@@ -1159,7 +1277,7 @@ const Surface* Get_Surface(uint64_t texture) {
     auto found = has_surfaces ? surfaces.find(texture) : surfaces.end();
     if (found == surfaces.end())
         return nullptr;
-    found->second.is_wanted = true;
+    found->second.last_used = frame_number;
     for (ID3D11ShaderResourceView* view : found->second.view)
         if (!view)
             return nullptr;
@@ -1863,20 +1981,8 @@ void Destroy_Device_Objects() {
 
     for (auto& image : images)
         Free(image.second.view);
-    for (auto& item : surfaces) {
-        Surface& surface = item.second;
-        for (auto& view : surface.view)
-            Free(view);
-        if (surface.next == 0)
-            continue;
-        // The pictures were let go of once they were on the graphics card.
-        auto files = std::make_shared<SURFACE_FILES>();
-        for (int i = 0; i < SURFACE_MAPS; i++)
-            files->path[i] = surface.files->path[i];
-        surface.files = files;
-        surface.next = 0;
-        surface.is_asked = false;
-    }
+    for (auto& item : surfaces)
+        Let_Go(item.second);
     for (int i = 0; i < 4; i++) {
         Free(gpu.layer_view[i]);
         Free(gpu.layer[i]);
@@ -1970,7 +2076,8 @@ void Space3D_Scene_Begin(SPACE3D_PICTURE which, bool is_main, const BYTE* scene,
         picture.width = width;
         picture.height = height;
         if (which == SPACE3D_NORMAL)
-            frame_number++;
+            if (++frame_number % 256 == 0)
+                Let_Go_Of_Images(KEPT_FRAMES);
     }
     current = &picture;
     current_is_main = is_main;
@@ -2043,7 +2150,7 @@ void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPAC
         const UINT face_count = Read<WORD>(group, 8);
         if (!material)
             material = model_material ? model_material : view.default_material;
-        if (!material || !face || !face_count || current->vertices.size() + face_count * 3 > MAX_VERTICES)
+        if (!material || !face || !face_count || !Has_Room(face_count * 3))
             continue;
 
         Draw draw{};
@@ -2154,11 +2261,12 @@ void Space3D_Add_Model(const BYTE* model, const BYTE* model_material, const SPAC
 //____________________________________________________________________________________________________
 void Space3D_Add_Sprite(int number, const BYTE* pixels, UINT width, UINT height, float left, float top, const float to_screen[16], float light) {
 
-    if (!current || !pixels || !width || !height || current->vertices.size() + 6 > MAX_VERTICES)
+    if (!current || !pixels || !width || !height || !Has_Room(6))
         return;
     // The game's pictures never change, so the number is enough to find them again.
     const uint64_t key = 0x5350524954450000ull | (WORD)number;
     Image& image = images[key];
+    image.last_used = frame_number;
     if (image.pixels.empty()) {
         image.width = width;
         image.height = height;
@@ -2470,7 +2578,7 @@ void Space3D_Add_Flame(const SPACE3D_FLAME& from) {
 //____________________________________________________________________________________________________
 static void Add_Ribbon(const float model_to_screen[16], const float eye[3], const SPACE3D_TRAIL_POINT* points, int count, const float tint[3], bool is_smoke) {
 
-    if (!current || !current_is_main || count < 2 || current->vertices.size() + count * 6 > MAX_VERTICES)
+    if (!current || !current_is_main || count < 2 || !Has_Room(count * 6))
         return;
     Trail trail{};
     memcpy(trail.to_screen, model_to_screen, sizeof(trail.to_screen));
@@ -2535,7 +2643,7 @@ static Trail Add_Corners(const float to_screen[16], const float centre[3], const
     Trail trail{};
     memcpy(trail.to_screen, to_screen, sizeof(trail.to_screen));
     trail.first = (UINT)current->vertices.size();
-    if (current->vertices.size() + from.size() / 8 > MAX_VERTICES)
+    if (!Has_Room(from.size() / 8))
         return trail;
     for (size_t i = 0; i + 8 <= from.size(); i += 8)
         current->vertices.push_back({ { from[i] + centre[0], from[i + 1] + centre[1], from[i + 2] + centre[2] }, { from[i + 3], from[i + 4] }, { from[i + 5], from[i + 6], from[i + 7] } });
@@ -2663,7 +2771,7 @@ void Space3D_Add_Blast(const float to_screen[16], const float eye[3], const SPAC
 //____________________________________________________________________________________________________
 void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE3D_SPECK* specks, int count, const float direction[3], float length) {
 
-    if (!current || !current_is_main || count < 1 || current->vertices.size() + count * 12 > MAX_VERTICES)
+    if (!current || !current_is_main || count < 1 || !Has_Room(count * 12))
         return;
     Trail trail{};
     memcpy(trail.to_screen, to_screen, sizeof(trail.to_screen));
@@ -2704,7 +2812,46 @@ void Space3D_Add_Dust(const float to_screen[16], const float eye[3], const SPACE
 
 //_______________________________________________________________________
 void Space3D_Copy_Picture(SPACE3D_PICTURE from, SPACE3D_PICTURE to) {
+    if (to == from)
+        return;
+    current = &pictures[to];
+    current->Clear();
+    if (!Has_Room(pictures[from].vertices.size())) {
+        current = nullptr;
+        return;
+    }
+    current = nullptr;
     pictures[to] = pictures[from];
+}
+
+
+// After a flight: what the pictures and textures took is needed elsewhere.
+//____________________________
+void Space3D_End_Flight() {
+    for (Picture& picture : pictures) {
+        picture = Picture{};
+    }
+    current = nullptr;
+    frame_number++;
+    Let_Go_Of_Images(0);
+    has_low_memory = false;
+}
+
+
+//____________________________
+void Space3D_Tidy() {
+    if (!Space3D_Has_Failed())
+        return;
+    for (Picture& picture : pictures)
+        if (picture.vertices.capacity() || picture.step[0].capacity() || picture.step[2].capacity())
+            picture = Picture{};
+    current = nullptr;
+}
+
+
+//____________________________
+void Space3D_Low_Memory() {
+    has_low_memory = true;
 }
 
 
@@ -2759,8 +2906,7 @@ void Space3D_Set_Modern(bool on) {
 void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& list) {
 
     for (auto& item : surfaces)
-        for (auto& view : item.second.view)
-            Free(view);
+        Let_Go(item.second);
     surfaces.clear();
     for (const SPACE3D_SURFACE& from : list) {
         Surface& surface = surfaces[Hash_Pixels(from.pixels, from.row, from.width, from.height)];
@@ -2775,13 +2921,20 @@ void Space3D_Set_Surfaces(const std::vector<SPACE3D_SURFACE>& list) {
 
 //________________________________________________
 bool Space3D_Is_Working() {
-    return gpu.is_working && !gpu.failed;
+    return gpu.is_working && !Space3D_Has_Failed();
+}
+
+
+// The game's own drawing has to do until the next flight, or until the graphics card is set up again.
+//________________________________________________
+bool Space3D_Has_Failed() {
+    return gpu.failed || has_low_memory;
 }
 
 
 //____________________________________________________________________________________________________
 bool Space3D_Has_Picture(SPACE3D_PICTURE which) {
-    return pictures[which].has_main && !gpu.failed;
+    return pictures[which].has_main && !Space3D_Has_Failed();
 }
 
 
@@ -2789,6 +2942,9 @@ bool Space3D_Has_Picture(SPACE3D_PICTURE which) {
 bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
     ID3D11ShaderResourceView* palette, SPACE3D_PICTURE which, const SPACE3D_LAYERS& layers) {
 
+    // An in-between picture with something missing would flicker. The whole one is a moment ahead instead.
+    if (which != SPACE3D_NORMAL && pictures[which].is_short && pictures[SPACE3D_NORMAL].has_main)
+        which = SPACE3D_NORMAL;
     const Picture& picture = pictures[which];
     if (!device || !context || !target || !palette || !Space3D_Has_Picture(which) || picture.width != layers.width || picture.height != layers.height)
         return false;
@@ -2800,7 +2956,7 @@ bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Re
         Destroy_Device_Objects();
         if (!Create_Device_Objects(device)) {
             Destroy_Device_Objects();
-            gpu.failed = true;
+            gpu.failed = device->GetDeviceRemovedReason() == S_OK;      // a lost card is set up again
             return false;
         }
     }
@@ -2844,6 +3000,25 @@ void Space3D_Destroy() {
     images.clear();
     seen_maps.clear();
     Space3D_Clear();
+}
+
+
+//____________________________________
+SPACE3D_MEMORY Space3D_Get_Memory() {
+
+    SPACE3D_MEMORY memory{};
+    for (const Picture& picture : pictures) {
+        memory.vertices += picture.vertices.capacity() * sizeof(Vertex);
+        for (const auto& step : picture.step)
+            memory.layers += step.capacity();
+    }
+    for (const auto& image : images)
+        memory.images += image.second.pixels.capacity();
+    memory.image_count = images.size();
+    memory.seen_count = seen_maps.size();
+    memory.surfaces = surface_bytes;
+    memory.surface_budget = gpu.surface_budget;
+    return memory;
 }
 
 

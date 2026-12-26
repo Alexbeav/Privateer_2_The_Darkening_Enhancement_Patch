@@ -159,6 +159,15 @@ void Space3D_Set_Sun(SPACE3D_PICTURE picture, const float* direction, float glar
 bool Space3D_Has_Picture(SPACE3D_PICTURE picture);
 // The last picture was drawn here, so the game's own drawing of the same things is not needed.
 bool Space3D_Is_Working();
+// Nothing can be drawn until the next flight: the graphics card refused, or memory ran out.
+bool Space3D_Has_Failed();
+// Memory ran out somewhere. New 3D stops for this flight, which frees much of it.
+void Space3D_Low_Memory();
+void Space3D_End_Flight();
+// Frees the pictures at once, if it has failed.
+void Space3D_Tidy();
+struct SPACE3D_MEMORY { size_t vertices, layers, images, image_count, seen_count; UINT64 surfaces, surface_budget; };
+SPACE3D_MEMORY Space3D_Get_Memory();
 // Returns false if nothing was drawn and the caller should show the original picture.
 bool Space3D_Render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
     ID3D11ShaderResourceView* palette, SPACE3D_PICTURE picture, const SPACE3D_LAYERS& layers);

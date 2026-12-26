@@ -25,6 +25,12 @@ void Pause_Game_Thread() {
 }
 
 
+//________________________
+bool Pause_Is_Game_Thread() {
+    return GetCurrentThreadId() == game_thread;
+}
+
+
 //_________________________
 static bool Apply_Resize() {
     const ULONGLONG size = new_size.exchange(0);

@@ -144,7 +144,14 @@ void Wide_Clear_All() {
 
 //___________________
 bool Wide_3D_Is_On() {
-    return wide_active && used_3d;
+    return wide_active && used_3d && !Space3D_Has_Failed();
+}
+
+
+// The new graphics showed the last picture, so what they replace can be left out.
+//___________________
+bool Wide_3D_Is_Working() {
+    return Wide_3D_Is_On() && Space3D_Is_Working();
 }
 
 
@@ -243,6 +250,7 @@ static const BYTE* Wide_Hud(const BYTE* hud, int& side, float& left, float& widt
 //____________________________________________________
 bool Wide_3D_Show(const BYTE* hud, bool in_between) {
 
+    Space3D_Tidy();
     if (!Wide_3D_Is_On() || !surface_space2D || !main_pal)
         return false;
     float left = 0.0f, width = 0.0f;
@@ -711,12 +719,37 @@ static void Wide_Activate() {
 }
 
 
+// Many of the hooks add to lists while the game's own code waits for them, where running out of memory cannot be handled.
+// So some is kept aside for that moment. Using it stops the new 3D graphics for this flight, which frees much more.
+#define SPARE_MEMORY 0x3000000
+static void* spare_memory = nullptr;
+
+//________________________________
+static void __cdecl On_No_Memory() {
+    void* const spare = InterlockedExchangePointer(&spare_memory, nullptr);
+    if (!spare)
+        throw std::bad_alloc();
+    VirtualFree(spare, 0, MEM_RELEASE);
+    Space3D_Low_Memory();
+    Debug_Info_Error("Out of memory: the new 3D graphics are off until the next flight");
+}
+
+
+//________________________________
+static void Keep_Spare_Memory() {
+    if (!spare_memory)
+        spare_memory = VirtualAlloc(nullptr, SPARE_MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    std::set_new_handler(On_No_Memory);
+}
+
+
 // Called just after the game has filled in its pixelmap structures on entering space.
 //______________________
 static void Wide_Begin() {
     game_colour_pixels = *(DWORD*)0x51F9D4;
     game_depth_pixels = *(DWORD*)0x51FA20;
     in_flight = true;
+    Keep_Spare_Memory();
     Effects_New_Flight();
     Contacts_New_Flight();
     Wide_Activate();
@@ -733,6 +766,7 @@ void Wide_End() {
     Hud_Set_Picture(nullptr, 0);
     Smooth_End();
     Space2D_Surface_Recreate(GUI_WIDTH, GUI_HEIGHT);
+    Space3D_End_Flight();
     Debug_Info("Wide_End");
 }
 

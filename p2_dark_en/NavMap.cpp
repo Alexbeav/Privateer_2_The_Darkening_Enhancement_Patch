@@ -930,6 +930,13 @@ bool NavMap_Open(NAVMAP_DATA&& data, NavMap_Code code) {
 
 
 //___________________
+void NavMap_Release_Target() {
+    if (map_)
+        M.Release_Target();
+}
+
+
+//___________________
 void NavMap_Close() {
     map_.reset();
 }

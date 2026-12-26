@@ -50,6 +50,10 @@ using Microsoft::WRL::ComPtr;
 #include "shaders\compiled_h\PS_Brightness_Tex_32.h"
 #include "shaders\compiled_h\PS_Basic_Tex_8_scan_lines.h"
 #include "GamePause.h"
+#include "HudDraw.h"
+#include "NavMap.h"
+
+#include <atomic>
 
 // Films show their pictures from their own threads. Whoever draws, or changes the surfaces, holds this.
 static CRITICAL_SECTION display_lock;
@@ -306,6 +310,7 @@ static void Surfaces_Setup(UINT width, UINT height) {
 
     if (surface_gui == nullptr) {
         surface_gui = new DrawSurface8_RT(0, 0, GUI_WIDTH, GUI_HEIGHT, 32, 0x00000000, true, 0);
+        surface_gui->Keep_Copy();
         surface_gui->ScaleTo((float)width, (float)height, SCALE_TYPE::fit);
         if (!ConfigReadInt(L"MAIN", L"ENABLE_LINEAR_UPSCALING_GUI", CONFIG_MAIN_ENABLE_LINEAR_UPSCALING_GUI))
             surface_gui->Set_Default_SamplerState(pd3dPS_SamplerState_Point);
@@ -407,9 +412,86 @@ DrawSurface8_RT* Get_Space2D_Surface() {
 
 RenderTarget* surface_nav_map = nullptr;
 
+static std::atomic<bool> is_device_lost{ false };
+static std::atomic<UINT> device_number{ 1 };
+static HWND display_window = nullptr;
+
+//________________________
+bool Display_Dx_Is_Lost() {
+    DISPLAY_LOCK lock;
+    return is_device_lost || (g_d3dDevice && g_d3dDevice->GetDeviceRemovedReason() != S_OK);
+}
+
+
+//______________________________
+UINT Display_Dx_Device_Number() {
+    return device_number;
+}
+
+
+//________________________
+bool Display_Dx_Recover() {
+
+    if (!is_device_lost)
+        return true;
+    if (!Pause_Is_Game_Thread())
+        return false;       // a film's picture is left out meanwhile
+
+    if (pMovie_vlc)
+        pMovie_vlc->Device_Lost();
+    {
+        DISPLAY_LOCK lock;
+        std::vector<BYTE> gui;
+        PAL_DX::CONTENT palette{};
+        const bool has_palette = main_pal != nullptr;
+        const COLOUR_BUFF_DATA colours = colour_options_buff;
+        UINT space_width = GUI_WIDTH, space_height = GUI_HEIGHT;
+        bool is_sharp = false;
+        if (surface_gui)
+            gui = surface_gui->Get_Copy();
+        if (main_pal)
+            main_pal->Get_Content(palette);
+        if (surface_space2D) {
+            space_width = surface_space2D->GetWidth();
+            space_height = surface_space2D->GetHeight();
+            is_sharp = surface_space2D->Get_Default_SamplerState() == pd3dPS_SamplerState_Point;
+        }
+        // The driver can need some seconds until it works again.
+        bool is_good = false;
+        for (int i = 0; i < 40 && !is_good; i++) {
+            if (i)
+                Sleep(250);
+            HudDraw_Release_Target();
+            NavMap_Release_Target();
+            Display_Dx_Destroy();
+            is_good = Display_Dx_Setup(display_window, clientWidth, clientHeight) != 0;
+        }
+        if (!is_good) {
+            Debug_Info_Error("The graphics device cannot be set up again");
+            MessageBoxA(nullptr, "The graphics card does not work any more, so Privateer 2 has to close.\n\nYour saved games are not affected.", "Privateer 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            ExitProcess(1);
+        }
+        if (has_palette)
+            main_pal->Set_Content(palette);
+        colour_options_buff = colours;
+        colour_options_buff_data->UpdateData(g_d3dDeviceContext, 0, &colour_options_buff);
+        surface_gui->Set_Copy(gui);
+        Space2D_Surface_Recreate(space_width, space_height);
+        surface_space2D->Set_Default_SamplerState(is_sharp ? pd3dPS_SamplerState_Point : pd3dPS_SamplerState_Linear);
+        device_number++;
+        is_device_lost = false;
+        Debug_Info_Error("The graphics device was set up again");
+    }
+    if (pMovie_vlc)
+        pMovie_vlc->Pause(false);
+    return true;
+}
+
 //________________________________________________
 void Display_Dx_Present(PRESENT_TYPE present_type) {
     Pause_Point();      // before anything is in use
+    if (!Display_Dx_Recover())
+        return;
     DISPLAY_LOCK lock;
     if (!g_d3dDeviceContext || !g_d3dRenderTargetView)
         return;
@@ -484,8 +566,8 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     HRESULT hr = g_d3dSwapChain->Present(1, 0);
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-            //To-Do HandleDeviceLost();
-            Debug_Info_Critical_Error("Present - DeviceLost.");
+            Debug_Info_Error("Present: the graphics device is lost: %X", g_d3dDevice->GetDeviceRemovedReason());
+            is_device_lost = true;      // made again before the next picture
         }
         else
             Debug_Info_Critical_Error("Present Failed.");
@@ -873,6 +955,9 @@ void Display_Dx_Destroy() {
     if (g_d3dSwapChain != nullptr) {
         g_d3dSwapChain->Release();
         g_d3dSwapChain = nullptr;
+        // The window can only have a new one once this one is really gone, which otherwise happens later.
+        if (g_d3dDeviceContext)
+            g_d3dDeviceContext->Flush();
     }
     if (g_d3dDeviceContext2 != nullptr) {
         g_d3dDeviceContext2->Release();
@@ -996,6 +1081,7 @@ BOOL Get_Monitor_Refresh_Rate(HWND hwnd, DXGI_RATIONAL* refreshRate) {
 
 //_______________________________________________________
 BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
+    display_window = hwnd;
 
     HRESULT hr = S_OK;
     

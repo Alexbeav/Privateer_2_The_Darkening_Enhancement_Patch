@@ -10,6 +10,7 @@ void Wide_3D_Scene_Begin(bool is_main, bool in_between);
 void Wide_3D_Scene_End(bool in_between);
 void Wide_3D_Copy_To_In_Between();
 bool Wide_3D_Is_On();
+bool Wide_3D_Is_Working();
 // BRender's matrices and lights for the model it is drawing.
 struct SPACE3D_VIEW;
 // The graphics card draws the ships, planets and stations, and the game does not have to.

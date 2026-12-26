@@ -122,6 +122,12 @@ public:
     bool IsError() const {
         return isError;
     };
+    // Stops it until Pause(false), and lets go of its surface, which is made again with the first picture.
+    void Device_Lost() {
+        Pause(true);
+        delete surface;
+        surface = nullptr;
+    }
     void SetScale() {
         if (surface) {
             surface->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
@@ -178,6 +184,9 @@ private:
     RenderTarget* surface;
 #else
     DrawSurface* surface;
+    bool is_locked = false;
+    LONG pitch_given = 0;
+    std::vector<BYTE> spare;
 #endif
 
     void Initialise_Subtitles();
@@ -223,9 +232,11 @@ private:
         BYTE* pSurface = nullptr;
         LONG pitch = 0;
 
-        if (surface->Lock((VOID**)&pSurface, &pitch) != S_OK) {
-            Debug_Info_Error("LibVlc_Movie: LOCK FAILED %s", path.c_str());
-            return nullptr;
+        is_locked = surface->Lock((VOID**)&pSurface, &pitch) == S_OK;
+        if (!is_locked) {
+            // The graphics device was lost. VLC writes the picture in any case, so it gets another place.
+            spare.resize((size_t)max(pitch_given, (LONG)surface->GetWidth() * 4) * (surface->GetHeight() + 32));
+            pSurface = spare.data();
         }
         *planes = (VOID**)pSurface;
         return nullptr;
@@ -233,7 +244,8 @@ private:
     };
     void unlock(void* picture, void* const* planes) {
         //Debug_Info("unlock: %s", path.c_str());
-        surface->Unlock();
+        if (is_locked)
+            surface->Unlock();
 
     };
     void display(void* picture) const {
@@ -257,7 +269,7 @@ private:
         surface->Unlock();
         *width = surface->GetWidth();
         *height = surface->GetHeight();
-        *p_pitch = pitch;
+        *p_pitch = pitch_given = pitch;
         *lines = *height;
         return 1;
     };

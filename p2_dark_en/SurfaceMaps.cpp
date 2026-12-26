@@ -2,6 +2,9 @@
 
 #include <wincodec.h>
 #include <process.h>
+#include <wrl/client.h>
+
+using Microsoft::WRL::ComPtr;
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -9,26 +12,20 @@
 //____________________________________________________________________________________
 static bool Read_Picture(IWICImagingFactory* factory, const std::wstring& path, SURFACE_PICTURE& picture) {
 
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICBitmapSource* pixels = nullptr;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapSource> pixels;
     std::vector<BYTE> data;
     UINT width = 0, height = 0;
     bool ok = SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(decoder->GetFrame(0, &frame)) &&
-        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &pixels)) &&
+        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame.Get(), &pixels)) &&
         SUCCEEDED(pixels->GetSize(&width, &height)) &&
         width && height && width <= SURFACE_MAX_SIZE && height <= SURFACE_MAX_SIZE;
     if (ok) {
         data.resize((size_t)width * height * 4);
         ok = SUCCEEDED(pixels->CopyPixels(nullptr, width * 4, (UINT)data.size(), data.data()));
     }
-    if (pixels)
-        pixels->Release();
-    if (frame)
-        frame->Release();
-    if (decoder)
-        decoder->Release();
     if (!ok)
         return false;
 
@@ -60,21 +57,23 @@ static unsigned __stdcall Read_All(void* data) {
     std::unique_ptr<std::vector<std::shared_ptr<SURFACE_FILES>>> all((std::vector<std::shared_ptr<SURFACE_FILES>>*)data);
     const bool has_com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     IWICImagingFactory* factory = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
-        for (auto& files : *all) {
-            try {
-                for (int i = 0; i < SURFACE_MAPS; i++)
-                    if (!files->path[i].empty())
-                        Read_Picture(factory, files->path[i], files->picture[i]);
-            }
-            catch (const std::bad_alloc&) {
-                for (SURFACE_PICTURE& picture : files->picture)
-                    picture = {};
-            }
-            files->is_read.store(true, std::memory_order_release);
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+        factory = nullptr;
+    // Whatever happens, "is_read" is set. Without pictures the game's own texture stays.
+    for (auto& files : *all) {
+        try {
+            for (int i = 0; factory && i < SURFACE_MAPS; i++)
+                if (!files->path[i].empty())
+                    Read_Picture(factory, files->path[i], files->picture[i]);
         }
-        factory->Release();
+        catch (const std::exception&) {
+            for (SURFACE_PICTURE& picture : files->picture)
+                picture = {};
+        }
+        files->is_read.store(true, std::memory_order_release);
     }
+    if (factory)
+        factory->Release();
     if (has_com)
         CoUninitialize();
     return 0;
@@ -84,10 +83,13 @@ static unsigned __stdcall Read_All(void* data) {
 //____________________________________________________________________________________
 void SurfaceMaps_Read(std::vector<std::shared_ptr<SURFACE_FILES>> files) {
 
-    auto* all = new std::vector<std::shared_ptr<SURFACE_FILES>>(std::move(files));
-    const HANDLE thread = (HANDLE)_beginthreadex(nullptr, 0, Read_All, all, 0, nullptr);
-    if (thread)
+    auto all = std::make_unique<std::vector<std::shared_ptr<SURFACE_FILES>>>(std::move(files));
+    const HANDLE thread = (HANDLE)_beginthreadex(nullptr, 0, Read_All, all.get(), 0, nullptr);
+    if (thread) {
+        all.release();      // the thread's now
         CloseHandle(thread);
-    else
-        delete all;
+        return;
+    }
+    for (auto& one : *all)
+        one->is_read.store(true, std::memory_order_release);
 }

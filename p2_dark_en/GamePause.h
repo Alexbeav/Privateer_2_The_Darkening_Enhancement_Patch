@@ -21,6 +21,7 @@ void Pause_Setup(const PAUSE_ACTIONS& actions);
 
 // To be called once by the game's thread, when it starts.
 void Pause_Game_Thread();
+bool Pause_Is_Game_Thread();
 
 // By the game's thread. Does nothing on another thread.
 void Pause_Point();

@@ -195,7 +195,7 @@ static void __cdecl Hud_Cut(int next) {
 //____________________________________________________________
 static void __cdecl Hud_Begin() {
     Read_Layout();
-    is_noting = picture && is_sharp && Wide_3D_Is_On();
+    is_noting = picture && is_sharp && Wide_3D_Is_Working();
     items.clear();
     is_taking = picture && (is_changed || is_noting);
     current_part = -1;
@@ -377,6 +377,8 @@ void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
     BYTE palette[768];
     Palette_Get_RGB(palette);
     if (!HudDraw_Show(target, frame, left, unit, palette)) {
+        if (Display_Dx_Is_Lost())
+            return;         // it is set up again when the picture is shown
         Debug_Info_Error("Flight display: sharp drawing failed, using the original");
         is_sharp = false;
         frame.items.clear();

@@ -757,6 +757,7 @@ public:
         isLocked(false),
         lockType(D3D11_MAP_READ)
     {
+        memset(copy, 0, sizeof(copy));
         SetBaseDimensions(inSize, 1);
         trans_offset = inSize+1;//set out of range by default;
         if (!Texture_Initialize(DXGI_FORMAT_B8G8R8A8_UNORM, false, true))
@@ -946,8 +947,8 @@ public:
             return -1;
         HRESULT result;
         D3D11_MAPPED_SUBRESOURCE mappedResource;
-        result = pD3DDevContext->Map(pTex_Staging, 0, MapType, 0, &mappedResource);
-        *paldata = (DWORD*)mappedResource.pData;
+        result = pD3DDevContext->Map(pTex_Staging, 0, MapType == D3D11_MAP_WRITE ? D3D11_MAP_READ_WRITE : MapType, 0, &mappedResource);
+        locked = *paldata = (DWORD*)mappedResource.pData;
         lockType = MapType;
         if (SUCCEEDED(result))
             isLocked = true;
@@ -959,6 +960,8 @@ public:
             return;
         if (!isLocked)
             return;
+        if (lockType != D3D11_MAP_READ)
+            memcpy(copy, locked, min((size_t)size * 4, sizeof(copy)));
         pD3DDevContext->Unmap(pTex_Staging, 0);
         if (lockType == D3D11_MAP_READ) {//reading only
             isLocked = false;//reset lockType to unlocked
@@ -979,8 +982,27 @@ public:
         destRegion.back = 1;
         pD3DDevContext->CopySubresourceRegion(pTex, 0, offset, 0, 0, pTex_Staging, 0, &destRegion);
     };
+    // For a new graphics device, which starts with nothing.
+    struct CONTENT {
+        DWORD colours[256];
+        DWORD transparent;
+    };
+    void Get_Content(CONTENT& content) const {
+        memcpy(content.colours, copy, sizeof(copy));
+        content.transparent = trans_offset;
+    }
+    void Set_Content(const CONTENT& content) {
+        DWORD* paldata = nullptr;
+        trans_offset = content.transparent;
+        if (FAILED(Lock(&paldata, D3D11_MAP_WRITE)))
+            return;
+        memcpy(paldata, content.colours, min((size_t)size * 4, sizeof(copy)));
+        Unlock(0, size);
+    }
 protected:
 private:
+    DWORD copy[256];
+    DWORD* locked = nullptr;
     DWORD trans_offset;
 
     D3D11_MAP lockType;
@@ -1177,11 +1199,38 @@ public:
         delete staging;
     };
 
+    // With a copy in memory, its content can be put back after the graphics device is lost.
+    void Keep_Copy() {
+        copy.assign((size_t)width * height, 0);
+    }
+    const std::vector<BYTE>& Get_Copy() const {
+        return copy;
+    }
+    void Set_Copy(const std::vector<BYTE>& from) {
+        if (from.size() != copy.size())
+            return;
+        copy = from;
+        Unlock();
+    }
+
     HRESULT Lock(VOID** lpSurface, LONG* p_lPitch) {
-        return staging->Lock(lpSurface, p_lPitch);
+        if (copy.empty())
+            return staging->Lock(lpSurface, p_lPitch);
+        *lpSurface = copy.data();
+        *p_lPitch = (LONG)width;
+        return S_OK;
     }
     HRESULT Unlock() {
         DISPLAY_LOCK lock;
+        if (!copy.empty()) {
+            BYTE* to = nullptr;
+            LONG pitch = 0;
+            const HRESULT locked = staging->Lock((VOID**)&to, &pitch);
+            if (FAILED(locked))
+                return locked;
+            for (DWORD y = 0; y < height; y++)
+                memcpy(to + y * pitch, copy.data() + y * width, width);
+        }
         HRESULT result = staging->Unlock();
 
         ID3D11DepthStencilView* p_depthStencilView = GetDepthStencilView();
@@ -1201,6 +1250,7 @@ public:
         staging->Display_Masked();
     }
     BOOL Clear_Texture(DWORD colour) {
+        std::fill(copy.begin(), copy.end(), (BYTE)colour);
         staging->Clear_Texture(colour);
         ClearRenderTarget(GetDepthStencilView());
         return TRUE;
@@ -1208,6 +1258,7 @@ public:
 protected:
 private:
     DrawSurface8* staging;
+    std::vector<BYTE> copy;     // empty: none
    
 };
 
@@ -1252,6 +1303,12 @@ void Display_Dx_Destroy();
 BOOL Display_Dx_Resize(UINT width, UINT height);
 void Display_Dx_Present(PRESENT_TYPE present_type);
 void Display_Dx_Present();
+// The graphics device is gone, for example after a driver update or a crash of the driver.
+bool Display_Dx_Is_Lost();
+// By the game's thread: makes a new one if it is, with the same content. Surfaces made by others are theirs to make again.
+bool Display_Dx_Recover();
+// Another number for each device.
+UINT Display_Dx_Device_Number();
 
 BOOL Get_Monitor_Refresh_Rate(HWND hwnd, DXGI_RATIONAL* refreshRate);
 
