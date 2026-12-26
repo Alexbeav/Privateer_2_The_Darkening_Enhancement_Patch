@@ -22,27 +22,63 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include "pch.h"
 
-#include <map>
-#include <vector>
+#include <cstdlib>
 
 #include "errors.h"
 #include "memwrite.h"
 
 // Changes belong to a group. If one of them does not find what it expects, or the memory cannot be changed, all changes of
 // the group are taken back: half of them would send the game into the middle of an instruction.
+//
+// A change is only made once everything needed to take it back is noted. The notes are kept in memory that is asked for before
+// the change and never given back, so neither a change nor taking it back can end in an exception, which the game's own code
+// around it could not handle. If there is no memory for a note, the group fails like for any other reason.
+#ifndef PATCH_NOTES_STEP
+#define PATCH_NOTES_STEP 1024
+#endif
+template <typename T> struct NOTES {
+    T* items = nullptr;
+    size_t count = 0, room = 0;
+    bool Has_Room(size_t more) {
+        if (room - count >= more)
+            return true;
+        const size_t new_room = count + more + PATCH_NOTES_STEP - 1;
+        T* const larger = (T*)realloc(items, new_room * sizeof(T));
+        if (!larger)
+            return false;
+        items = larger;
+        room = new_room;
+        return true;
+    }
+};
 struct PATCH {
     DWORD address;
-    std::vector<BYTE> before;
+    DWORD length;
+    size_t before;                      // where its old bytes are in old_bytes
     DWORD protection;                   // of the memory before the change
     bool had_hook;                      // a call or jump of this DLL was there already,
     DWORD hook;                         // and this is what it had written
 };
-static std::vector<PATCH> patches;
+struct HOOK {
+    DWORD address;
+    DWORD offset;
+};
+static NOTES<PATCH> patches;
+static NOTES<BYTE> old_bytes;
 static int patch_depth = 0;
 static bool patch_failed = false;
 static char patch_fault[200]{};
 // Where this DLL has written a call or jump, and what it wrote. Only such a hook may be replaced by another.
-static std::map<DWORD, DWORD> own_hooks;
+static NOTES<HOOK> own_hooks;
+
+
+//____________________________________________________________
+static HOOK* Find_Hook(DWORD address) {
+    for (size_t i = 0; i < own_hooks.count; i++)
+        if (own_hooks.items[i].address == address)
+            return &own_hooks.items[i];
+    return nullptr;
+}
 
 
 //____________________________________________________________
@@ -74,10 +110,10 @@ static bool Write_Bytes(DWORD address, const void* data, DWORD length, DWORD pro
 
 //____________________________________________________________
 static bool Take_Back(const PATCH& patch) {
-    const DWORD length = (DWORD)patch.before.size();
-    if (!memcmp((const void*)patch.address, patch.before.data(), length) && Protection_Of(patch.address) == patch.protection)
+    const BYTE* const before = old_bytes.items + patch.before;
+    if (!memcmp((const void*)patch.address, before, patch.length) && Protection_Of(patch.address) == patch.protection)
         return true;
-    return Write_Bytes(patch.address, patch.before.data(), length, patch.protection) && Protection_Of(patch.address) == patch.protection;
+    return Write_Bytes(patch.address, before, patch.length, patch.protection) && Protection_Of(patch.address) == patch.protection;
 }
 
 
@@ -129,9 +165,16 @@ static bool Patch(const char* file, int line, DWORD address, const void* expecte
         return Fault(file, line, address, "other data than expected");
     }
     // Noted first: a write that fails half way has to be taken back as well.
-    const auto own = own_hooks.find(address);
-    patches.push_back({ address, std::vector<BYTE>((const BYTE*)address, (const BYTE*)address + length), Protection_Of(address), own != own_hooks.end(), own != own_hooks.end() ? own->second : 0 });
-    if (!Write_Bytes(address, change_to, length, patches.back().protection)) {
+    if (!patches.Has_Room(1) || !old_bytes.Has_Room(length) || !own_hooks.Has_Room(1)) {
+        Debug_Info_Error("Patch: no room to note the change at %X, %s line %d", address, file, line);
+        return Fault(file, line, address, "no room to note the change");
+    }
+    const HOOK* const own = Find_Hook(address);
+    PATCH& patch = patches.items[patches.count++];
+    patch = { address, length, old_bytes.count, Protection_Of(address), own != nullptr, own ? own->offset : 0 };
+    memcpy(old_bytes.items + old_bytes.count, (const void*)address, length);
+    old_bytes.count += length;
+    if (!Write_Bytes(address, change_to, length, patch.protection)) {
         Debug_Info_Error("Patch: memory at %X cannot be changed, error %u, %s line %d", address, GetLastError(), file, line);
         return Fault(file, line, address, "memory which cannot be changed");
     }
@@ -143,7 +186,7 @@ static bool Patch(const char* file, int line, DWORD address, const void* expecte
 void Patch_Begin() {
     if (patch_depth++)
         return;
-    patches.clear();
+    patches.count = old_bytes.count = 0;
     patch_failed = false;
     patch_fault[0] = 0;
 }
@@ -155,18 +198,20 @@ bool Patch_End() {
         return !patch_failed;
     if (patch_failed) {
         int left = 0;
-        for (size_t i = patches.size(); i-- > 0;) {
-            left += !Take_Back(patches[i]);
-            if (patches[i].had_hook)
-                own_hooks[patches[i].address] = patches[i].hook;
-            else
-                own_hooks.erase(patches[i].address);
+        for (size_t i = patches.count; i-- > 0;) {
+            const PATCH& patch = patches.items[i];
+            left += !Take_Back(patch);
+            HOOK* const own = Find_Hook(patch.address);
+            if (own && patch.had_hook)
+                own->offset = patch.hook;
+            else if (own)
+                *own = own_hooks.items[--own_hooks.count];
         }
-        Debug_Info_Error("Patch: %s. %u of %u changes were taken back.", patch_fault, (unsigned)patches.size() - left, (unsigned)patches.size());
+        Debug_Info_Error("Patch: %s. %u of %u changes were taken back.", patch_fault, (unsigned)patches.count - left, (unsigned)patches.count);
         if (left)
             Stop_Game(left);
     }
-    patches.clear();
+    patches.count = old_bytes.count = 0;
     return !patch_failed;
 }
 
@@ -180,8 +225,13 @@ const char* Patch_Fault() {
 //____________________________________________________________
 static void Write_Hook(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress) {
     const DWORD offset = funcAddress - (address + 4);
-    if (Patch(file, line, address, &expected, &offset, 4))
-        own_hooks[address] = offset;
+    if (!Patch(file, line, address, &expected, &offset, 4))
+        return;
+    // Patch has made sure that there is room for it.
+    if (HOOK* const own = Find_Hook(address))
+        own->offset = offset;
+    else
+        own_hooks.items[own_hooks.count++] = { address, offset };
 }
 
 
@@ -202,8 +252,8 @@ void FuncReplace32__(const char* file, int line, DWORD address, DWORD expected, 
 // For a call which another part of this DLL may have replaced already. Gives where it went, to go on to.
 //________________________________________________________________________________________________
 void* FuncChain32__(const char* file, int line, DWORD address, DWORD original, DWORD funcAddress) {
-    const auto own = own_hooks.find(address);
-    const DWORD expected = own == own_hooks.end() ? original : own->second;
+    const HOOK* const own = Find_Hook(address);
+    const DWORD expected = own ? own->offset : original;
     Write_Hook(file, line, address, expected, funcAddress);
     return (void*)(address + 4 + expected);
 }

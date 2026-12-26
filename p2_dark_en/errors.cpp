@@ -84,14 +84,19 @@ static DWORD Get_Debug_Flags() {
 //_____________________________________________________
 void __Debug_Info(DWORD flags, const char* format, ...) {
 #ifdef PRINT_DEBUG_INFO
-    if (Is_Errors_Stream() && (flags & Get_Debug_Flags())) {
-        // Longer messages are cut. vsprintf_s would end the game instead.
-        char msg_buff[1024];
-        va_list args;
-        va_start(args, format);
-        _vsnprintf_s(msg_buff, _TRUNCATE, format, args);
-        va_end(args);
-        errors_stream << msg_buff << endl;
+    // Without memory for it a message is lost. It is often written while something else has to be put right.
+    try {
+        if (Is_Errors_Stream() && (flags & Get_Debug_Flags())) {
+            // Longer messages are cut. vsprintf_s would end the game instead.
+            char msg_buff[1024];
+            va_list args;
+            va_start(args, format);
+            _vsnprintf_s(msg_buff, _TRUNCATE, format, args);
+            va_end(args);
+            errors_stream << msg_buff << endl;
+        }
+    }
+    catch (const exception&) {
     }
 #endif // PRINT_DEBUG_INFO
 
@@ -103,25 +108,29 @@ void __Debug_Info(DWORD flags, const char* format, ...) {
 //_________________________________________________________________________________________________________________________________________________________________
 void Error_RecordMemMisMatch(const char* file, int line, DWORD inOffset, const unsigned char* in_expectedData, const unsigned char* in_found_data, size_t inLength) {
 
-    wostringstream  outString;
-    outString << L"offset:  0x" << uppercase << hex << inOffset << endl;
-    outString << L"Expected:";
-    for (unsigned int e = 0; e < inLength; e++) {
-        outString.width(2);
-        outString.fill('0');
-        outString << hex << (int)in_expectedData[e] << " ";
-    }
-    outString << endl;
-    outString << L"Found:   ";
-    for (unsigned int e = 0; e < inLength; e++) {
-        outString.width(2);
-        outString.fill('0');
-        outString << hex << (int)in_found_data[e] << " ";
-    }
-    outString << endl;
+    try {
+        wostringstream  outString;
+        outString << L"offset:  0x" << uppercase << hex << inOffset << endl;
+        outString << L"Expected:";
+        for (unsigned int e = 0; e < inLength; e++) {
+            outString.width(2);
+            outString.fill('0');
+            outString << hex << (int)in_expectedData[e] << " ";
+        }
+        outString << endl;
+        outString << L"Found:   ";
+        for (unsigned int e = 0; e < inLength; e++) {
+            outString.width(2);
+            outString.fill('0');
+            outString << hex << (int)in_found_data[e] << " ";
+        }
+        outString << endl;
 
-    if (Is_Errors_Stream())
-        errors_stream << "Memory Mismatch Detected in " << file << " " << "on line " << line << endl << outString.str() << endl;
+        if (Is_Errors_Stream())
+            errors_stream << "Memory Mismatch Detected in " << file << " " << "on line " << line << endl << outString.str() << endl;
+    }
+    catch (const exception&) {
+    }
 }
 
 #endif // CHECK_ERRORS
