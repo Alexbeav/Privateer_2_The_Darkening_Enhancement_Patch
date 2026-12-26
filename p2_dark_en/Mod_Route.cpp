@@ -5,6 +5,7 @@
 // map. The game's own table stays, because missions measure distances with it.
 //
 // At a system jump the autopilot then jumps to the other side like any other jump, and the usual 200 credits are paid.
+// With less than that the game's own courses are used, so the ship never goes through without paying.
 // Flying into a system jump by hand sets the course to its other side. The course from before is put back after the jump.
 
 #include "pch.h"
@@ -100,6 +101,14 @@ static void Make_Table() {
 
 
 //____________________________________________
+// The course for what the player can pay.
+//____________________________________________
+static const BYTE* Table_Now() {
+    return *(const int*)CREDITS >= GATE_PRICE ? table : (const BYTE*)GAME_TABLE;
+}
+
+
+//____________________________________________
 static short& Player_Value(BYTE* space, int offset) {
     return *(short*)(space + *(int*)(space + ROUTE_PLAYER) * ROUTE_SHIP_SIZE + offset);
 }
@@ -133,8 +142,7 @@ static void __cdecl Before_Change(BYTE* space) {
         if (course >= 0 && course < POINTS && course != from)
             destination = (short)course;
     }
-    else if (from >= 0 && from < POINTS && destination >= 0 && destination < POINTS && Is_Gate_Jump(from, table[from * POINTS + destination]) &&
-        *(const int*)CREDITS >= GATE_PRICE) {
+    else if (from >= 0 && from < POINTS && destination >= 0 && destination < POINTS && Is_Gate_Jump(from, Table_Now()[from * POINTS + destination])) {
         __asm {
             push edx
             mov eax, space
@@ -182,9 +190,66 @@ static void __declspec(naked) change_place_hook(void) {
 }
 
 
+// In place of "mov al, [edx + eax * 2 + table]" in the autopilot's jump.
+//____________________________________________
+static void __declspec(naked) next_point_hook(void) {
+    __asm {
+        cmp dword ptr ds:[CREDITS], GATE_PRICE
+        jl original
+        mov al, byte ptr table[edx + eax * 2]
+        ret
+        original:
+        mov al, byte ptr ds:[edx + eax * 2 + GAME_TABLE]
+        ret
+    }
+}
+
+
+// In place of "mov dl, [edx + table]" in the game's map.
+//____________________________________________
+static void __declspec(naked) map_line_hook(void) {
+    __asm {
+        cmp dword ptr ds:[CREDITS], GATE_PRICE
+        jl original
+        mov dl, byte ptr table[edx]
+        ret
+        original:
+        mov dl, byte ptr ds:[edx + GAME_TABLE]
+        ret
+    }
+}
+
+
+// In place of "mov al, [eax + table]" in the game's map.
+//____________________________________________
+static void __declspec(naked) map_count_hook(void) {
+    __asm {
+        cmp dword ptr ds:[CREDITS], GATE_PRICE
+        jl original
+        mov al, byte ptr table[eax]
+        ret
+        original:
+        mov al, byte ptr ds:[eax + GAME_TABLE]
+        ret
+    }
+}
+
+
+// A call instead of an instruction which reads the table. The game does not use the flags from before any of them.
+//____________________________________________
+static void Replace_Lookup(DWORD address, const BYTE* was, int length, void* hook) {
+    BYTE expected[8], call[8];
+    memcpy(expected, was, length);
+    memset(call, 0x90, sizeof(call));
+    call[0] = 0xE8;
+    *(DWORD*)(call + 1) = (DWORD)hook - (address + 5);
+    MemWriteString(address, expected, call, length);
+}
+
+
 //____________________________________________
 const BYTE* Route_Table() {
-    return is_on ? table : (const BYTE*)GAME_TABLE;
+    return is_on ? Table_Now() : (const BYTE*)GAME_TABLE;
 }
 
 
@@ -195,9 +260,12 @@ void Modifications_Route() {
         return;
     Make_Table();
     is_on = true;
-    MemWrite32(0x451A7D, GAME_TABLE, (DWORD)table);
-    MemWrite32(0x45B0F8, GAME_TABLE, (DWORD)table);
-    MemWrite32(0x45B2F1, GAME_TABLE, (DWORD)table);
+    static const BYTE jump[]{ 0x8A, 0x84, 0x42, 0xDC, 0xDA, 0x4C, 0x00 };
+    static const BYTE line[]{ 0x8A, 0x92, 0xDC, 0xDA, 0x4C, 0x00 };
+    static const BYTE count[]{ 0x8A, 0x80, 0xDC, 0xDA, 0x4C, 0x00 };
+    Replace_Lookup(0x451A7A, jump, sizeof(jump), &next_point_hook);
+    Replace_Lookup(0x45B0F6, line, sizeof(line), &map_line_hook);
+    Replace_Lookup(0x45B2EF, count, sizeof(count), &map_count_hook);
     FuncReplace32(0x448610, 0x4FC4, (DWORD)&enter_gate_hook);
     FuncReplace32(0x448632, 0x4FA2, (DWORD)&enter_gate_hook);
     FuncReplace32(0x451AE4, 0xFFFF22D7, (DWORD)&change_place_hook);
