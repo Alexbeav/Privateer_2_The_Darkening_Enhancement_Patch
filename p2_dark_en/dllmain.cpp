@@ -27,6 +27,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "Mod_Strafe.h"
 #include "Mod_Landing.h"
 #include "Mod_Guns.h"
+#include "Mod_Models.h"
 #include "Mod_Effects.h"
 #include "Mod_Enemies.h"
 #include "Mod_Route.h"
@@ -46,6 +47,7 @@ static void Initialize() {
     Modifications_Strafe();
     Modifications_Landing();
     Modifications_Guns();
+    Modifications_Models();
     Modifications_Effects();
     Modifications_Enemies();
     Modifications_Route();

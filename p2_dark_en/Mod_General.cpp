@@ -395,27 +395,27 @@ void* p_message_box_exit = &MessageBox_Exit;
 
 
 // All ships, their textures and BRender's work space share one fixed 2.7 MB block. Detailed models fill it, and the
-// game does not check for that. This makes it 8 MB larger, and the game's main block, which it comes from, 11 MB.
+// game does not check for that. This makes it 24 MB larger, and the game's main block, which it comes from, 27 MB.
 //_______________________________
 static void More_Model_Memory() {
 
     static const struct {
         DWORD address;
         DWORD original;
+        DWORD before;       // the size in earlier builds, which some copies of the game have in their file
         DWORD larger;
     } sizes[]{
-        { 0x4114AC, 0x900000, 0x1400000 },
-        { 0x4114E8, 0x900000, 0x1400000 },
-        { 0x411513, 0x900000, 0x1400000 },
-        { 0x411522, 0x900000, 0x1400000 },
-        { 0x41152C, 0x8FFFCC, 0x13FFFCC },
-        { 0x438160, 0x2B8031, 0xAB8031 },
-        { 0x438193, 0x2B8031, 0xAB8031 },
+        { 0x4114AC, 0x900000, 0x1400000, 0x2400000 },
+        { 0x4114E8, 0x900000, 0x1400000, 0x2400000 },
+        { 0x411513, 0x900000, 0x1400000, 0x2400000 },
+        { 0x411522, 0x900000, 0x1400000, 0x2400000 },
+        { 0x41152C, 0x8FFFCC, 0x13FFFCC, 0x23FFFCC },
+        { 0x438160, 0x2B8031, 0xAB8031, 0x1AB8031 },
+        { 0x438193, 0x2B8031, 0xAB8031, 0x1AB8031 },
     };
-    // Skip values which have already been changed in the game's file.
     for (auto& size : sizes)
         if (*(DWORD*)size.address != size.larger)
-            MemWrite32(size.address, size.original, size.larger);
+            MemWrite32(size.address, *(DWORD*)size.address == size.before ? size.before : size.original, size.larger);
 }
 
 

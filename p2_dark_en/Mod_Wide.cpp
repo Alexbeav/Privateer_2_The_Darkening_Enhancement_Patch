@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 36
+#define EFFECTS_BUILD 37
 #endif
 #include "Mod_Effects.h"
 
