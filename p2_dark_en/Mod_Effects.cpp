@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 37
+#define EFFECTS_BUILD 38
 #endif
 
 #include <cmath>
@@ -79,6 +79,7 @@ static void* p_draw_shape = (void*)0x41305A;
 static void* p_add_effect = (void*)0x4401C4;
 static void* p_fire_shot = (void*)0x44CBB8;
 static void* p_shot_fired = (void*)0x46A280;
+static void* p_move_ship = (void*)0x452E20;
 static void* p_after_model = (void*)0x44BEE6;
 
 static bool damage_on = true;
@@ -1238,18 +1239,29 @@ void Effects_Update(BYTE* space) {
 
 static int fired_slot = -1;
 
+// The game puts a shot at the gun and only then moves the ship which fires, so the ship flies into its own shots: at full speed
+// they came out of the middle of the wings. These are put back in front of the gun once the ship has moved.
+#define SHOT_GAP 0.1f                   // between the gun and the end of the shot
+struct FIRED { int slot, ship; VEC mount; bool is_turned; VEC velocity, rows[3]; };     // the last two from before aim assist
+static FIRED fired[32];
+static int fired_count = 0;
+
 static const float AIM_DEGREES[AIM_LEVELS]{ 0.0f, 2.0f, 4.0f, 8.0f };
 
 
 // The game uses the first free shot.
 //____________________________________________________________
-static void __cdecl Before_Shot(const BYTE* space, int shooter) {
+static void __cdecl Before_Shot(const BYTE* space, int shooter, const VEC* mount) {
     fired_slot = -1;
-    if (aim_level == AIM_OFF || shooter != Read<int>(space, SPACE_PLAYER))
-        return;
-    for (int i = 0; i < PLAYER_SHOTS; i++)
-        if (!Read<WORD>(space, 0x22E08 + i * SHOT_SIZE)) {
-            fired_slot = i;
+    const bool is_player = shooter == Read<int>(space, SPACE_PLAYER);
+    for (int i = is_player ? 0 : PLAYER_SHOTS; i < (is_player ? PLAYER_SHOTS : SHOT_COUNT); i++)
+        if (!Read<WORD>(space, SHOTS + i * SHOT_SIZE)) {
+            if (is_player && aim_level != AIM_OFF)
+                fired_slot = i;
+#if EFFECTS_BUILD >= 38
+            if (fired_count < (int)(sizeof(fired) / sizeof(fired[0])))
+                fired[fired_count++] = { i, shooter, *mount, false };
+#endif
             return;
         }
 }
@@ -1284,7 +1296,8 @@ static void __cdecl After_Shot(BYTE* space) {
 
     if (fired_slot < 0)
         return;
-    BYTE* shot = space + 0x22E08 + fired_slot * SHOT_SIZE;
+    const int slot = fired_slot;
+    BYTE* shot = space + SHOTS + slot * SHOT_SIZE;
     fired_slot = -1;
     const int player = Read<int>(space, SPACE_PLAYER);
     BYTE* actor = Read<BYTE*>(shot, 4);
@@ -1317,9 +1330,15 @@ static void __cdecl After_Shot(BYTE* space) {
     if (best_match <= limit)
         return;
 
+    VEC* rows = (VEC*)(actor + ACTOR_MATRIX);
+    for (int i = 0; i < fired_count; i++)
+        if (fired[i].slot == slot && !fired[i].is_turned) {
+            fired[i].is_turned = true;
+            fired[i].velocity = *velocity;
+            memcpy(fired[i].rows, rows, sizeof(fired[i].rows));
+        }
     *velocity = best * speed;
     // Turn the picture of the shot as well.
-    VEC* rows = (VEC*)(actor + ACTOR_MATRIX);
     const VEC back = best * -1.0f;
     VEC right = Cross(rows[1], back);
     const float length = Length(right);
@@ -1328,6 +1347,50 @@ static void __cdecl After_Shot(BYTE* space) {
         rows[2] = back;
         rows[1] = Cross(back, rows[0]);
     }
+}
+
+
+// A ship has moved. Its new shots go in front of the guns, where these are now.
+//____________________________________________________________
+static void __cdecl Ship_Moved(BYTE* space, int ship) {
+
+    if (!fired_count)
+        return;
+    const BYTE* record = space + SHIP_RECORD + ship * SHIP_SIZE;
+    const BYTE* carrier = Read<const BYTE*>(record, REC_ACTOR);
+    const VEC* position = Read<const VEC*>(record, REC_POSITION);
+    int left = 0;
+    for (int i = 0; i < fired_count; i++) {
+        const FIRED shot = fired[i];
+        if (shot.ship != ship) {
+            fired[left++] = shot;
+            continue;
+        }
+        BYTE* data = space + SHOTS + shot.slot * SHOT_SIZE;
+        BYTE* actor = Read<BYTE*>(data, 4);
+        VEC* place = Read<VEC*>(data, 0x0C);
+        VEC* velocity = (VEC*)(data + 0x10);
+        const int kind = Read<short>(data, 0) - FIRST_BOLT;
+        if (!carrier || !position || kind < 0 || Read<short>(data, 8) != ship || !actor || !place || !(Length(*velocity) > 0.1f))
+            continue;
+
+        const VEC* m = (const VEC*)(carrier + ACTOR_MATRIX);
+        const VEC gun = *position + m[0] * shot.mount.x + m[1] * shot.mount.y + m[2] * shot.mount.z;
+        if (shot.is_turned) {
+            // Aim again, from the new place.
+            *velocity = shot.velocity;
+            memcpy(actor + ACTOR_MATRIX, shot.rows, sizeof(shot.rows));
+            *place = gun;
+            fired_slot = shot.slot;
+            After_Shot(space);
+        }
+        const BYTE* model = Read<const BYTE*>(actor, ACTOR_MODEL);
+        float half = model ? Read<float>(model, MODEL_RADIUS) : 0.0f;
+        if (weapons_on && kind < BOLT_KINDS && BOLTS[kind].half > half)
+            half = BOLTS[kind].half;
+        *place = gun + *velocity * ((half + SHOT_GAP) / Length(*velocity));
+    }
+    fired_count = left;
 }
 
 
@@ -1559,17 +1622,39 @@ static void __declspec(naked) shot_hit_hook(void) {
 }
 
 
-// eax = space, edx = ship which shoots.
+// eax = space, edx = ship which shoots, on the stack: the place of the gun on the ship.
 //____________________________________________________________
 static void __declspec(naked) fire_shot_hook(void) {
     __asm {
         pushad
+        lea ecx, [esp + 0x24]
+        push ecx
         push edx
         push eax
         call Before_Shot
-        add esp, 0x8
+        add esp, 0xC
         popad
         jmp p_fire_shot
+    }
+}
+
+
+// eax = space, edx = ship.
+//____________________________________________________________
+static void __declspec(naked) move_ship_hook(void) {
+    __asm {
+        push edx
+        push eax
+        call p_move_ship
+        pop eax
+        pop edx
+        pushad
+        push edx
+        push eax
+        call Ship_Moved
+        add esp, 0x8
+        popad
+        ret
     }
 }
 
@@ -1623,5 +1708,11 @@ void Modifications_Effects() {
     FuncReplace32(0x44CE9E, 0x01D3DE, (DWORD)&shot_fired_hook);
 #else
     aim_level = AIM_OFF;
+#endif
+#if EFFECTS_BUILD >= 38
+    // Strafing has replaced this call by now. Go on to whatever it calls.
+    const DWORD move_ship = *(const DWORD*)0x44E450;
+    p_move_ship = (void*)(0x44E454 + move_ship);
+    FuncReplace32(0x44E450, move_ship, (DWORD)&move_ship_hook);
 #endif
 }
