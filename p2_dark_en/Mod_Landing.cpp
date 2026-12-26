@@ -16,7 +16,7 @@
 #include "Mod_Landing.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 49
+#define EFFECTS_BUILD 50
 #endif
 
 #define SPACE_LANDING 0x117C            // 1: landing on a planet

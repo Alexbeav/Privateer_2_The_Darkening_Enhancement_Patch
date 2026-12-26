@@ -24,7 +24,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 49
+#define EFFECTS_BUILD 50
 #endif
 #include "Mod_Effects.h"
 
@@ -1136,6 +1136,7 @@ void Modifications_Wide() {
     if (EFFECTS_BUILD >= 42) {
         Hud_Set_Layout((HUD_LAYOUT)ConfigReadInt(L"SPACE", L"HUD_LAYOUT", CONFIG_SPACE_HUD_LAYOUT));
         Hud_Set_Weapons_Panel(ConfigReadInt(L"SPACE", L"ONE_WEAPONS_PANEL", CONFIG_SPACE_ONE_WEAPONS_PANEL) == 1);
+        Hud_Set_Nav_Panel(ConfigReadInt(L"SPACE", L"NAV_PANEL", CONFIG_SPACE_NAV_PANEL) == 1);
         Modifications_Hud();
     }
 

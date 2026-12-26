@@ -64,6 +64,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define  CONFIG_SPACE_HUD_LAYOUT			1
 // One panel for guns and missiles, in the displays of mods.
 #define  CONFIG_SPACE_ONE_WEAPONS_PANEL	1
+// Where you are and how many jumps are left, in the displays of mods.
+#define  CONFIG_SPACE_NAV_PANEL			1
 // Notes who turns up in flight in p2_flight.log.
 #define  CONFIG_SPACE_FLIGHT_LOG		1
 // Draw ships, planets and stations with the graphics card.

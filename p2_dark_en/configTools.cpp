@@ -87,6 +87,7 @@ static BOOL Build_Config() {
     config_stream << "SMOOTH_TO_SCREEN=" << CONFIG_SPACE_SMOOTH_TO_SCREEN << endl;
     config_stream << "HUD_LAYOUT=" << CONFIG_SPACE_HUD_LAYOUT << endl;
     config_stream << "ONE_WEAPONS_PANEL=" << CONFIG_SPACE_ONE_WEAPONS_PANEL << endl;
+    config_stream << "NAV_PANEL=" << CONFIG_SPACE_NAV_PANEL << endl;
     config_stream << "FLIGHT_LOG=" << CONFIG_SPACE_FLIGHT_LOG << endl;
     config_stream << "NEW_3D=" << CONFIG_SPACE_NEW_3D << endl;
     config_stream << "DAMAGE_EFFECTS=" << CONFIG_SPACE_DAMAGE_EFFECTS << endl;
@@ -251,6 +252,8 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"HUD_LAYOUT", val);
     val = ConfigReadInt(L"SPACE", L"ONE_WEAPONS_PANEL", CONFIG_SPACE_ONE_WEAPONS_PANEL);
     ConfigWriteInt(L"SPACE", L"ONE_WEAPONS_PANEL", val);
+    val = ConfigReadInt(L"SPACE", L"NAV_PANEL", CONFIG_SPACE_NAV_PANEL);
+    ConfigWriteInt(L"SPACE", L"NAV_PANEL", val);
     val = ConfigReadInt(L"SPACE", L"FLIGHT_LOG", CONFIG_SPACE_FLIGHT_LOG);
     ConfigWriteInt(L"SPACE", L"FLIGHT_LOG", val);
     val = ConfigReadInt(L"SPACE", L"NEW_3D", CONFIG_SPACE_NEW_3D);

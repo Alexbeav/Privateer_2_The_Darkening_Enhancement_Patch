@@ -41,6 +41,9 @@ struct HUD_FRAME {
     int jump_state = 0;                 // 0 getting ready, 1 ready, 2 not with enemies near
     bool has_one_weapons_panel = false; // in place of the game's two
     std::vector<HUD_WEAPON> guns, missiles;
+    bool has_nav_panel = false;
+    std::string place, destination;     // no destination: nothing is set
+    int jumps = 0;                      // left, -1 when there is no way
     int range = 0;                      // of the radar, 0 to 3
     bool is_round_radar = false;
     bool is_on_target = false;          // the guns would hit

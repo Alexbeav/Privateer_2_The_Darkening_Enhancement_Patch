@@ -33,6 +33,8 @@ void Modifications_Hud();
 void Hud_Set_Layout(HUD_LAYOUT layout);
 // Guns and missiles share one panel in the displays of mods, at the place of the missiles.
 void Hud_Set_Weapons_Panel(bool is_one);
+// Where the ship is, its destination and the jumps left, in the displays of mods.
+void Hud_Set_Nav_Panel(bool is_on);
 // The wide view has "side" units to the left and to the right of the picture. 0, or no picture: the game's own drawing stays.
 void Hud_Set_Picture(BYTE* pixels, int side);
 // A new update of a flight.

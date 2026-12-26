@@ -3,6 +3,7 @@
 #include <vector>
 #include "Mod_Hud.h"
 #include "HudDraw.h"
+#include "Mod_Route.h"
 #include "ModPack.h"
 #include "Mod_Wide.h"
 #include "Display_DX11.h"
@@ -19,6 +20,7 @@
 #define SHIPS 0x95
 #define SHIP_BYTES 0x3A0
 #define HUD_SHAPES 0x51F9F4
+#define NAV_POINTS 226
 
 struct PART {
     const char* name;
@@ -50,6 +52,7 @@ static int shown = 0;                   // pictures since the last update
 static HUD_LAYOUT layout = HUD_ORIGINAL;
 static bool is_read = false;
 static bool has_one_weapons_panel = false;
+static bool has_nav_panel = false;
 
 
 //____________________________________________________________
@@ -133,6 +136,12 @@ void Hud_Set_Layout(HUD_LAYOUT new_layout) {
 //____________________________________________________________
 void Hud_Set_Weapons_Panel(bool is_one) {
     has_one_weapons_panel = is_one;
+}
+
+
+//____________________________________________________________
+void Hud_Set_Nav_Panel(bool is_on) {
+    has_nav_panel = is_on;
 }
 
 
@@ -221,6 +230,54 @@ static HUD_SHIELD_STATE Read_Shields(const BYTE* space, int ship) {
 }
 
 
+// The names of the navigation map.
+//____________________________________________________________
+static std::string Point_Name(int point) {
+    const BYTE* text = *(const BYTE**)0x52D51C;
+    auto name = [&](int entry) { return std::string((const char*)text + Read<int>(text, entry)); };
+    // Later entries win, as on the map.
+    for (int i = 28; text && i >= 0; i--)
+        if (((const short*)(0x4CC4E4 + i * 20))[2] == point)
+            return name(0x6F4 + i * 4);
+    for (int i = 17; text && i >= 0; i--)
+        if (*(const short*)(0x4CC3C4 + i * 16) == point)
+            return name(0x6A4 + i * 4);
+    return "Nav point " + std::to_string(point);
+}
+
+
+// How many jumps the autopilot needs, with system jumps when those are on.
+//____________________________________________________________
+static int Count_Jumps(int from, int to) {
+    const BYTE* route = Route_Table();
+    int jumps = 0;
+    while (from != to) {
+        from = route[from * NAV_POINTS + to];
+        if (from >= NAV_POINTS || ++jumps >= NAV_POINTS)
+            return -1;
+    }
+    return jumps;
+}
+
+
+// Names and the route change only when the ship or its destination does.
+//____________________________________________________________
+static void Fill_Nav(const BYTE* space, int player) {
+    static int last_here = -1, last_to = -1;
+    const int here = player >= 0 && player < SHIPS ? Read<short>(space + player * SHIP_BYTES, 0x13B2) : -1;
+    const int to = here >= 0 ? Read<short>(space + player * SHIP_BYTES, 0x13B4) : -1;
+    frame.has_nav_panel = has_nav_panel && here >= 0 && here < NAV_POINTS;
+    if (!frame.has_nav_panel || (here == last_here && to == last_to))
+        return;
+    last_here = here;
+    last_to = to;
+    const bool has_course = to >= 0 && to < NAV_POINTS && to != here;
+    frame.place = Point_Name(here);
+    frame.destination = has_course ? Point_Name(to) : "";
+    frame.jumps = has_course ? Count_Jumps(here, to) : 0;
+}
+
+
 // The game keeps eight places for guns and eight for missiles: kind and number, and whether each goes off with the trigger.
 //____________________________________________________________
 static std::vector<HUD_WEAPON> Read_Weapons(DWORD list, DWORD armed, int selected, DWORD kinds, int kind_count) {
@@ -261,6 +318,7 @@ static void Fill_Frame(const BYTE* space) {
     frame.range = Read<int>(space, 0x279B4);
     frame.is_round_radar = Read<int>(space, 0x279B8) != 0;
     frame.is_on_target = *(const int*)0x52D2A0 && *(const BYTE*)0x522DFC;
+    Fill_Nav(space, player);
     frame.has_one_weapons_panel = has_one_weapons_panel;
     if (has_one_weapons_panel) {
         frame.guns = Read_Weapons(0x52E384, 0x52E3D4, Read<int>(space, 0x1128), 0x4BC128, 7);

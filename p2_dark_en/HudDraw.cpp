@@ -727,6 +727,40 @@ void Weapons(const HUD_FRAME& frame) {
     }
 }
 
+// In the upper left corner, or next to the comms while they are open.
+void Navigation(const HUD_FRAME& frame) {
+    const auto& comms = frame.places[HUD_COMMS];
+    float x = 12, y = 9;
+    for (const HUD_ITEM& item : frame.items)
+        if (item.part == HUD_COMMS && !comms.is_hidden) {
+            x += 104;
+            // On a narrow screen that is where the game warns of missiles.
+            if (comms.x > -60)
+                y += 68;
+            break;
+        }
+    H.rt->SetTransform(D2D1::Matrix3x2F::Scale(H.unit, H.unit) * D2D1::Matrix3x2F::Translation(H.left + (comms.x + x) * H.unit, (comms.y + y) * H.unit));
+    const float width = 98;
+    if (H.is_minimal)
+        Line(0, 13, width, 13, C_EDGE, 0.6f, 0.6f);
+    else
+        Pill(0, 0.4f, width, 12.6f, false);
+    auto text = [](const string& words, int x, int y, int width, int side, COLOUR colour, float strength, int number = 0, float size = 1) {
+        Text({ HUD_TEXT, HUD_COMMS, x, y, number, width, side, 0, words }, colour, strength, size);
+    };
+    text("Navigation", 0, -1, (int)width, 1, C_HEADER, 1, 1, H.is_minimal ? 0.8f : 1);
+    text("At", 2, 15, 16, 0, C_HEADER, 0.75f);
+    text(frame.place, 20, 15, 76, 0, C_TEXT, 1);
+    text("To", 2, 25, 16, 0, C_HEADER, 0.75f);
+    if (frame.destination.empty()) {
+        text("No course", 20, 25, 76, 0, C_TEXT, 0.55f);
+        return;
+    }
+    text(frame.destination, 20, 25, 76, 0, C_TEXT, 1);
+    text("Jumps left", 2, 35, 60, 0, C_HEADER, 0.75f);
+    text(frame.jumps < 0 ? "No way" : std::to_string(frame.jumps), 56, 35, 40, 2, C_WARN, 1);
+}
+
 bool Draw(const HUD_FRAME& frame) {
     H.rt->BeginDraw();
     H.rt->Clear(D2D1_COLOR_F{});
@@ -776,6 +810,8 @@ bool Draw(const HUD_FRAME& frame) {
             }
         }
     }
+    if (frame.has_nav_panel)
+        Navigation(frame);
     if (frame.has_one_weapons_panel && !frame.places[HUD_MISSILES].is_hidden) {
         const auto& place = frame.places[HUD_MISSILES];
         H.rt->SetTransform(D2D1::Matrix3x2F::Scale(H.unit, H.unit) * D2D1::Matrix3x2F::Translation(H.left + place.x * H.unit, place.y * H.unit));

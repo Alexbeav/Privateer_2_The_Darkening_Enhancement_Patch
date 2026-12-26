@@ -230,6 +230,7 @@ namespace P2Launcher
             Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
             Level("Flight display", "Where the panels are in widescreen: as far in as on a 4:3 screen, or in the corners of yours. The last one follows hud.ini in the game's folder, which you can change while you fly.", new[] { "Original 4:3 places", "Screen corners", "My own (hud.ini)" }, game.MainIni, "SPACE", "HUD_LAYOUT", "1");
             Switch("One weapons panel", "Guns and missiles share one list: a red lamp means it fires, the bar marks the one your keys switch. Needs one of the flight display mods.", "SPACE", "ONE_WEAPONS_PANEL", true);
+            Switch("Navigation panel", "Where you are, your destination and the jumps left, in the upper left corner. Needs one of the flight display mods.", "SPACE", "NAV_PANEL", true);
             Heading("Picture");
             Switch("Smooth the cockpit gauges", "Softens the gauges when they are enlarged. Off shows square pixels.", "MAIN", "ENABLE_LINEAR_UPSCALING_HUD", true);
             Switch("Smooth rooms and menus", "The same for pictures outside space flight.", "MAIN", "ENABLE_LINEAR_UPSCALING_GUI", true);
