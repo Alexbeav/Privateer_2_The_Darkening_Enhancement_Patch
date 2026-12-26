@@ -238,14 +238,21 @@ static const wchar_t* Get_Mod_File(const char* file_name) {
     std::call_once(once, [] {
         std::wstring game = GetAppPath(), data = GetAppDataPath();
         std::wstring mods = game + L"\\mods";
-        if (GetFileAttributes(mods.c_str()) == INVALID_FILE_ATTRIBUTES)
+        const DWORD attributes = GetFileAttributes(mods.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
             return;
         data = data.empty() ? mods : data + L"\\mods";
         CreateDirectory(data.c_str(), nullptr);
-        CreateDirectory((data + L"\\cache").c_str(), nullptr);
+        // Each installation has its own folder, as several can share the same data folder.
+        uint32_t place = 2166136261u;
+        for (wchar_t c : game)
+            place = (place ^ towlower(c)) * 16777619u;
+        wchar_t cache[32];
+        swprintf_s(cache, L"\\cache-%08x", place);
+        CreateDirectory((data + cache).c_str(), nullptr);
         const unsigned version = VERSION_MAJOR * 1000000 + VERSION_MINOR * 1000 + VERSION_REVISION;
         try {
-            mod_files = ModPack_Build(game, mods, data + L"\\mods.ini", data + L"\\cache", version, Log_Mods, &mod_features);
+            mod_files = ModPack_Build(game, mods, data + L"\\mods.ini", data + cache, version, Log_Mods, &mod_features, ConfigReadInt(L"MODS", L"ALLOW_UNCHECKED_FILES", 0) == 1);
         }
         catch (const std::exception& error) {
             Debug_Info_Error("Mods: loading failed, using the original files: %s", error.what());

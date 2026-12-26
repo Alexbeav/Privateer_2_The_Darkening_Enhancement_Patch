@@ -80,14 +80,15 @@ static DWORD Get_Debug_Flags() {
 //_____________________________________________________
 void __Debug_Info(DWORD flags, const char* format, ...) {
 #ifdef PRINT_DEBUG_INFO
-    char msg_buff[260];
-    va_list args;
-    va_start(args, format);
-    vsprintf_s(msg_buff, format, args);
-    va_end(args);
-
-    if (Is_Errors_Stream() && (flags & Get_Debug_Flags()))
+    if (Is_Errors_Stream() && (flags & Get_Debug_Flags())) {
+        // Longer messages are cut. vsprintf_s would end the game instead.
+        char msg_buff[1024];
+        va_list args;
+        va_start(args, format);
+        _vsnprintf_s(msg_buff, _TRUNCATE, format, args);
+        va_end(args);
         errors_stream << msg_buff << endl;
+    }
 #endif // PRINT_DEBUG_INFO
 
     if (flags & DEBUG_INFO_CRITICAL)

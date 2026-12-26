@@ -4,6 +4,7 @@
 //   files/PLANETS/NAME.KIND.png  the same four kinds for a planet of the space view, laid out as longitude x latitude
 //   files/HD/TEXTURE.KIND.png  full-colour surface for a texture. KIND is color, normal, surface or glow
 // Original game files are only read. Merged copies go to the cache folder.
+// The game believes every number in its files. So only models and textures are taken, which can be checked in full (GameDataCheck.cpp).
 
 #include <windows.h>
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <set>
 #include <vector>
+#include "GameDataCheck.h"
 #include "ModPack.h"
 #include "miniz/miniz.h"
 
@@ -25,8 +27,18 @@ typedef vector<uint8_t> Bytes;
 namespace {
 
 const size_t MAX_MOD_FILE = 256u << 20;
-const size_t MAX_UNPACKED = 256u << 20;         // of one mod, and of the game files of all mods together
+const uint64_t MAX_UNPACKED = 256u << 20;       // of one mod
+const uint64_t MAX_GAME_DATA = 64u << 20;       // game files of all mods together
+const uint64_t MAX_PICTURES = 1u << 30;         // pictures of all mods together, on the disk
+const uint64_t MAX_PICTURE_FILE = 32u << 20;
+const uint64_t MAX_ARCHIVE = 256u << 20;
+const uint64_t MAX_INFO = 64u << 10;
 const unsigned MAX_ENTRIES = 4096;
+const unsigned MAX_MODS = 256;
+const unsigned MAX_INI = 1u << 20;
+// The game reads the list of files in an archive into one block of this size.
+const size_t MAX_ARCHIVE_INDEX = 0x4000 - 16;
+const size_t MAX_SHOWN = 80;
 // The game copies texture names into a 16 byte buffer and adds ".iff".
 const size_t MAX_TEXTURE_BASE = 11;
 const size_t MAX_MEMBER_NAME = 31;
@@ -65,14 +77,20 @@ wstring Widen(const string& text) {
     return out;
 }
 
-bool Read_File(const wstring& path, Bytes& out, size_t max_size) {
+bool Read_File(const wstring& path, Bytes& out, uint64_t max_size) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         return false;
     LARGE_INTEGER size{};
     bool ok = GetFileSizeEx(file, &size) && size.QuadPart >= 0 && (ULONGLONG)size.QuadPart <= max_size;
     if (ok) {
-        out.resize((size_t)size.QuadPart);
+        try {
+            out.resize((size_t)size.QuadPart);
+        }
+        catch (const std::bad_alloc&) {
+            CloseHandle(file);
+            return false;
+        }
         DWORD done = 0;
         ok = out.empty() || (ReadFile(file, out.data(), (DWORD)out.size(), &done, nullptr) && done == out.size());
     }
@@ -95,6 +113,14 @@ bool Write_File(const wstring& path, const Bytes& data) {
 bool File_Exists(const wstring& path) {
     DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Text from a mod, for the log and messages: short, on one line.
+string Shown(const string& text) {
+    string out;
+    for (char c : text.substr(0, MAX_SHOWN))
+        out += (unsigned char)c < 0x20 || c == 0x7F ? ' ' : c;
+    return text.size() > MAX_SHOWN ? out + "..." : out;
 }
 
 uint32_t Get32(const Bytes& data, size_t pos) {
@@ -243,7 +269,10 @@ struct Member {
 };
 
 // "BIGF", total size, file count, index size, then for each file: offset, size, name. All numbers big-endian.
+// Files which overlap or have the same name are refused.
 bool Read_Archive(const Bytes& data, vector<Member>& members) {
+    uint64_t used = 0;
+    std::set<string> names;
     if (data.size() < 16 || memcmp(data.data(), "BIGF", 4))
         return false;
     size_t count = Get32(data, 8), index_size = Get32(data, 12), pos = 16;
@@ -259,22 +288,27 @@ bool Read_Archive(const Bytes& data, vector<Member>& members) {
         ++pos;
         if (pos > index_size || member.offset > data.size() || member.size > data.size() - member.offset)
             return false;
+        used += member.size;
+        if (member.name.empty() || used > data.size() || !names.insert(Lower(member.name)).second)
+            return false;
         members.push_back(member);
     }
     return true;
 }
 
-Bytes Write_Archive(const Bytes& original, const vector<Member>& members) {
-    size_t offset = 16, total;
+// Returns false if the game could not hold the result.
+bool Write_Archive(const Bytes& original, const vector<Member>& members, Bytes& out) {
+    uint64_t index_size = 16;
     for (const Member& member : members)
-        offset += 9 + member.name.size();
-    const size_t index_size = offset;
-    total = offset;
+        index_size += 9 + member.name.size();
+    uint64_t offset = index_size, total = index_size;
     for (const Member& member : members)
         total += member.replacement ? member.replacement->size() : member.size;
+    if (index_size > MAX_ARCHIVE_INDEX || total > MAX_ARCHIVE)
+        return false;
 
-    Bytes out;
-    out.reserve(total);
+    out.clear();
+    out.reserve((size_t)total);
     out.insert(out.end(), { 'B', 'I', 'G', 'F' });
     Put32(out, (uint32_t)total);
     Put32(out, (uint32_t)members.size());
@@ -293,7 +327,7 @@ Bytes Write_Archive(const Bytes& original, const vector<Member>& members) {
         else
             out.insert(out.end(), original.begin() + member.offset, original.begin() + member.offset + member.size);
     }
-    return out;
+    return true;
 }
 
 //------------------------------------ mods -------------------------------------
@@ -303,6 +337,8 @@ struct Replacement {
 };
 
 const std::set<string> known_features{ "navmap-3d", "strafe", "hud" };
+
+const char MODELS[] = "spacegeo.iff", TEXTURES[] = "spacetex.iff";
 
 struct Loaded_Mod {
     vector<string> features;
@@ -334,10 +370,46 @@ bool Is_Form(const Bytes& data) {
     return data.size() >= 12 && !memcmp(data.data(), "FORM", 4) && Get32(data, 4) <= data.size() - 8;
 }
 
+// "1.2.3" as 1002003. A part above 999 counts as 999, or it would run into the next one.
 unsigned Version_Number(const string& text) {
-    unsigned part[3]{};
-    sscanf_s(text.c_str(), "%u.%u.%u", &part[0], &part[1], &part[2]);
+    unsigned part[3]{}, at = 0;
+    for (char c : text) {
+        if (c == '.' && at < 2)
+            at++;
+        else if (c >= '0' && c <= '9')
+            part[at] = (std::min)(part[at] * 10 + (c - '0'), 999u);
+        else
+            break;
+    }
     return part[0] * 1000000 + part[1] * 1000 + part[2];
+}
+
+// What is wrong with a changed game file, or nullptr.
+const char* Check_Game_File(const string& key, const Bytes& data, bool allow_unchecked) {
+    const size_t slash = key.find('/');
+    const string archive = key.substr(0, slash);
+    const bool is_model = archive == MODELS, is_texture = archive == TEXTURES;
+    auto check = [&](const uint8_t* at, size_t size) {
+        MODEL_INFO model;
+        TEXTURE_INFO texture;
+        return is_model ? Check_Model(at, size, model) : Check_Texture(at, size, texture);
+    };
+    vector<Member> members;
+    if (!is_model && !is_texture) {
+        if (!allow_unchecked)
+            return "is a kind of game file this patch cannot check, so it is not used";
+        const string kind = slash == string::npos ? Extension(key) : "iff";
+        const bool is_archive = slash == string::npos && (kind == "iff" || kind == "big") && Read_Archive(data, members);
+        return kind == "shp" || kind == "adp" || is_archive || (kind == "iff" && Is_Form(data)) ? nullptr : "is not a valid game file";
+    }
+    if (slash != string::npos)
+        return check(data.data(), data.size());
+    if (!Read_Archive(data, members))
+        return "is not a valid game archive";
+    for (const Member& member : members)
+        if (const char* reason = check(data.data() + member.offset, member.size))
+            return reason;
+    return nullptr;
 }
 
 bool Is_Picture(const Bytes& data) {
@@ -390,158 +462,226 @@ const char* Resolve_Name(const string& entry, const wstring& game_dir, string& k
 // Why this patch cannot use a mod, or empty.
 string Why_Not(Json& info, unsigned patch_version) {
     if (info.values["format"] != "1")
-        return "it uses mod format " + info.values["format"] + ", and this patch reads format 1";
+        return "it uses mod format " + Shown(info.values["format"]) + ", and this patch reads format 1";
     if (Version_Number(info.values["needs_patch"]) > patch_version)
-        return "it needs patch version " + info.values["needs_patch"];
+        return "it needs patch version " + Shown(info.values["needs_patch"]);
     // Mods for other games may use the same format. One which names no game is for this one.
     if (info.values.count("game") && Lower(info.values["game"]) != "privateer2")
-        return "it is for another game: " + info.values["game"];
+        return "it is for another game: " + Shown(info.values["game"]);
     for (const string& feature : info.features)
         if (!known_features.count(feature))
-            return "this patch does not have the feature " + feature;
+            return "this patch does not have the feature " + Shown(feature);
     return "";
 }
 
-// Reads mod.json only.
-bool Read_Info(const wstring& path, Json& info) {
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), L"rb") || !file)
-        return false;
+// An open mod file. The zip stays on the disk and is read a file at a time.
+class Mod_Zip {
+public:
     mz_zip_archive zip{};
-    bool is_good = false;
-    if (mz_zip_reader_init_cfile(&zip, file, 0, 0)) {
-        const int at = mz_zip_reader_locate_file(&zip, "mod.json", nullptr, 0);
-        mz_zip_archive_file_stat stat;
-        if (at >= 0 && mz_zip_reader_file_stat(&zip, at, &stat) && stat.m_uncomp_size <= 1u << 20) {
-            Bytes data((size_t)stat.m_uncomp_size);
-            is_good = !data.empty() && mz_zip_reader_extract_to_mem(&zip, at, data.data(), data.size(), 0) && info.Parse(data);
-        }
-        mz_zip_reader_end(&zip);
+    vector<mz_zip_archive_file_stat> entries;
+    string error;
+
+    Mod_Zip() = default;
+    Mod_Zip(const Mod_Zip&) = delete;
+    Mod_Zip& operator=(const Mod_Zip&) = delete;
+    ~Mod_Zip() {
+        if (is_open)
+            mz_zip_reader_end(&zip);
+        if (file)
+            fclose(file);
     }
-    fclose(file);
-    return is_good;
+
+    bool Open(const wstring& path) {
+        if (_wfopen_s(&file, path.c_str(), L"rbS") || !file || _fseeki64(file, 0, SEEK_END) || (uint64_t)_ftelli64(file) > MAX_MOD_FILE) {
+            error = "the file cannot be read or is too large";
+            return false;
+        }
+        rewind(file);
+        if (!mz_zip_reader_init_cfile(&zip, file, 0, 0)) {
+            error = "it is not a valid zip file";
+            return false;
+        }
+        is_open = true;
+        const unsigned count = mz_zip_reader_get_num_files(&zip);
+        if (count > MAX_ENTRIES) {
+            error = "it holds too many files";
+            return false;
+        }
+        entries.resize(count);
+        uint64_t unpacked = 0;
+        std::set<string> names;
+        vector<std::pair<uint64_t, uint64_t>> places;
+        for (unsigned i = 0; i < count; ++i) {
+            mz_zip_archive_file_stat& entry = entries[i];
+            if (!mz_zip_reader_file_stat(&zip, i, &entry)) {
+                error = "its file list is damaged";
+                return false;
+            }
+            if (!names.insert(Lower(entry.m_filename)).second) {
+                error = Shown(Lower(entry.m_filename)) + " is in the mod twice";
+                return false;
+            }
+            // Added up one by one, so that no size can make the sum start again from 0.
+            if (entry.m_uncomp_size > MAX_UNPACKED || (unpacked += entry.m_uncomp_size) > MAX_UNPACKED) {
+                error = "it unpacks to too much data";
+                return false;
+            }
+            const uint64_t start = entry.m_local_header_ofs, size = 30 + (uint64_t)strlen(entry.m_filename) + entry.m_comp_size;
+            if (entry.m_comp_size > MAX_MOD_FILE || start > MAX_MOD_FILE || start + size > zip.m_central_directory_file_ofs) {
+                error = "its file list is damaged";
+                return false;
+            }
+            places.push_back({ start, start + size });
+        }
+        std::sort(places.begin(), places.end());
+        for (size_t i = 1; i < places.size(); ++i)
+            if (places[i].first < places[i - 1].second) {
+                error = "files in it overlap";
+                return false;
+            }
+        return true;
+    }
+
+    bool Extract(unsigned at, Bytes& data) {
+        data.resize((size_t)entries[at].m_uncomp_size);
+        return data.empty() || mz_zip_reader_extract_to_mem(&zip, at, data.data(), data.size(), 0);
+    }
+
+    // mod.json, which every mod needs.
+    bool Read_Info(Json& info) {
+        Bytes data;
+        for (unsigned i = 0; i < entries.size(); ++i) {
+            if (Lower(entries[i].m_filename) != "mod.json")
+                continue;
+            if (entries[i].m_uncomp_size > MAX_INFO || !Extract(i, data) || !info.Parse(data)) {
+                error = "mod.json is not valid";
+                return false;
+            }
+            if (!info.values["name"].empty())
+                return true;
+            break;
+        }
+        error = "mod.json is missing or has no name";
+        return false;
+    }
+
+private:
+    FILE* file = nullptr;
+    bool is_open = false;
+};
+
+struct Rules {
+    wstring game_dir, mods_dir;
+    unsigned patch_version;
+    bool allow_unchecked;
+};
+
+bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, string& error) {
+    Mod_Zip zip;
+    Json info;
+    if (!zip.Open(path) || !zip.Read_Info(info)) {
+        error = zip.error;
+        return false;
+    }
+    error = Why_Not(info, rules.patch_version);
+    if (!error.empty())
+        return false;
+    mod.features = info.features;
+    mod.settings = info.settings;
+    mod.name = Shown(info.values["name"]);
+    if (!info.values["version"].empty())
+        mod.name += " " + Shown(info.values["version"]);
+
+    static const std::set<string> programs{ "exe", "dll", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "lnk", "hta", "pif", "cpl", "sys" };
+    for (unsigned i = 0; i < zip.entries.size(); ++i) {
+        if (zip.entries[i].m_is_directory)
+            continue;
+        const string name = Lower(zip.entries[i].m_filename), shown = Shown(name);
+        if (programs.count(Extension(name))) {
+            error = "it contains a program or script: " + shown;
+            return false;
+        }
+        if (name.compare(0, 6, "files/"))
+            continue;
+        string key;
+        if (const char* reason = Resolve_Name(name, rules.game_dir, key)) {
+            error = shown + " " + reason;
+            return false;
+        }
+        const bool is_picture = Extension(key) == "png";
+        if (is_picture && zip.entries[i].m_uncomp_size > MAX_PICTURE_FILE) {
+            error = shown + " is larger than a picture may be";
+            return false;
+        }
+        Bytes data;
+        if (!zip.Extract(i, data)) {
+            error = shown + " is damaged";
+            return false;
+        }
+        if (is_picture && !Is_Picture(data)) {
+            error = shown + " is not a PNG picture of at most 2048 x 2048";
+            return false;
+        }
+        if (!is_picture)
+            if (const char* reason = Check_Game_File(key, data, rules.allow_unchecked)) {
+                error = shown + " " + reason;
+                return false;
+            }
+        if (!mod.files.emplace(key, std::move(data)).second) {
+            error = shown + " is in the mod twice";
+            return false;
+        }
+    }
+    return true;
 }
 
-// Mods of the same "group", and those which name each other under "conflicts", cannot be on together. The lower one stays.
-void Drop_Rivals(vector<wstring>& mods, const wstring& mods_dir, unsigned patch_version) {
+// The same, for when there is no memory for it.
+bool Load_Mod(const wstring& path, const Rules& rules, Loaded_Mod& mod, string& error) {
+    try {
+        return Load_Mod_File(path, rules, mod, error);
+    }
+    catch (const std::bad_alloc&) {
+        mod = Loaded_Mod();
+        error = "there is not enough memory for it";
+        return false;
+    }
+}
+
+// Mods of the same "group", and those which name each other under "conflicts", cannot be on together. The lower one stays,
+// but only if all of it is good: a broken mod pushes nobody out.
+void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
     vector<Json> infos(mods.size());
-    vector<char> is_usable(mods.size());
-    for (size_t i = 0; i < mods.size(); i++)
-        is_usable[i] = Read_Info(mods_dir + L"\\" + mods[i], infos[i]) && Why_Not(infos[i], patch_version).empty();
+    enum : char { BAD, UNCHECKED, GOOD };
+    vector<char> state(mods.size());
+    for (size_t i = 0; i < mods.size(); i++) {
+        Mod_Zip zip;
+        state[i] = zip.Open(rules.mods_dir + L"\\" + mods[i]) && zip.Read_Info(infos[i]) && Why_Not(infos[i], rules.patch_version).empty() ? UNCHECKED : BAD;
+    }
     auto names = [](Json& a, Json& b) {
         const string id = Lower(b.values["id"]);
         return !id.empty() && std::any_of(a.conflicts.begin(), a.conflicts.end(), [&](const string& c) { return Lower(c) == id; });
     };
     for (size_t i = mods.size(); i-- > 0;)
-        for (size_t k = i + 1; k < mods.size() && is_usable[i]; k++) {
+        for (size_t k = i + 1; k < mods.size() && state[i] != BAD; k++) {
             const string group = Lower(infos[i].values["group"]);
-            if (!is_usable[k] || !((!group.empty() && group == Lower(infos[k].values["group"])) || names(infos[i], infos[k]) || names(infos[k], infos[i])))
+            if (state[k] == BAD || !((!group.empty() && group == Lower(infos[k].values["group"])) || names(infos[i], infos[k]) || names(infos[k], infos[i])))
                 continue;
+            if (state[k] == UNCHECKED) {
+                Loaded_Mod mod;
+                string error;
+                state[k] = Load_Mod(rules.mods_dir + L"\\" + mods[k], rules, mod, error) ? GOOD : BAD;
+                if (state[k] == BAD)
+                    continue;
+            }
             Log(false, "Mods: %s is left out because it cannot be on together with %s", Narrow(mods[i]).c_str(), Narrow(mods[k]).c_str());
-            is_usable[i] = 0;
+            state[i] = BAD;
             mods[i].clear();
         }
     mods.erase(std::remove(mods.begin(), mods.end(), wstring()), mods.end());
 }
 
-bool Load_Mod(const wstring& path, const wstring& game_dir, unsigned patch_version, size_t& budget, Loaded_Mod& mod, string& error) {
-    Bytes zip_data;
-    if (!Read_File(path, zip_data, MAX_MOD_FILE)) {
-        error = "the file cannot be read or is too large";
-        return false;
-    }
-    mz_zip_archive zip{};
-    if (!mz_zip_reader_init_mem(&zip, zip_data.data(), zip_data.size(), 0)) {
-        error = "it is not a valid zip file";
-        return false;
-    }
-    struct Closer {
-        mz_zip_archive* zip;
-        ~Closer() { mz_zip_reader_end(zip); }
-    } closer{ &zip };
-
-    unsigned count = mz_zip_reader_get_num_files(&zip);
-    if (count > MAX_ENTRIES) {
-        error = "it holds too many files";
-        return false;
-    }
-
-    static const std::set<string> programs{ "exe", "dll", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "lnk", "hta", "pif", "cpl", "sys" };
-    bool has_info = false;
-    for (unsigned i = 0; i < count; ++i) {
-        mz_zip_archive_file_stat stat;
-        if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
-            error = "its file list is damaged";
-            return false;
-        }
-        if (stat.m_is_directory)
-            continue;
-        string name = Lower(stat.m_filename);
-        if (programs.count(Extension(name))) {
-            error = "it contains a program or script: " + name;
-            return false;
-        }
-        const bool is_info = name == "mod.json", is_file = !name.compare(0, 6, "files/");
-        if (!is_info && !is_file)
-            continue;
-
-        string key;
-        if (is_file) {
-            if (const char* reason = Resolve_Name(name, game_dir, key)) {
-                error = name + " " + reason;
-                return false;
-            }
-        }
-        if (stat.m_uncomp_size > (is_info ? 1u << 20 : budget)) {
-            error = "it unpacks to too much data";
-            return false;
-        }
-        Bytes data((size_t)stat.m_uncomp_size);
-        if (!data.empty() && !mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), 0)) {
-            error = name + " is damaged";
-            return false;
-        }
-        if (is_file) {
-            vector<Member> members;
-            if (Extension(name) == "iff" && !Is_Form(data) && (key.find('/') != string::npos || !Read_Archive(data, members))) {
-                error = name + " is not a valid game file";
-                return false;
-            }
-            if (Extension(name) == "png" && !Is_Picture(data)) {
-                error = name + " is not a PNG picture of at most 2048 x 2048";
-                return false;
-            }
-            budget -= data.size();
-            if (!mod.files.emplace(key, std::move(data)).second) {
-                error = name + " is in the mod twice";
-                return false;
-            }
-            continue;
-        }
-
-        Json info;
-        if (!info.Parse(data)) {
-            error = "mod.json is not valid";
-            return false;
-        }
-        has_info = true;
-        error = Why_Not(info, patch_version);
-        if (!error.empty())
-            return false;
-        mod.features = info.features;
-        mod.settings = info.settings;
-        mod.name = info.values["name"];
-        if (!info.values["version"].empty())
-            mod.name += " " + info.values["version"];
-    }
-    if (!has_info || mod.name.empty()) {
-        error = "mod.json is missing or has no name";
-        return false;
-    }
-    return true;
-}
-
 // mods.ini: one "file name=1" or "file name=0" line per mod, in load order. Mods it does not list are on and load last.
+// If the file is there but cannot be read, no mod is on: one that was switched off must not come back by itself.
 vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
     vector<wstring> found, enabled;
     WIN32_FIND_DATAW item;
@@ -555,8 +695,16 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
     }
     std::sort(found.begin(), found.end(), [](const wstring& a, const wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
 
+    if (found.size() > MAX_MODS) {
+        Log(true, "Mods: only the first %u of %u mods are used", MAX_MODS, (unsigned)found.size());
+        found.resize(MAX_MODS);
+    }
+
     Bytes ini;
-    Read_File(mods_ini, ini, 1u << 20);
+    if (!Read_File(mods_ini, ini, MAX_INI) && GetFileAttributesW(mods_ini.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        Log(true, "Mods: all mods are off, because mods.ini cannot be read");
+        return enabled;
+    }
     string text(ini.begin(), ini.end());
     if (!text.compare(0, 3, "\xEF\xBB\xBF"))
         text.erase(0, 3);
@@ -567,7 +715,8 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
         string line = text.substr(pos, line_end - pos);
         pos = line_end + 1;
         size_t equals = line.rfind('=');
-        if (line.empty() || line[0] == ';' || line[0] == '[' || equals == string::npos)
+        // A comment or a [title] is passed over below, as no mod has that name. A mod's name may start with ; or [ too.
+        if (equals == string::npos)
             continue;
         wstring name = Widen(line.substr(0, equals));
         name.erase(name.find_last_not_of(L" \t") + 1);
@@ -584,108 +733,247 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
     return enabled;
 }
 
-void Clear_Cache(const wstring& cache_dir) {
-    WIN32_FIND_DATAW item;
-    HANDLE search = FindFirstFileW((cache_dir + L"\\*.*").c_str(), &item);
-    if (search == INVALID_HANDLE_VALUE)
-        return;
-    do {
-        if (!(item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            DeleteFileW((cache_dir + L"\\" + item.cFileName).c_str());
-    } while (FindNextFileW(search, &item));
-    FindClose(search);
-}
+// The cache folder has a list of the files this loader put there. Nothing else in it is ever removed or written over.
+const wchar_t CACHE_LIST[] = L"\\files.txt";
+
+class Cache {
+public:
+    // Removes the files from last time. False if the folder cannot be used.
+    bool Open(const wstring& folder) {
+        dir = folder;
+        const DWORD attributes = GetFileAttributesW(dir.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            return false;
+        Bytes data;
+        if (Read_File(dir + CACHE_LIST, data, 1u << 20)) {
+            const string text(data.begin(), data.end());
+            for (size_t pos = 0; pos < text.size();) {
+                const size_t end = (std::min)(text.find('\n', pos), text.size());
+                const string name = text.substr(pos, end - pos);
+                pos = end + 1;
+                if (Is_Plain_Name(name) && name != "files.txt" && Is_Own_File(dir + L"\\" + Widen(name)) && !DeleteFileW((dir + L"\\" + Widen(name)).c_str()))
+                    left.insert(name);
+            }
+        }
+        return Save_List();
+    }
+
+    // Writes a file and gives its path. The name goes on the list first, so a crash cannot leave a file nobody knows.
+    bool Write(const string& name, const Bytes& data, wstring& path) {
+        path = dir + L"\\" + Widen(name);
+        if (!left.count(name)) {
+            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+                return false;
+            left.insert(name);
+            if (!Save_List())
+                return false;
+        }
+        return Is_Own_File(path) && Write_File(path, data);
+    }
+
+    // For many files at once.
+    bool Announce(const vector<string>& names) {
+        for (const string& name : names)
+            if (!left.count(name) && GetFileAttributesW((dir + L"\\" + Widen(name)).c_str()) == INVALID_FILE_ATTRIBUTES)
+                left.insert(name);
+        return Save_List();
+    }
+
+private:
+    wstring dir;
+    std::set<string> left;
+
+    static bool Is_Own_File(const wstring& path) {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        return attributes == INVALID_FILE_ATTRIBUTES || !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    }
+    bool Save_List() const {
+        Bytes data;
+        for (const string& name : left) {
+            data.insert(data.end(), name.begin(), name.end());
+            data.push_back('\n');
+        }
+        return Write_File(dir + CACHE_LIST, data);
+    }
+};
 
 } // namespace
 
 //_____________________________________________________________________________________________________________
 map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_dir, const wstring& mods_ini,
-    const wstring& cache_dir, unsigned patch_version, ModPack_Log log, MODPACK_FEATURES* features) {
+    const wstring& cache_dir, unsigned patch_version, ModPack_Log log, MODPACK_FEATURES* features, bool allow_unchecked) {
 
     g_log = log;
     map<string, wstring> redirects;
     map<string, Replacement> files;                 // whole game files
-    map<string, map<string, Replacement>> archives; // archive -> member
-    map<string, string> pictures;                   // picture -> the mod it is from
-    size_t budget = MAX_UNPACKED;
+    map<string, map<string, Replacement>> archives; // archive -> member, on top of "files"
+    map<string, std::pair<string, uint64_t>> pictures; // picture -> the mod it is from, its size
+    uint64_t game_data_left = MAX_GAME_DATA, pictures_size = 0;
 
-    Clear_Cache(cache_dir);
-    vector<wstring> enabled = Enabled_Mods(mods_dir, mods_ini);
-    Drop_Rivals(enabled, mods_dir, patch_version);
+    const vector<wstring> all = Enabled_Mods(mods_dir, mods_ini);
+    Cache cache;
+    if (!cache.Open(cache_dir)) {
+        if (!all.empty())
+            Log(true, "Mods: all mods are off, because the folder for changed files cannot be used: %s", Narrow(cache_dir).c_str());
+        return redirects;
+    }
+    const Rules rules{ game_dir, mods_dir, patch_version, allow_unchecked };
+    vector<wstring> enabled = all;
+    Drop_Rivals(enabled, rules);
     for (const wstring& file_name : enabled) {
         Loaded_Mod mod;
-        string error, shown = Narrow(file_name);
-        size_t left = MAX_UNPACKED;
-        if (!Load_Mod(mods_dir + L"\\" + file_name, game_dir, patch_version, left, mod, error)) {
+        string error;
+        const string shown = Narrow(file_name);
+        uint64_t game_data = 0, new_pictures = pictures_size;
+        bool is_good = Load_Mod(mods_dir + L"\\" + file_name, rules, mod, error);
+        for (const auto& file : mod.files) {
+            if (Extension(file.first) != "png")
+                game_data += file.second.size();
+            else {
+                const auto old = pictures.find(file.first);
+                new_pictures += file.second.size() - (old == pictures.end() ? 0 : old->second.second);
+            }
+        }
+        if (is_good && (game_data > game_data_left || new_pictures > MAX_PICTURES)) {
+            error = "all mods together change too much";
+            is_good = false;
+        }
+        if (!is_good) {
             Log(true, "Mods: skipped %s because %s", shown.c_str(), error.c_str());
             continue;
         }
-        size_t game_files = 0;
-        for (const auto& file : mod.files)
-            game_files += Extension(file.first) == "png" ? 0 : file.second.size();
-        if (game_files > budget) {
-            Log(true, "Mods: skipped %s because %s", shown.c_str(), "all mods together change too much");
-            continue;
-        }
-        budget -= game_files;
+        game_data_left -= game_data;
+        pictures_size = new_pictures;
         if (features)
             for (const string& feature : mod.features)
                 (*features)[feature] = mod.settings;
         Log(false, "Mods: loaded %s (%s), %u file(s)", mod.name.c_str(), shown.c_str(), (unsigned)mod.files.size());
-        for (auto& file : mod.files) {
-            // Pictures are not merged with anything. They go out at once, as all of them together can take more memory than there is.
-            if (Extension(file.first) == "png") {
-                const wstring path = cache_dir + L"\\" + Widen(file.first);
-                string& from = pictures[file.first];
-                if (!from.empty())
-                    Log(false, "Mods: %s from %s is replaced by %s", file.first.c_str(), from.c_str(), mod.name.c_str());
-                from = mod.name;
-                if (Write_File(path, file.second))
-                    redirects[file.first] = path;
-                else {
-                    redirects.erase(file.first);
-                    Log(true, "Mods: cannot write %s, so the original is used", Narrow(path).c_str());
+
+        vector<string> names;
+        for (const auto& file : mod.files)
+            if (Extension(file.first) == "png")
+                names.push_back(file.first);
+        if (!names.empty())
+            cache.Announce(names);
+        // Pictures are not merged with anything. They go out at once, as all of them together can take more memory than there is.
+        for (const string& name : names) {
+            Bytes& data = mod.files[name];
+            auto& from = pictures[name];
+            if (!from.first.empty())
+                Log(false, "Mods: %s from %s is replaced by %s", name.c_str(), from.first.c_str(), mod.name.c_str());
+            from = { mod.name, data.size() };
+            wstring path;
+            if (cache.Write(name, data, path))
+                redirects[name] = path;
+            else {
+                redirects.erase(name);
+                Log(true, "Mods: cannot write %s, so the original is used", Narrow(path).c_str());
+            }
+            mod.files.erase(name);
+        }
+        // Whole files first, so that a mod's own parts go on top. A whole file also ends what earlier mods changed inside it.
+        for (const bool is_whole : { true, false })
+            for (auto& file : mod.files) {
+                const size_t slash = file.first.find('/');
+                if ((slash == string::npos) != is_whole)
+                    continue;
+                if (is_whole) {
+                    const auto parts = archives.find(file.first);
+                    if (parts != archives.end()) {
+                        for (const auto& part : parts->second)
+                            Log(false, "Mods: %s/%s from %s is replaced by %s", file.first.c_str(), part.first.c_str(), part.second.mod.c_str(), mod.name.c_str());
+                        archives.erase(parts);
+                    }
                 }
-                Bytes().swap(file.second);
+                Replacement& slot = is_whole ? files[file.first] : archives[file.first.substr(0, slash)][file.first.substr(slash + 1)];
+                if (!slot.mod.empty())
+                    Log(false, "Mods: %s from %s is replaced by %s", file.first.c_str(), slot.mod.c_str(), mod.name.c_str());
+                slot.data = std::move(file.second);
+                slot.mod = mod.name;
+            }
+    }
+
+    // Textures before models: a model needs its textures.
+    vector<string> changed;
+    for (const auto& file : files)
+        changed.push_back(file.first);
+    for (const auto& archive : archives)
+        if (!files.count(archive.first))
+            changed.push_back(archive.first);
+    std::sort(changed.begin(), changed.end(), [](const string& a, const string& b) { return std::make_pair(a != TEXTURES, a) < std::make_pair(b != TEXTURES, b); });
+    std::set<string> textures;
+    auto names_of = [&](const string& name) {
+        Bytes data;
+        vector<Member> members;
+        std::set<string> out;
+        if (Read_File(game_dir + L"\\" + Widen(name), data, MAX_ARCHIVE) && Read_Archive(data, members))
+            for (const Member& member : members)
+                out.insert(Lower(member.name));
+        return out;
+    };
+
+    for (const string& name : changed) {
+        const auto whole = files.find(name);
+        const auto parts = archives.find(name);
+        const bool is_models = name == MODELS, is_textures = name == TEXTURES;
+        Bytes out;
+        if (parts == archives.end() && !is_models && !is_textures)
+            out = std::move(whole->second.data);
+        else {
+            Bytes original;
+            vector<Member> members;
+            if (whole != files.end())
+                original = std::move(whole->second.data);
+            else
+                Read_File(game_dir + L"\\" + Widen(name), original, MAX_ARCHIVE);
+            if (!Read_Archive(original, members)) {
+                Log(true, "Mods: %s cannot be read as an archive, so changes to it are skipped", name.c_str());
                 continue;
             }
-            size_t slash = file.first.find('/');
-            Replacement& slot = slash == string::npos ? files[file.first] : archives[file.first.substr(0, slash)][file.first.substr(slash + 1)];
-            if (!slot.mod.empty())
-                Log(false, "Mods: %s from %s is replaced by %s", file.first.c_str(), slot.mod.c_str(), mod.name.c_str());
-            slot.data = std::move(file.second);
-            slot.mod = mod.name;
-        }
-    }
-
-    for (auto& archive : archives) {
-        Bytes original;
-        vector<Member> members;
-        auto whole = files.find(archive.first);
-        if (whole != files.end())
-            original = std::move(whole->second.data);
-        else
-            Read_File(game_dir + L"\\" + Widen(archive.first), original, MAX_UNPACKED);
-        if (!Read_Archive(original, members)) {
-            Log(true, "Mods: %s cannot be read as an archive, so changes to it are skipped", archive.first.c_str());
+            // The game stops if a file it asks for is not there.
+            bool is_complete = true;
             if (whole != files.end())
-                whole->second.data = std::move(original);
-            continue;
+                for (const string& needed : names_of(name))
+                    is_complete &= std::any_of(members.begin(), members.end(), [&](const Member& m) { return Lower(m.name) == needed; });
+            if (!is_complete) {
+                Log(true, "Mods: %s from %s lacks files the game needs, so changes to it are skipped", name.c_str(), whole->second.mod.c_str());
+                continue;
+            }
+            if (is_models && textures.empty())
+                textures = names_of(TEXTURES);
+            auto lacks_texture = [&](const uint8_t* data, size_t size) {
+                MODEL_INFO info;
+                if (Check_Model(data, size, info))
+                    return true;
+                return std::any_of(info.textures.begin(), info.textures.end(), [&](const string& t) { return !textures.count(t + ".iff"); });
+            };
+            if (is_models && whole != files.end() && std::any_of(members.begin(), members.end(), [&](const Member& m) { return lacks_texture(original.data() + m.offset, m.size); })) {
+                Log(true, "Mods: %s from %s has a model whose texture is missing, so changes to it are skipped", name.c_str(), whole->second.mod.c_str());
+                continue;
+            }
+            if (parts != archives.end())
+                for (auto& item : parts->second) {
+                    if (is_models && lacks_texture(item.second.data.data(), item.second.data.size())) {
+                        Log(true, "Mods: the model %s from %s is not used, because its texture is missing", item.first.c_str(), item.second.mod.c_str());
+                        continue;
+                    }
+                    auto match = std::find_if(members.begin(), members.end(), [&](const Member& m) { return Lower(m.name) == item.first; });
+                    if (match != members.end())
+                        match->replacement = &item.second.data;
+                    else
+                        members.push_back(Member{ item.first, 0, 0, &item.second.data });
+                }
+            if (!Write_Archive(original, members, out)) {
+                Log(true, "Mods: %s would be too large for the game, so changes to it are skipped", name.c_str());
+                continue;
+            }
+            if (is_textures)
+                for (const Member& member : members)
+                    textures.insert(Lower(member.name));
         }
-        for (auto& item : archive.second) {
-            auto match = std::find_if(members.begin(), members.end(), [&](const Member& m) { return Lower(m.name) == item.first; });
-            if (match != members.end())
-                match->replacement = &item.second.data;
-            else
-                members.push_back(Member{ item.first, 0, 0, &item.second.data });
-        }
-        files[archive.first].data = Write_Archive(original, members);
-    }
-
-    for (auto& file : files) {
-        wstring path = cache_dir + L"\\" + Widen(file.first);
-        if (Write_File(path, file.second.data))
-            redirects[file.first] = path;
+        wstring path;
+        if (cache.Write(name, out, path))
+            redirects[name] = path;
         else
             Log(true, "Mods: cannot write %s, so the original is used", Narrow(path).c_str());
     }

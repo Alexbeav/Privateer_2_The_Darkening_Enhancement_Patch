@@ -236,6 +236,9 @@
     <ClCompile Include="SurfaceMaps.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="GameDataCheck.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="ModPack.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
