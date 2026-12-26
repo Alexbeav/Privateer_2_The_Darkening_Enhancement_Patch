@@ -43,7 +43,13 @@ try {
     }
 } finally { $env:_CL_, $env:_LINK_, $env:P2_GAME_FOLDER = $before }
 Write-Host 'Building the launcher'
-Invoke-Tool 'The launcher' 'dotnet' @('build', (Join-Path $source 'launcher\P2Launcher.csproj'), '-c', 'Release', '--no-incremental', '-nologo', '-v', 'q', '-p:ContinuousIntegrationBuild=true', '-o', "$work\launcher") | Out-Null
+# Git may give the texts either kind of line end, and the compiler's result depends on it. So it gets a copy with one kind.
+function Get-Text([string]$Path) { ,[Text.Encoding]::UTF8.GetBytes(([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($Path)) -replace "`r?`n", "`r`n")) }
+$launcher = "$work\launcher-source"
+if (Test-Path -LiteralPath $launcher) { Remove-Item -LiteralPath $launcher -Recurse -Force }
+New-Item -ItemType Directory $launcher | Out-Null
+foreach ($file in Get-ChildItem -LiteralPath "$source\launcher" -File) { [IO.File]::WriteAllBytes("$launcher\$($file.Name)", (Get-Text $file.FullName)) }
+Invoke-Tool 'The launcher' 'dotnet' @('build', "$launcher\P2Launcher.csproj", '-c', 'Release', '--no-incremental', '-nologo', '-v', 'q', '-p:ContinuousIntegrationBuild=true', '-o', "$work\launcher") | Out-Null
 
 $version = (Get-Item -LiteralPath "$work\p2_dark_en\p2_dark_en.dll").VersionInfo
 $number = '{0}.{1}.{2}.{3}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart, $version.FilePrivatePart
@@ -62,9 +68,7 @@ $files = [ordered]@{
 }
 $content = [ordered]@{}
 foreach ($file in $files.Keys) {
-    $data = [IO.File]::ReadAllBytes($files[$file])
-    # Git may give the texts either kind of line end.
-    if ($file -match '\.(txt|md)$') { $data = [Text.Encoding]::UTF8.GetBytes(([Text.Encoding]::UTF8.GetString($data) -replace "`r?`n", "`r`n")) }
+    $data = if ($file -match '\.(txt|md)$') { Get-Text $files[$file] } else { [IO.File]::ReadAllBytes($files[$file]) }
     foreach ($text in [Text.Encoding]::ASCII.GetString($data), [Text.Encoding]::Unicode.GetString($data)) {
         foreach ($path in [Environment]::GetFolderPath('UserProfile'), $source) {
             if ($text.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file holds a path of this computer." }
