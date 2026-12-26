@@ -163,6 +163,7 @@
     <ClInclude Include="Mod_Landing.h" />
     <ClInclude Include="Mod_Guns.h" />
     <ClInclude Include="guns.h" />
+    <ClInclude Include="racks.h" />
     <ClInclude Include="Mod_Effects.h" />
     <ClInclude Include="Mod_Enemies.h" />
     <ClInclude Include="Mod_Route.h" />

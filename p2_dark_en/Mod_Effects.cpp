@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 35
+#define EFFECTS_BUILD 36
 #endif
 
 #include <cmath>

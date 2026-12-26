@@ -1,8 +1,10 @@
-// Shows the guns on ships.
+// Shows the guns and missiles on ships.
 //
 // The game knows which gun is on which mount of a ship, and where each mount is, but never draws the guns. A mod brings the
 // models: gun0_d1 to gun6_d1 near, gun0_d2 to gun6_d2 far, gunp_d1 and gunp_d2 for pylons, and the texture GUNSHD.
-// Nothing here changes how guns work or where shots start.
+// The missiles use the game's own models, which it always keeps loaded. Each hangs near
+// where its launch starts (racks.h), and is gone once fired.
+// Nothing here changes how guns and missiles work or where shots start.
 
 #include "pch.h"
 
@@ -12,6 +14,7 @@
 
 #include "configTools.h"
 #include "guns.h"
+#include "racks.h"
 #include "memwrite.h"
 #include "modifications.h"
 #include "Mod_Guns.h"
@@ -21,7 +24,7 @@
 #include "SpaceTexture.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 35
+#define EFFECTS_BUILD 36
 #endif
 
 #define SPACE_PLAYER 0x2785C
@@ -35,12 +38,19 @@
 #define SHIP_TYPE 0x11E8
 #define SHIP_ACTOR 0x1210
 #define SHIP_GUNS 0x1370                // int, 8 bytes apart, -1 after the last
+#define SHIP_MISSILES_USED 0x13B0       // int16: ships other than the player's fire their racks in order
 #define ACTOR_MODEL 0x18
+#define MODEL_TOP 0x3C                  // float, its highest point
+#define RACKS 8
+#define MISSILE_KINDS 9
+#define TYPE_MISSILE 0x2B               // ship type of the first kind
 #define PYLON GUN_KINDS
 #define PYLON_LENGTH 0.2f               // of its model
 
 static const BYTE* const mount_ships = (const BYTE*)0x4C4710;   // ship types
 static const float* const mounts = (const float*)0x4C4798;      // 57 floats per ship, the first 24 for its guns
+static const float* const racks = (const float*)0x4C4738;       // 57 floats per ship, the first 24 for its missiles
+static const int* const player_missiles = (const int*)0x52E344; // kind and how many, per rack
 static const int* const player_guns = (const int*)0x52E384;     // kind and whether there is one
 
 static const char* const names[2][GUN_KINDS + 1]{
@@ -48,6 +58,8 @@ static const char* const names[2][GUN_KINDS + 1]{
     { "gun0_d2.iff", "gun1_d2.iff", "gun2_d2.iff", "gun3_d2.iff", "gun4_d2.iff", "gun5_d2.iff", "gun6_d2.iff", "gunp_d2.iff" },
 };
 
+static bool guns_on = true;
+static bool missiles_on = true;
 static void* p_load_first_models = (void*)0x44940C;
 static const BYTE* gun_models[2][GUN_KINDS + 1]{};
 static const BYTE* models_from = nullptr;       // the space data they were loaded for
@@ -120,17 +132,23 @@ static void __declspec(naked) load_first_models_hook(void) {
 }
 
 
+// The game's own model of a kind of ship, or nullptr when it is not loaded.
+//____________________________________________________________
+static const BYTE* Loaded_Model(const BYTE* space, WORD type, int size) {
+    const int number = *(short*)(0x4C6912 + type * 0x48);
+    if (number < 0 || number >= MODEL_NUMBERS)
+        return nullptr;
+    const short slot = *(const short*)(space + SPACE_MODEL_SLOTS + number * 14 + size * 2);
+    return slot >= 0 && slot < SLOTS ? *(const BYTE* const*)(space + SPACE_MODELS + slot * 4) : nullptr;
+}
+
+
 // Which of its sizes a ship is drawn with: 0 is the nearest. -1 when it is not its usual model, such as a wreck.
 //____________________________________________________________
 static int Model_Size(const BYTE* space, WORD type, const BYTE* model) {
-    const int number = *(short*)(0x4C6912 + type * 0x48);
-    if (number < 0 || number >= MODEL_NUMBERS)
-        return -1;
-    for (int size = 0; size < 3; size++) {
-        const short slot = *(const short*)(space + SPACE_MODEL_SLOTS + number * 14 + size * 2);
-        if (slot >= 0 && slot < SLOTS && *(const BYTE* const*)(space + SPACE_MODELS + slot * 4) == model)
+    for (int size = 0; size < 3; size++)
+        if (model && Loaded_Model(space, type, size) == model)
             return size;
-    }
     return -1;
 }
 
@@ -158,9 +176,30 @@ static void Draw_Part(const BYTE* model, const SPACE3D_VIEW& ship, float roll, f
 
 
 //____________________________________________________________
+static void Draw_Missiles(const BYTE* space, const BYTE* record, WORD type, int which, int size, bool is_player, const SPACE3D_VIEW& view) {
+
+    const short* carried = (const short*)(0x4C8FFA + type * 0x36);
+    const int used = *(const short*)(record + SHIP_MISSILES_USED);
+    for (int i = 0; i < RACKS; i++) {
+        const int kind = is_player ? (player_missiles[i * 2 + 1] > 0 ? player_missiles[i * 2] : -1) : (i >= used ? carried[i] : -1);
+        if (kind < 0 || kind >= MISSILE_KINDS)
+            continue;
+        const BYTE* model = Loaded_Model(space, (WORD)(TYPE_MISSILE + kind), size);
+        const float* rack = racks + which * 57 + i * 3;
+        if (!model)
+            continue;
+        const RACK_FIT& fit = RACK_FITS[which][i];
+        const float thinner = RACK_HALF_HEIGHT - *(const float*)(model + MODEL_TOP);
+        const float place[3]{ rack[0] + fit.move[0], rack[1] + fit.move[1] - fit.side * thinner, rack[2] + fit.move[2] };
+        Draw_Part(model, view, 0.0f, 1.0f, 1.0f, place);
+    }
+}
+
+
+//____________________________________________________________
 void Guns_Draw(const BYTE* space, int ship) {
 
-    if (!space || space != models_from || ship < 0 || ship >= SHIP_COUNT || !Wide_3D_Is_On())
+    if (!space || (!guns_on && !missiles_on) || ship < 0 || ship >= SHIP_COUNT || !Wide_3D_Is_On())
         return;
     const BYTE* record = space + ship * SHIP_SIZE;
     const WORD type = *(const WORD*)(record + SHIP_TYPE);
@@ -177,6 +216,10 @@ void Guns_Draw(const BYTE* space, int ship) {
     SPACE3D_VIEW view;
     Wide_3D_Get_View(view);
     const bool is_player = ship == *(const int*)(space + SPACE_PLAYER);
+    if (missiles_on)
+        Draw_Missiles(space, record, type, which, size, is_player, view);
+    if (!guns_on || space != models_from)
+        return;
     for (int i = 0; i < GUN_MOUNTS; i++) {
         const int kind = is_player ? (player_guns[i * 2 + 1] ? player_guns[i * 2] : -1) : *(const int*)(record + SHIP_GUNS + i * 8);
         if (kind == -1 && !is_player)
@@ -200,7 +243,8 @@ void Guns_Draw(const BYTE* space, int ship) {
 
 //________________________
 void Modifications_Guns() {
-    if (EFFECTS_BUILD < 35 || !ConfigReadInt(L"SPACE", L"SHOW_GUNS", CONFIG_SPACE_SHOW_GUNS))
-        return;
-    FuncReplace32(0x4387B2, 0x010C56, (DWORD)&load_first_models_hook);
+    guns_on = EFFECTS_BUILD >= 35 && ConfigReadInt(L"SPACE", L"SHOW_GUNS", CONFIG_SPACE_SHOW_GUNS) != 0;
+    missiles_on = EFFECTS_BUILD >= 36 && ConfigReadInt(L"SPACE", L"SHOW_MISSILES", CONFIG_SPACE_SHOW_MISSILES) != 0;
+    if (guns_on)
+        FuncReplace32(0x4387B2, 0x010C56, (DWORD)&load_first_models_hook);
 }

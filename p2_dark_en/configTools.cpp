@@ -102,6 +102,7 @@ static BOOL Build_Config() {
     config_stream << "NEW_DUST=" << CONFIG_SPACE_NEW_DUST << endl;
     config_stream << "NEW_EXPLOSIONS=" << CONFIG_SPACE_NEW_EXPLOSIONS << endl;
     config_stream << "SHOW_GUNS=" << CONFIG_SPACE_SHOW_GUNS << endl;
+    config_stream << "SHOW_MISSILES=" << CONFIG_SPACE_SHOW_MISSILES << endl;
     config_stream << "ALT_FLIGHT_MODE" << CONFIG_SPACE_ALT_FLIGHT_MODE << endl;
     config_stream << "ROTATION_SPEED_KEY_REVERSE_ACTION" << CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION << endl;
     config_stream << "MAX_SPEED_AFTER_AFTERBURNER_JUMPING=" << CONFIG_SPACE_MAX_SPEED_AFTER_AFTERBURNER_JUMPING << endl;
@@ -275,6 +276,8 @@ static BOOL Update_Config() {
     ConfigWriteInt(L"SPACE", L"NEW_EXPLOSIONS", val);
     val = ConfigReadInt(L"SPACE", L"SHOW_GUNS", CONFIG_SPACE_SHOW_GUNS);
     ConfigWriteInt(L"SPACE", L"SHOW_GUNS", val);
+    val = ConfigReadInt(L"SPACE", L"SHOW_MISSILES", CONFIG_SPACE_SHOW_MISSILES);
+    ConfigWriteInt(L"SPACE", L"SHOW_MISSILES", val);
     val = ConfigReadInt(L"SPACE", L"ALT_FLIGHT_MODE", CONFIG_SPACE_ALT_FLIGHT_MODE);
     ConfigWriteInt(L"SPACE", L"ALT_FLIGHT_MODE", val);
     val = ConfigReadInt(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", CONFIG_SPACE_ROTATION_SPEED_KEY_REVERSE_ACTION);
