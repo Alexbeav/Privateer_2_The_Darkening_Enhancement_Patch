@@ -44,15 +44,23 @@ void Check_Optional_Enhancements() {
     
     midi_device_id = ConfigReadInt_InGame(L"MAIN", L"MIDI_DEVICE_ID", CONFIG_MAIN_MIDI_DEVICE_ID);
 
+    Patch_Begin();
     Modifications_Run_Game_From_Any_DIR();
+    if (!Patch_End())
+        p2_error_message_box("This DARK.EXE is not a version the enhancement patch knows.");
 
     if (ConfigReadInt(L"MAIN", L"NO_CD", CONFIG_MAIN_NO_CD)) {
+        Patch_Begin();
         Modifications_No_CD();
-        Debug_Info("Optional_Enhancement: NO-CD mode ENABLED");
+        Debug_Info(Patch_End() ? "Optional_Enhancement: NO-CD mode ENABLED" : "Optional_Enhancement: NO-CD mode does not fit this DARK.EXE");
     }
 
     if (ConfigReadInt(L"MAIN", L"ENABLE_CONTROLLER_ENHANCEMENTS", CONFIG_MAIN_ENABLE_CONTROLLER_ENHANCEMENTS))
+    {
+        Patch_Begin();
         Modifications_Controller_Enhancements();
+        Patch_End();
+    }
 }
 
 

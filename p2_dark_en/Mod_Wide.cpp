@@ -24,7 +24,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 50
+#define EFFECTS_BUILD 51
 #endif
 #include "Mod_Effects.h"
 
@@ -574,11 +574,13 @@ static void Layer_Patch_Limits(DWORD width) {
     if (width == current)
         return;
 
+    Patch_Begin();
     for (auto& limit : limits)
         MemWrite32(limit.address, (limit.from_centre ? current / 2 : current) + limit.offset, (limit.from_centre ? width / 2 : width) + limit.offset);
     MemWrite16(0x45412E, (WORD)(current / 2), (WORD)(width / 2));
     MemWrite32(0x4A0DDC, Float_Bits((float)(current / 2)), Float_Bits((float)(width / 2)));
-    current = width;
+    if (Patch_End())
+        current = width;
 }
 
 
@@ -604,9 +606,11 @@ static void Wide_Set_Size(UINT width, UINT height) {
     }
 
     if (aspect != current_aspect) {
+        Patch_Begin();
         MemWrite32(0x438CB7, current_aspect, aspect);
         MemWrite32(0x44B143, current_aspect, aspect);
-        current_aspect = aspect;
+        if (Patch_End())
+            current_aspect = aspect;
     }
     view_aspect = aspect;
     Layer_Patch_Limits(layer_width);

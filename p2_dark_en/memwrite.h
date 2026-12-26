@@ -30,6 +30,12 @@ bool CompareCharArray_IgnoreCase(const char* msg1, const char* msg2, DWORD numCh
 
 #define __FILENAME__ (strrchr(__FILE__, '\\') ? strrchr(__FILE__, '\\') + 1 : __FILE__)
 
+// All changes between these two are made, or none. Patch_End is true if they were made. Groups can lie inside each other.
+void Patch_Begin();
+bool Patch_End();
+// What went wrong in the last group, in words.
+const char* Patch_Fault();
+
 void MemWrite8__(const char* file, int line, DWORD address, BYTE expected, BYTE change_to);
 #define MemWrite8( address, expected,  change_to) MemWrite8__( __FILENAME__, __LINE__, address, expected,  change_to)
 void MemWrite16__(const char* file, int line, DWORD address, WORD expected, WORD change_to);
@@ -44,3 +50,5 @@ void FuncWrite32__(const char* file, int line, DWORD address, DWORD expected, DW
 #define FuncWrite32( address, expected,  change_to) FuncWrite32__( __FILENAME__, __LINE__, address, expected,  change_to)
 void FuncReplace32__(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress);
 #define FuncReplace32( address, expected,  change_to) FuncReplace32__( __FILENAME__, __LINE__, address, expected,  change_to)
+void* FuncChain32__(const char* file, int line, DWORD address, DWORD original, DWORD funcAddress);
+#define FuncChain32( address, original,  change_to) FuncChain32__( __FILENAME__, __LINE__, address, original,  change_to)

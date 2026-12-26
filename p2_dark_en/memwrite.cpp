@@ -21,80 +21,166 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
 #include "pch.h"
+
+#include <map>
+#include <vector>
+
+#include "errors.h"
 #include "memwrite.h"
 
-//______________________________________________________________________________________________
-void FuncWrite32__(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress) {
+// Changes belong to a group. If one of them does not find what it expects, or the memory cannot be changed, all changes of
+// the group are taken back: half of them would send the game into the middle of an instruction.
+struct PATCH {
+    DWORD address;
+    std::vector<BYTE> before;
+};
+static std::vector<PATCH> patches;
+static int patch_depth = 0;
+static bool patch_failed = false;
+static char patch_fault[200]{};
+// Where this DLL has written a call or jump, and what it wrote. Only such a hook may be replaced by another.
+static std::map<DWORD, DWORD> own_hooks;
 
-    funcAddress = funcAddress - (address + 4);
 
-    DWORD oldProtect;
-    VirtualProtect((LPVOID)address, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
-    if (CompareMem_DWORD(file, line, (DWORD*)address, expected))
-        *(DWORD*)address = funcAddress;
-    VirtualProtect((LPVOID)address, 4, oldProtect, &oldProtect);
+//____________________________________________________________
+static bool Write_Bytes(DWORD address, const void* data, DWORD length) {
+    DWORD protection = 0, last = 0;
+    if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &protection))
+        return false;
+    memcpy((void*)address, data, length);
+    VirtualProtect((LPVOID)address, length, protection, &last);
+    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)address, length);
+    return true;
 }
 
 
+//____________________________________________________________
+static bool Is_Readable(DWORD address, DWORD length) {
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery((LPCVOID)address, &info, sizeof(info)) && info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+        address + length <= (DWORD)info.BaseAddress + info.RegionSize;
+}
+
+
+//____________________________________________________________
+static bool Fault(const char* file, int line, DWORD address, const char* reason) {
+    if (!patch_failed)
+        sprintf_s(patch_fault, "%s at %X (%s, line %d)", reason, address, file, line);
+    patch_failed = true;
+    return false;
+}
+
+
+// Does nothing more once a change of the group has failed.
+//____________________________________________________________
+static bool Patch(const char* file, int line, DWORD address, const void* expected, const void* change_to, DWORD length) {
+
+    if (patch_depth && patch_failed)
+        return false;
+    if (!Is_Readable(address, length)) {
+        Debug_Info_Error("Patch: no memory at %X, %s line %d", address, file, line);
+        return Fault(file, line, address, "no memory");
+    }
+    if (memcmp((const void*)address, expected, length)) {
+        Error_RecordMemMisMatch(file, line, address, (const unsigned char*)expected, (const unsigned char*)address, length);
+        return Fault(file, line, address, "other data than expected");
+    }
+    PATCH patch{ address, std::vector<BYTE>((const BYTE*)address, (const BYTE*)address + length) };
+    if (!Write_Bytes(address, change_to, length)) {
+        Debug_Info_Error("Patch: memory at %X cannot be changed, error %u, %s line %d", address, GetLastError(), file, line);
+        return Fault(file, line, address, "memory which cannot be changed");
+    }
+    if (patch_depth)
+        patches.push_back(std::move(patch));
+    return true;
+}
+
+
+//____________________________________________________________
+void Patch_Begin() {
+    if (patch_depth++)
+        return;
+    patches.clear();
+    patch_failed = false;
+    patch_fault[0] = 0;
+}
+
+
+//____________________________________________________________
+bool Patch_End() {
+    if (--patch_depth)
+        return !patch_failed;
+    if (patch_failed) {
+        for (size_t i = patches.size(); i-- > 0;)
+            Write_Bytes(patches[i].address, patches[i].before.data(), patches[i].before.size());
+        for (const PATCH& patch : patches)
+            own_hooks.erase(patch.address);
+        Debug_Info_Error("Patch: %s. %u changes were taken back.", patch_fault, (unsigned)patches.size());
+    }
+    patches.clear();
+    return !patch_failed;
+}
+
+
+//____________________________________________________________
+const char* Patch_Fault() {
+    return patch_fault;
+}
+
+
+//____________________________________________________________
+static void Write_Hook(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress) {
+    const DWORD offset = funcAddress - (address + 4);
+    if (Patch(file, line, address, &expected, &offset, 4))
+        own_hooks[address] = offset;
+}
+
+
+// "expected" is what the four bytes are.
+//______________________________________________________________________________________________
+void FuncWrite32__(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress) {
+    Write_Hook(file, line, address, expected, funcAddress);
+}
+
+
+// "expected" is where the call or jump goes, from the instruction after it.
 //________________________________________________________________________________________________
 void FuncReplace32__(const char* file, int line, DWORD address, DWORD expected, DWORD funcAddress) {
+    Write_Hook(file, line, address, expected, funcAddress);
+}
 
-    expected = expected + (address + 4);
-    funcAddress = funcAddress - (address + 4);
-    expected = expected - (address + 4);
 
-    DWORD oldProtect;
-    VirtualProtect((LPVOID)address, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
-    if (CompareMem_DWORD(file, line, (DWORD*)address, expected))
-        *(DWORD*)address = funcAddress;
-    VirtualProtect((LPVOID)address, 4, oldProtect, &oldProtect);
+// For a call which another part of this DLL may have replaced already. Gives where it went, to go on to.
+//________________________________________________________________________________________________
+void* FuncChain32__(const char* file, int line, DWORD address, DWORD original, DWORD funcAddress) {
+    const auto own = own_hooks.find(address);
+    const DWORD expected = own == own_hooks.end() ? original : own->second;
+    Write_Hook(file, line, address, expected, funcAddress);
+    return (void*)(address + 4 + expected);
 }
 
 
 //________________________________________________________________________________________
 void MemWrite8__(const char* file, int line, DWORD address, BYTE expected, BYTE change_to) {
-
-    DWORD oldProtect;
-    VirtualProtect((LPVOID)address, 1, PAGE_EXECUTE_READWRITE, &oldProtect);
-    if (CompareMem_BYTE(file, line, (BYTE*)address, expected))
-        *(BYTE*)address = change_to;
-    VirtualProtect((LPVOID)address, 1, oldProtect, &oldProtect);
+    Patch(file, line, address, &expected, &change_to, 1);
 }
 
 
 //_________________________________________________________________________________________
 void MemWrite16__(const char* file, int line, DWORD address, WORD expected, WORD change_to) {
-
-    DWORD oldProtect;
-    VirtualProtect((LPVOID)address, 2, PAGE_EXECUTE_READWRITE, &oldProtect);
-    if (CompareMem_WORD(file, line, (WORD*)address, expected))
-        *(WORD*)address = change_to;
-    VirtualProtect((LPVOID)address, 2, oldProtect, &oldProtect);
+    Patch(file, line, address, &expected, &change_to, 2);
 }
 
 
 //___________________________________________________________________________________________
 void MemWrite32__(const char* file, int line, DWORD address, DWORD expected, DWORD change_to) {
-
-    DWORD oldProtect;
-    VirtualProtect((LPVOID)address, 4, PAGE_EXECUTE_READWRITE, &oldProtect);
-    if (CompareMem_DWORD(file, line, (DWORD*)address, expected))
-        *(DWORD*)address = change_to;
-    VirtualProtect((LPVOID)address, 4, oldProtect, &oldProtect);
+    Patch(file, line, address, &expected, &change_to, 4);
 }
 
 
 //_______________________________________________________________________________________________________________________________
 void MemWriteString__(const char* file, int line, DWORD address, unsigned char* expected, unsigned char* change_to, DWORD length) {
-
-    if (memcmp((void*)address, expected, length) != 0)
-        Error_RecordMemMisMatch(file, line, address, expected, (unsigned char*)address, length);
-    else {
-        DWORD oldProtect;
-        VirtualProtect((LPVOID)address, length + 1, PAGE_EXECUTE_READWRITE, &oldProtect);
-        memcpy((void*)address, change_to, length);
-        VirtualProtect((LPVOID)address, length + 1, oldProtect, &oldProtect);
-    }
+    Patch(file, line, address, expected, change_to, length);
 }
 
 

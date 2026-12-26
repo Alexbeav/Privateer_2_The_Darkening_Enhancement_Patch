@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 50
+#define EFFECTS_BUILD 51
 #endif
 
 #include <cmath>
@@ -1979,9 +1979,7 @@ void Modifications_Effects() {
     aim_level = AIM_OFF;
 #endif
 #if EFFECTS_BUILD >= 38
-    // Strafing has replaced this call by now. Go on to whatever it calls.
-    const DWORD move_ship = *(const DWORD*)0x44E450;
-    p_move_ship = (void*)(0x44E454 + move_ship);
-    FuncReplace32(0x44E450, move_ship, (DWORD)&move_ship_hook);
+    // Strafing has replaced this call by now. Go on to it.
+    p_move_ship = FuncChain32(0x44E450, 0x49CC, (DWORD)&move_ship_hook);
 #endif
 }

@@ -22,6 +22,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include "pch.h"
 
+#include <string>
+
 #include "dark.h"
 #include "memwrite.h"
 #include "Mod_Strafe.h"
@@ -38,6 +40,8 @@ HINSTANCE phinstDLL;
 
 //______________________
 static void Initialize() {
+    // The game has not run yet, so if one change does not fit its version, none is left behind.
+    Patch_Begin();
     Modifications_Joystick();
     Modifications_Mouse();
     Modifications_KeyBoard();
@@ -52,6 +56,14 @@ static void Initialize() {
     Modifications_Enemies();
     Modifications_Route();
     Modifications_Movies();
+    if (!Patch_End()) {
+        std::wstring text = L"This DARK.EXE is not a version the enhancement patch knows, so the game was not started. Nothing was changed.\n\n"
+            L"The patch is for the English Windows version of Privateer 2, with the DARK.EXE it was installed with.\n\nFound: ";
+        for (const char* c = Patch_Fault(); *c; c++)
+            text += (wchar_t)*c;
+        MessageBoxW(nullptr, text.c_str(), L"Privateer 2 Enhancement Patch", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
     DARK_Setup();
 
 }
