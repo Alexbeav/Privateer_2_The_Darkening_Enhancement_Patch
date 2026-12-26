@@ -5,6 +5,7 @@
 #include "HudDraw.h"
 #include "ModPack.h"
 #include "Mod_Wide.h"
+#include "Mod_Enemies.h"
 #include "Display_DX11.h"
 #include "memwrite.h"
 #include "errors.h"
@@ -238,7 +239,7 @@ static void Fill_Frame(const BYTE* space) {
     for (int i = 0; i < SHIPS; i++) {
         const BYTE* record = space + i * SHIP_BYTES;
         if (Read<BYTE>(record, 0x1297))
-            frame.blips.push_back({ (float)Read<short>(record, 0x1290), (float)Read<short>(record, 0x1292), (float)Read<short>(record, 0x1294), Read<BYTE>(record, 0x1296), i == target });
+            frame.blips.push_back({ (float)Read<short>(record, 0x1290), (float)Read<short>(record, 0x1292), (float)Read<short>(record, 0x1294), Read<BYTE>(record, 0x1296), i == target, Is_Hostile(record), Is_Ship(record) });
     }
     frame.number++;
 }

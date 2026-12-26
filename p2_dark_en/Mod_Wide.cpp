@@ -17,13 +17,14 @@
 #include "Mod_Sky.h"
 #include "Mod_Smooth.h"
 #include "Mod_Hud.h"
+#include "Mod_Enemies.h"
 #include "ModPack.h"
 #include "Space3D.h"
 #include "SpaceTexture.h"
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 45
+#define EFFECTS_BUILD 46
 #endif
 #include "Mod_Effects.h"
 
@@ -451,6 +452,7 @@ static void __cdecl Layer_Draw(void* routine, BYTE* space, LAYER_KIND kind) {
     // The stars are the first thing drawn, after everything has moved.
     if (kind == LAYER_STARS) {
         Effects_Update(space);
+        Contacts_Update(space);
         Hud_New_Update();
     }
     if (!wide_active) {
@@ -712,6 +714,7 @@ static void Wide_Begin() {
     game_depth_pixels = *(DWORD*)0x51FA20;
     in_flight = true;
     Effects_New_Flight();
+    Contacts_New_Flight();
     Wide_Activate();
 }
 

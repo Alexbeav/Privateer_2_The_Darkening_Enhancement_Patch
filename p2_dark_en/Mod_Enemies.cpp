@@ -11,6 +11,10 @@
 // the highest of three: a level from the player's kills, one from cash, cargo, ship and equipment, and one set by the story.
 
 #include "pch.h"
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
 
 #include "dark.h"
 #include "memwrite.h"
@@ -95,6 +99,101 @@ static void __declspec(naked) add_ships_hook(void) {
         popad
         ret
     }
+}
+
+
+// The flight log: who turns up, who is after the player, and what the player targets.
+//____________________________________________
+#define LOG_FIRST_SHIP 0x1D
+#define LOG_SHIPS 0x95
+#define LOG_SHIP_BYTES 0x3A0
+#define LOG_TEXT 0x52D51C               // the game's texts: a list of offsets
+#define LOG_MOST_BYTES 1000000
+
+static struct { int type, side; } logged[LOG_SHIPS];
+static int logged_point = -1, logged_target = -1;
+static bool was_military_after_player = false;
+
+static void Log_Line(const char* format, ...) {
+    static FILE* file = nullptr;
+    if (!file) {
+        std::wstring path = GetAppDataPath();
+        if (!path.empty())
+            path += L"\\";
+        path += L"p2_flight.log";
+        file = _wfsopen(path.c_str(), L"a", _SH_DENYWR);
+        if (file && _fseeki64(file, 0, SEEK_END) == 0 && ftell(file) > LOG_MOST_BYTES) {
+            fclose(file);
+            file = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        }
+        if (!file)
+            return;
+    }
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    fprintf(file, "%04d-%02d-%02d %02d:%02d:%02d  ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    va_list list;
+    va_start(list, format);
+    vfprintf(file, format, list);
+    va_end(list);
+    fputc('\n', file);
+    fflush(file);
+}
+
+static const char* Ship_Name(int type) {
+    const char* text = *(const char* const*)LOG_TEXT;
+    const int number = *(const short*)(0x4C6910 + type * 0x48);
+    return text && number > 0 && number < 0x250 ? text + ((const int*)text)[number] : "?";
+}
+
+static const char* Side_Name(int side) {
+    static const char* const names[]{ "yours", "side 1", "civilian", "military", "Kindred", "Jincilla", "Kiowan", "Chirichan", "Papogod" };
+    return side >= 0 && side < 9 ? names[side] : "unknown side";
+}
+
+void Contacts_New_Flight() {
+    memset(logged, 0, sizeof(logged));
+    logged_point = logged_target = -1;
+    was_military_after_player = false;
+}
+
+void Contacts_Update(const BYTE* space) {
+
+    const int player = *(const int*)(space + 0x2785C), point = *(const int*)CURRENT_POINT;
+    if (player < 0 || player >= LOG_SHIPS)
+        return;
+    const BYTE* own = space + player * LOG_SHIP_BYTES;
+    if (point != logged_point) {
+        logged_point = point;
+        memset(logged, 0, sizeof(logged));
+        Log_Line("At point %d", point);
+    }
+    const bool is_after_player = *(const int*)MILITARY_AFTER_PLAYER > 0;
+    if (is_after_player != was_military_after_player)
+        Log_Line(is_after_player ? "The military is now hostile to you" : "The military is no longer hostile to you");
+    was_military_after_player = is_after_player;
+
+    const float* here = *(const float* const*)(own + 0x127C);
+    for (int i = LOG_FIRST_SHIP; i < LOG_SHIPS; i++) {
+        const BYTE* record = space + i * LOG_SHIP_BYTES;
+        const bool is_here = i != player && Is_Ship(record) && record[0x127A] && *(const short*)(record + 0x13B2) == point;
+        const int type = is_here ? *(const short*)(record + 0x11E8) : 0, side = is_here ? *(const short*)(record + 0x12DC) : 0;
+        if (type == logged[i].type && side == logged[i].side)
+            continue;
+        if (logged[i].type)
+            Log_Line("  - %d %s left or was destroyed", i, Ship_Name(logged[i].type));
+        logged[i] = { type, side };
+        const float* there = *(const float* const*)(record + 0x127C);
+        if (type && here && there)
+            Log_Line("  + %d %s, %s, %s, %.0f away", i, Ship_Name(type), Side_Name(side), Is_Hostile(record) ? "HOSTILE" : "not hostile",
+                sqrtf((there[0] - here[0]) * (there[0] - here[0]) + (there[1] - here[1]) * (there[1] - here[1]) + (there[2] - here[2]) * (there[2] - here[2])));
+    }
+    const int target = *(const short*)(own + 0x1218);
+    if (target != logged_target && target >= LOG_FIRST_SHIP && target < LOG_SHIPS && Is_Ship(space + target * LOG_SHIP_BYTES)) {
+        const BYTE* record = space + target * LOG_SHIP_BYTES;
+        Log_Line("  you target %d %s, %s, %s", target, Ship_Name(*(const short*)(record + 0x11E8)), Side_Name(*(const short*)(record + 0x12DC)), Is_Hostile(record) ? "HOSTILE" : "not hostile");
+    }
+    logged_target = target;
 }
 
 

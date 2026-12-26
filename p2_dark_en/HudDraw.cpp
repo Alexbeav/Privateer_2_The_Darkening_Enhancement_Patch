@@ -402,7 +402,14 @@ void Radar(const HUD_FRAME& frame, const HUD_ITEM& item) {
         }
     }
     for (const HUD_BLIP& blip : frame.blips) {
-        const D2D1_COLOR_F colour = Mix(Palette(blip.colour), { 1, 1, 1, 1 }, blip.is_target ? 0.6f : 0.15f);
+        // The game colours a dot by the make of the ship: blue civilian, green military, red clans. Here red means hostile,
+        // whoever built the ship, and a clan's ship which is not hostile is orange.
+        D2D1_COLOR_F side = Palette(blip.colour);
+        if (blip.is_hostile)
+            side = H.colours[C_BAD];
+        else if (blip.is_ship && !blip.is_target && side.r > 2 * side.g && side.r > 2 * side.b)
+            side = H.colours[C_WARN];
+        const D2D1_COLOR_F colour = Mix(side, { 1, 1, 1, 1 }, blip.is_target ? 0.35f : 0.15f);
         const float bx = blip.x + 0.5f, by = blip.y + 0.5f;
         if (!frame.is_round_radar && fabsf(blip.height) > 0.5f) {
             H.rt->DrawLine({ bx, by }, { bx, by - blip.height }, Paint(colour, 0.6f), 0.6f);
