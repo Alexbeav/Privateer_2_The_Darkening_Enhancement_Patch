@@ -669,8 +669,62 @@ void Picture(const HUD_FRAME& frame, const HUD_ITEM& item, int turned) {
         Icon(n, x, y, 1, H.is_minimal);
     }
     else
-        // Weapons which cannot be used are red in the game's own pictures.
+        // Weapons which go off with the trigger are red in the game's own pictures.
         Icon(n, x, y, 1, H.is_minimal && !(n >= 293 && n <= 301) && !(n >= 309 && n <= 315) && !(n >= 323 && n <= 327) && !(n >= 201 && n <= 210));
+}
+
+// Guns and missiles in one list. A red lamp: goes off with the trigger, red as the game has it. A bar: the keys switch this one.
+void Weapons(const HUD_FRAME& frame) {
+    float open = 0;
+    for (const HUD_ITEM& item : frame.items)
+        if (item.part == HUD_MISSILES || item.part == HUD_GUNS) {
+            if (item.kind == HUD_TEXT)
+                open = 1;
+            else if (item.kind == HUD_PICTURE && item.number >= 250 && item.number <= 281)
+                open = max(open, ((item.number - 250) % 8 + 1) / 8.f);
+        }
+    if (open <= 0)
+        return;
+    const float left = 537, right = 635, middle = (left + right) / 2, w = (right - left) * open;
+    if (H.is_minimal)
+        Line(middle - w / 2, 22, middle + w / 2, 22, C_EDGE, 0.6f, 0.6f);
+    else
+        Pill(middle - max(w, 12.f) / 2, 9.4f, middle + max(w, 12.f) / 2, 21.6f, false);
+    if (open < 1)
+        return;
+    auto text = [](const string& words, float x, float y, float width, int side, COLOUR colour, float strength, int number = 0, float size = 1) {
+        Text({ HUD_TEXT, HUD_MISSILES, (int)x, (int)y, number, (int)width, side, 0, words }, colour, strength, size);
+    };
+    text("Weapons", left, 8, right - left, 1, C_HEADER, 1, 1, H.is_minimal ? 0.8f : 1);
+    float y = 24;
+    for (int kind = 0; kind < 2; kind++) {
+        const vector<HUD_WEAPON>& weapons = kind ? frame.missiles : frame.guns;
+        text(kind ? "Missiles" : "Guns", left + 1, y, 60, 0, C_HEADER, 0.75f);
+        Line(left + 1, y + 10.2f, right - 1, y + 10.2f, C_EDGE, 0.5f, 0.6f);
+        y += 11;
+        if (weapons.empty()) {
+            text("None", left + 9, y, 60, 0, C_TEXT, 0.5f);
+            y += 10;
+        }
+        for (const HUD_WEAPON& weapon : weapons) {
+            if (weapon.is_selected) {
+                Box(left, y + 0.6f, right, y + 10.4f, C_EDGE, 0.35f);
+                Box(left, y + 0.6f, left + 1.2f, y + 10.4f, C_WARN, 0.95f);
+            }
+            const D2D1_ELLIPSE lamp{ { left + 5, y + 5.5f }, 1.9f, 1.9f };
+            if (weapon.is_armed) {
+                H.rt->FillEllipse({ lamp.point, 3.2f, 3.2f }, Paint(C_BAD, 0.3f));
+                H.rt->FillEllipse(lamp, Paint(C_BAD));
+            }
+            else
+                H.rt->DrawEllipse(lamp, Paint(C_TEXT, 0.45f), 0.6f);
+            const float strength = weapon.is_armed ? 1 : 0.55f;
+            text(weapon.name, left + 10, y, 72, 0, C_TEXT, strength);
+            text("\xD7" + std::to_string(weapon.count), right - 17, y, 15, 2, C_TEXT, strength);
+            y += 10;
+        }
+        y += 3;
+    }
 }
 
 bool Draw(const HUD_FRAME& frame) {
@@ -680,7 +734,7 @@ bool Draw(const HUD_FRAME& frame) {
     int arrow_lines = 0;
     for (const HUD_ITEM& item : frame.items) {
         const auto& place = frame.places[item.part];
-        if (place.is_hidden)
+        if (place.is_hidden || (frame.has_one_weapons_panel && (item.part == HUD_MISSILES || item.part == HUD_GUNS)))
             continue;
         H.rt->SetTransform(D2D1::Matrix3x2F::Scale(H.unit, H.unit) * D2D1::Matrix3x2F::Translation(H.left + place.x * H.unit, place.y * H.unit));
         if (item.kind == HUD_PICTURE)
@@ -721,6 +775,11 @@ bool Draw(const HUD_FRAME& frame) {
                 Shape(arrow, 3, Paint(C_WARN, 0.35f), Paint(C_WARN), 0.9f);
             }
         }
+    }
+    if (frame.has_one_weapons_panel && !frame.places[HUD_MISSILES].is_hidden) {
+        const auto& place = frame.places[HUD_MISSILES];
+        H.rt->SetTransform(D2D1::Matrix3x2F::Scale(H.unit, H.unit) * D2D1::Matrix3x2F::Translation(H.left + place.x * H.unit, place.y * H.unit));
+        Weapons(frame);
     }
     H.rt->SetTransform(D2D1::Matrix3x2F::Identity());
     return SUCCEEDED(H.rt->EndDraw());

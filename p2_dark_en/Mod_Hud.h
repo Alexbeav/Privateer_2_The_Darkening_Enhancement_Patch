@@ -31,6 +31,8 @@ enum HUD_LAYOUT { HUD_ORIGINAL, HUD_EDGES, HUD_OWN };
 void Modifications_Hud();
 // HUD_EDGES has the panels at the sides of a wide screen. HUD_OWN is as "hud.ini" says, which is read again when it changes.
 void Hud_Set_Layout(HUD_LAYOUT layout);
+// Guns and missiles share one panel in the displays of mods, at the place of the missiles.
+void Hud_Set_Weapons_Panel(bool is_one);
 // The wide view has "side" units to the left and to the right of the picture. 0, or no picture: the game's own drawing stays.
 void Hud_Set_Picture(BYTE* pixels, int side);
 // A new update of a flight.

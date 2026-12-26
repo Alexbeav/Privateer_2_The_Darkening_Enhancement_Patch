@@ -24,7 +24,7 @@
 #include "SpaceTexture.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 48
+#define EFFECTS_BUILD 49
 #endif
 
 #define SPACE_PLAYER 0x2785C

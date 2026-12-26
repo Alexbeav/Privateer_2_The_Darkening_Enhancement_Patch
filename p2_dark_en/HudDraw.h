@@ -23,6 +23,14 @@ struct HUD_SHIELD_STATE {
     float armour[4];
 };
 
+// Guns or missiles of one kind.
+struct HUD_WEAPON {
+    std::string name;
+    int count;
+    bool is_armed;                      // goes off with the trigger
+    bool is_selected;                   // the keys switch this one
+};
+
 struct HUD_FRAME {
     int number = 0;                     // changes with each update of the game
     std::vector<HUD_ITEM> items;
@@ -31,6 +39,8 @@ struct HUD_FRAME {
     HUD_SHIELD_STATE own{}, target{};
     float burner = 0, heat = 0, jump = 0;
     int jump_state = 0;                 // 0 getting ready, 1 ready, 2 not with enemies near
+    bool has_one_weapons_panel = false; // in place of the game's two
+    std::vector<HUD_WEAPON> guns, missiles;
     int range = 0;                      // of the radar, 0 to 3
     bool is_round_radar = false;
     bool is_on_target = false;          // the guns would hit

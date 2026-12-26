@@ -49,6 +49,7 @@ static bool uses_sides = false;
 static int shown = 0;                   // pictures since the last update
 static HUD_LAYOUT layout = HUD_ORIGINAL;
 static bool is_read = false;
+static bool has_one_weapons_panel = false;
 
 
 //____________________________________________________________
@@ -126,6 +127,12 @@ void Hud_Set_Layout(HUD_LAYOUT new_layout) {
     is_read = false;
     if (layout == HUD_OWN)
         Write_Layout();
+}
+
+
+//____________________________________________________________
+void Hud_Set_Weapons_Panel(bool is_one) {
+    has_one_weapons_panel = is_one;
 }
 
 
@@ -214,6 +221,26 @@ static HUD_SHIELD_STATE Read_Shields(const BYTE* space, int ship) {
 }
 
 
+// The game keeps eight places for guns and eight for missiles: kind and number, and whether each goes off with the trigger.
+//____________________________________________________________
+static std::vector<HUD_WEAPON> Read_Weapons(DWORD list, DWORD armed, int selected, DWORD kinds, int kind_count) {
+    std::vector<HUD_WEAPON> weapons;
+    const BYTE* text = *(const BYTE**)0x52D51C;
+    for (int i = 0; i < 8; i++) {
+        const int kind = ((const int*)list)[i * 2], count = ((const int*)list)[i * 2 + 1];
+        if (count <= 0 || kind < 0 || kind >= kind_count || !text)
+            continue;
+        std::string name = (const char*)text + Read<int>(text, Read<int>((const BYTE*)kinds, kind * 16) * 4);
+        // The heading says that already.
+        const size_t word = name.find(" Missile");
+        if (word != std::string::npos)
+            name.erase(word, 8);
+        weapons.push_back({ name, count, ((const short*)armed)[i] != 0, i == selected });
+    }
+    return weapons;
+}
+
+
 // The things the game draws pixel by pixel, from its numbers.
 //____________________________________________________________
 static void Fill_Frame(const BYTE* space) {
@@ -234,6 +261,11 @@ static void Fill_Frame(const BYTE* space) {
     frame.range = Read<int>(space, 0x279B4);
     frame.is_round_radar = Read<int>(space, 0x279B8) != 0;
     frame.is_on_target = *(const int*)0x52D2A0 && *(const BYTE*)0x522DFC;
+    frame.has_one_weapons_panel = has_one_weapons_panel;
+    if (has_one_weapons_panel) {
+        frame.guns = Read_Weapons(0x52E384, 0x52E3D4, Read<int>(space, 0x1128), 0x4BC128, 7);
+        frame.missiles = Read_Weapons(0x52E344, 0x52E3C4, Read<int>(space, 0x1124), 0x4BC098, 9);
+    }
     frame.blips.clear();
     for (int i = 0; i < SHIPS; i++) {
         const BYTE* record = space + i * SHIP_BYTES;
