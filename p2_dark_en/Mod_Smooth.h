@@ -28,6 +28,7 @@ float Smooth_Part();
 // The in-between picture, or nullptr when this is turned off.
 BYTE* Smooth_Colour();
 // Once for each game update: how many in-between pictures there are to show, and if the normal one comes after them.
-int Smooth_Take_Frame(bool& with_normal);
+// is_timed: Smooth_Wait is used for all pictures of this update.
+int Smooth_Take_Frame(bool& with_normal, bool& is_timed);
 // Until it is time for the next picture.
 void Smooth_Wait();

@@ -1197,7 +1197,7 @@ static void Draw_Image_Buffer_Rect_Movie_Text_Top(IMAGE_BUFFER_RECT* from_struct
     LONG movie_height = 0;
     if (pMovie_vlc) {
         DrawSurface* surface = pMovie_vlc->Get_Surface();
-        movie_height = (LONG)surface->GetScaledHeight();
+        movie_height = surface ? (LONG)surface->GetScaledHeight() : 0;
     }
     else if (surface_movieTGV) 
         movie_height = (LONG)surface_movieTGV->GetScaledHeight();
@@ -1230,7 +1230,7 @@ static void Draw_Image_Buffer_Rect_Movie_Text_Bottom(IMAGE_BUFFER_RECT* from_str
     LONG movie_height = 0;
     if (pMovie_vlc) {
         DrawSurface* surface = pMovie_vlc->Get_Surface();
-        movie_height = (LONG)surface->GetScaledHeight();
+        movie_height = surface ? (LONG)surface->GetScaledHeight() : 0;
     }
     else if (surface_movieTGV)
         movie_height = (LONG)surface_movieTGV->GetScaledHeight();
@@ -1721,8 +1721,8 @@ static void Draw_Image_Buffer_Rect_Space_Main() {
 
     // Show the in-between pictures first, spread over the time for this update.
     bool with_normal = true;
-    const int between = Smooth_Take_Frame(with_normal);
-    const bool smooth = between > 0;
+    bool smooth = false;
+    const int between = Smooth_Take_Frame(with_normal, smooth);
     for (int i = 0; i < between; i++) {
         Smooth_Select(i);
         BYTE* p_smooth_buff = nullptr;

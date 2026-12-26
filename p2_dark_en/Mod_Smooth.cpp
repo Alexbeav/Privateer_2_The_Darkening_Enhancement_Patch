@@ -230,10 +230,13 @@ static void Plan_Pictures() {
 //____________________________________________________________________________
 bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour, bool to_screen) {
 
-    const int screen_rate = to_screen ? Screen_Rate() : 0;
-    pictures_per_update = max(screen_rate / (double)f_cycle_Hz_Space, 2.0);
-    pictures_per_update = min(pictures_per_update, (double)MAX_BETWEEN);
-    int wanted = (int)ceil(pictures_per_update - 0.001);
+    // Never more pictures than the screen shows: the game waits for each one, so more would slow its time down.
+    const int screen_rate = Screen_Rate();
+    pictures_per_update = to_screen && screen_rate > 0 ? screen_rate / (double)f_cycle_Hz_Space : 2.0;
+    if (screen_rate > 0)
+        pictures_per_update = min(pictures_per_update, screen_rate / (double)f_cycle_Hz_Space);
+    pictures_per_update = max(min(pictures_per_update, (double)MAX_BETWEEN), 0.1);
+    int wanted = max((int)ceil(pictures_per_update - 0.001), 1);
     if (buffers < wanted || width != smooth_width || height != smooth_height) {
         Smooth_Free();
         smooth_depth = new (std::nothrow) WORD[width * height];
@@ -245,7 +248,7 @@ bool Smooth_Begin(UINT width, UINT height, BYTE* in_scene_colour, bool to_screen
             return false;
         }
         if (buffers < wanted) {
-            pictures_per_update = 2.0;
+            pictures_per_update = min(pictures_per_update, 2.0);
             Debug_Info_Error("Smooth_Begin: little memory, two pictures for each update.");
         }
     }
@@ -317,8 +320,9 @@ float Smooth_Part() {
 
 
 //_______________________
-int Smooth_Take_Frame(bool& with_normal) {
+int Smooth_Take_Frame(bool& with_normal, bool& is_timed) {
     with_normal = true;
+    is_timed = false;
     if (!smooth_active)
         return 0;
     bool ready = frame_ready;
@@ -331,6 +335,7 @@ int Smooth_Take_Frame(bool& with_normal) {
         return 0;
     }
     with_normal = ends_on_picture;
+    is_timed = true;
     return between_count;
 }
 
