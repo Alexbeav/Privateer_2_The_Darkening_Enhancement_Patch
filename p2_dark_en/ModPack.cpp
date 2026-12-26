@@ -25,7 +25,7 @@ typedef vector<uint8_t> Bytes;
 namespace {
 
 const size_t MAX_MOD_FILE = 256u << 20;
-const size_t MAX_UNPACKED = 256u << 20;
+const size_t MAX_UNPACKED = 256u << 20;         // of one mod, and of the game files of all mods together
 const unsigned MAX_ENTRIES = 4096;
 // The game copies texture names into a 16 byte buffer and adds ".iff".
 const size_t MAX_TEXTURE_BASE = 11;
@@ -606,6 +606,7 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     map<string, wstring> redirects;
     map<string, Replacement> files;                 // whole game files
     map<string, map<string, Replacement>> archives; // archive -> member
+    map<string, string> pictures;                   // picture -> the mod it is from
     size_t budget = MAX_UNPACKED;
 
     Clear_Cache(cache_dir);
@@ -614,17 +615,40 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     for (const wstring& file_name : enabled) {
         Loaded_Mod mod;
         string error, shown = Narrow(file_name);
-        size_t left = budget;
+        size_t left = MAX_UNPACKED;
         if (!Load_Mod(mods_dir + L"\\" + file_name, game_dir, patch_version, left, mod, error)) {
             Log(true, "Mods: skipped %s because %s", shown.c_str(), error.c_str());
             continue;
         }
-        budget = left;
+        size_t game_files = 0;
+        for (const auto& file : mod.files)
+            game_files += Extension(file.first) == "png" ? 0 : file.second.size();
+        if (game_files > budget) {
+            Log(true, "Mods: skipped %s because %s", shown.c_str(), "all mods together change too much");
+            continue;
+        }
+        budget -= game_files;
         if (features)
             for (const string& feature : mod.features)
                 (*features)[feature] = mod.settings;
         Log(false, "Mods: loaded %s (%s), %u file(s)", mod.name.c_str(), shown.c_str(), (unsigned)mod.files.size());
         for (auto& file : mod.files) {
+            // Pictures are not merged with anything. They go out at once, as all of them together can take more memory than there is.
+            if (Extension(file.first) == "png") {
+                const wstring path = cache_dir + L"\\" + Widen(file.first);
+                string& from = pictures[file.first];
+                if (!from.empty())
+                    Log(false, "Mods: %s from %s is replaced by %s", file.first.c_str(), from.c_str(), mod.name.c_str());
+                from = mod.name;
+                if (Write_File(path, file.second))
+                    redirects[file.first] = path;
+                else {
+                    redirects.erase(file.first);
+                    Log(true, "Mods: cannot write %s, so the original is used", Narrow(path).c_str());
+                }
+                Bytes().swap(file.second);
+                continue;
+            }
             size_t slash = file.first.find('/');
             Replacement& slot = slash == string::npos ? files[file.first] : archives[file.first.substr(0, slash)][file.first.substr(slash + 1)];
             if (!slot.mod.empty())
