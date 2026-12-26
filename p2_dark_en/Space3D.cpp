@@ -35,6 +35,7 @@
 #include "shaders\compiled_h\PS_Space3D_Smoke.h"
 #include "shaders\compiled_h\VS_Space3D_Blast.h"
 #include "shaders\compiled_h\PS_Space3D_Explosion.h"
+#include "shaders\compiled_h\PS_Space3D_Warp.h"
 #include "shaders\compiled_h\PS_Space3D_Debris_Smoke.h"
 #include "Blast.h"
 #include "shaders\compiled_h\PS_Space3D_Sky_Bake.h"
@@ -166,6 +167,18 @@ struct Screen_Constants {
     float depth_b;
     float amount;
     UINT is_first;
+    float pad[2];
+};
+
+#define MAX_BENDS 4
+
+// What a jump does to the picture behind it: place on the screen and sizes from 0 to 1, of the width and height.
+struct Bend { float x, y, front, strength; };
+
+struct Bend_Constants {
+    float bends[MAX_BENDS][4];
+    UINT count;
+    float arrival;
     float pad[2];
 };
 
@@ -316,6 +329,9 @@ struct Picture {
     std::vector<Flame> bolts;           // these two give the numbers in Flame another meaning, see Space3D_Weapon.hlsli
     std::vector<Flame> flashes;
     std::vector<Flame> blasts;
+    std::vector<Flame> warps;           // and gates, with "burner" 1
+    std::vector<Bend> bends;
+    float arrival = 0.0f;
     std::vector<Trail> blast_smoke;
     std::vector<Trail> splinters;
     int bolt_lights = 0;
@@ -340,6 +356,9 @@ struct Picture {
         bolts.clear();
         flashes.clear();
         blasts.clear();
+        warps.clear();
+        bends.clear();
+        arrival = 0.0f;
         blast_smoke.clear();
         splinters.clear();
         bolt_lights = 0;
@@ -438,6 +457,8 @@ struct Gpu {
     ID3D11VertexShader* vs_blast = nullptr;
     ID3D11PixelShader* ps_blast = nullptr;
     ID3D11PixelShader* ps_blast_smoke = nullptr;
+    ID3D11PixelShader* ps_warp = nullptr;
+    ID3D11Buffer* bend_constants = nullptr;
     ID3D11BlendState* blast_blend[2]{};     // the shader itself says how much of what is behind still shows
     ID3D11SamplerState* noise_sampler = nullptr;
     ID3D11ShaderResourceView* noise = nullptr;
@@ -611,6 +632,7 @@ bool Create_Modern_Objects(ID3D11Device* device) {
         FAILED(device->CreatePixelShader(pPS_Space3D_Grow_mem, sizeof(pPS_Space3D_Grow_mem), nullptr, &gpu.ps_grow)) ||
         FAILED(device->CreatePixelShader(pPS_Space3D_Finish_mem, sizeof(pPS_Space3D_Finish_mem), nullptr, &gpu.ps_finish)) ||
         !Create_Buffer(sizeof(Scene_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.scene_constants) ||
+        !Create_Buffer(sizeof(Bend_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.bend_constants) ||
         !Create_Buffer(sizeof(Screen_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.screen_constants))
         return false;
 
@@ -805,6 +827,7 @@ bool Create_Blast_Objects(ID3D11Device* device) {
     }
     return SUCCEEDED(device->CreateVertexShader(pVS_Space3D_Blast_mem, sizeof(pVS_Space3D_Blast_mem), nullptr, &gpu.vs_blast)) &&
         SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Explosion_mem, sizeof(pPS_Space3D_Explosion_mem), nullptr, &gpu.ps_blast)) &&
+        SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Warp_mem, sizeof(pPS_Space3D_Warp_mem), nullptr, &gpu.ps_warp)) &&
         SUCCEEDED(device->CreatePixelShader(pPS_Space3D_Debris_Smoke_mem, sizeof(pPS_Space3D_Debris_Smoke_mem), nullptr, &gpu.ps_blast_smoke)) &&
         SUCCEEDED(device->CreateSamplerState(&sampler, &gpu.noise_sampler));
 }
@@ -1296,7 +1319,7 @@ void Draw_Occlusion(ID3D11DeviceContext* context, const Picture& picture) {
 
 
 //______________________________________________________________________
-void Draw_Glow(ID3D11DeviceContext* context, ID3D11RenderTargetView* target) {
+void Draw_Glow(ID3D11DeviceContext* context, const Picture& picture, ID3D11RenderTargetView* target) {
 
     UINT width[GLOW_SIZES + 1]{ gpu.target.Width }, height[GLOW_SIZES + 1]{ gpu.target.Height };
     for (int i = 0; i < GLOW_SIZES; i++) {
@@ -1309,6 +1332,20 @@ void Draw_Glow(ID3D11DeviceContext* context, ID3D11RenderTargetView* target) {
         const Screen_Constants constants{ { (float)width[i], (float)height[i] }, { 1.0f / width[i + 1], 1.0f / height[i + 1] }, {}, 0.0f, 0.0f, 0.85f };
         Draw_Screen(context, gpu.ps_grow, constants, gpu.glow_target[i - 1], { gpu.glow_view[i], nullptr }, gpu.add);
     }
+    Bend_Constants bends{};
+    bends.arrival = picture.arrival;
+    for (const Bend& bend : picture.bends) {
+        if (bends.count == MAX_BENDS)
+            break;
+        float* to = bends.bends[bends.count++];
+        to[0] = bend.x * width[0];
+        to[1] = bend.y * height[0];
+        to[2] = bend.front * width[0];
+        to[3] = bend.strength * width[0];
+    }
+    if (!Fill_Buffer(context, gpu.bend_constants, &bends, sizeof(bends)))
+        return;
+    context->PSSetConstantBuffers(1, 1, &gpu.bend_constants);
     const Screen_Constants constants{ { (float)width[0], (float)height[0] }, {}, {}, 0.0f, 0.0f, 0.65f };
     Draw_Screen(context, gpu.ps_finish, constants, target, { gpu.resolved_view, gpu.glow_view[0] }, nullptr);
 }
@@ -1617,6 +1654,34 @@ void Draw_Sky(ID3D11DeviceContext* context, const Sky_View& view) {
 }
 
 
+// Jump gates and jumps.
+//______________________________________________________________________
+void Draw_Warps(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
+
+    if (!gpu.has_blasts || picture.warps.empty() || !Upload_Noise(context))
+        return;
+    ID3D11ShaderResourceView* old_view = nullptr;
+    ID3D11SamplerState* old_sampler = nullptr;
+    context->PSGetShaderResources(0, 1, &old_view);
+    context->PSGetSamplers(0, 1, &old_sampler);
+    context->PSSetShaderResources(0, 1, &gpu.noise);
+    context->PSSetSamplers(0, 1, &gpu.noise_sampler);
+    context->RSSetState(gpu.no_clip);
+    context->IASetInputLayout(nullptr);
+    context->PSSetShader(gpu.ps_warp, nullptr, 0);
+    context->OMSetBlendState(gpu.blast_blend[feeds_glow], nullptr, 0xFFFFFFFF);
+    for (const Flame& box : picture.warps) {
+        context->VSSetShader(box.burner > 0.5f ? gpu.vs_flame : gpu.vs_blast, nullptr, 0);
+        if (Fill_Buffer(context, gpu.flame_constants, &box, sizeof(box)))
+            context->Draw(36, 0);
+    }
+    context->PSSetShaderResources(0, 1, &old_view);
+    context->PSSetSamplers(0, 1, &old_sampler);
+    Free(old_view);
+    Free(old_sampler);
+}
+
+
 // Burning pieces, then fire and smoke, then splinters.
 //______________________________________________________________________
 void Draw_Blasts(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
@@ -1660,7 +1725,7 @@ void Draw_Blasts(ID3D11DeviceContext* context, const Picture& picture, bool feed
 //______________________________________________________________________
 void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool feeds_glow) {
 
-    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty() && picture.bolts.empty() && picture.flashes.empty() && picture.blasts.empty()))
+    if (!gpu.has_engines || (picture.flames.empty() && picture.trails.empty() && picture.bolts.empty() && picture.flashes.empty() && picture.blasts.empty() && picture.warps.empty()))
         return;
     context->OMSetDepthStencilState(gpu.depth_read, 0);
     context->RSSetState(gpu.no_cull);
@@ -1680,6 +1745,7 @@ void Draw_Engines(ID3D11DeviceContext* context, const Picture& picture, bool fee
             if (trail.is_smoke == is_smoke && Fill_Buffer(context, gpu.flame_constants, trail.to_screen, sizeof(trail.to_screen)))
                 context->Draw(trail.count, trail.first);
     }
+    Draw_Warps(context, picture, feeds_glow);
     Draw_Blasts(context, picture, feeds_glow);
 
     context->RSSetState(gpu.no_clip);
@@ -1764,7 +1830,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
 
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->ResolveSubresource(gpu.resolved, 0, gpu.colour, 0, gpu.target.Format);
-        Draw_Glow(context, target);
+        Draw_Glow(context, picture, target);
         context->RSSetViewports(1, &viewport);
         Draw_Glare(context, picture, sky_view, target);
         Draw_Layer(context, 2, false, 0, gpu.target.Width);
@@ -1846,6 +1912,8 @@ void Destroy_Device_Objects() {
     Free(gpu.vs_blast);
     Free(gpu.ps_blast);
     Free(gpu.ps_blast_smoke);
+    Free(gpu.ps_warp);
+    Free(gpu.bend_constants);
     Free(gpu.blast_blend[0]);
     Free(gpu.blast_blend[1]);
     Free(gpu.noise_sampler);
@@ -2473,6 +2541,70 @@ static Trail Add_Corners(const float to_screen[16], const float centre[3], const
         current->vertices.push_back({ { from[i] + centre[0], from[i + 1] + centre[1], from[i + 2] + centre[2] }, { from[i + 3], from[i + 4] }, { from[i + 5], from[i + 6], from[i + 7] } });
     trail.count = (UINT)current->vertices.size() - trail.first;
     return trail;
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Warp(const float to_screen[16], const float eye[3], const SPACE3D_WARP& warp) {
+
+    if (!current || !current_is_main || !(warp.radius > 0.0f) || warp.age < 0.0f || warp.age > SPACE3D_WARP_LIFE)
+        return;
+    const float* s = to_screen;
+    Flame box{};
+    memcpy(box.to_screen, s, sizeof(box.to_screen));
+    for (int k = 0; k < 4; k++)
+        box.to_screen[12 + k] += warp.place[0] * s[k] + warp.place[1] * s[4 + k] + warp.place[2] * s[8 + k];
+    for (int k = 0; k < 3; k++) {
+        box.eye[k] = eye[k] - warp.place[k];
+        box.box_high[k] = warp.radius * 24.0f;
+        box.box_low[k] = -box.box_high[k];
+    }
+    box.time = warp.age;
+    box.size[0] = warp.radius;
+    box.seed = warp.seed;
+    box.pad0 = 1.0f;
+    memcpy(box.tint, warp.along, sizeof(box.tint));
+    current->warps.push_back(box);
+
+    const float left = 1.0f - warp.age / SPACE3D_WARP_LIFE;
+    const float blue[3]{ 0.45f * left * left, 0.70f * left * left, 1.1f * left * left };
+    Add_Light(to_screen, warp.place, warp.radius * 14.0f, blue, 1.0f);
+
+    const float* m = box.to_screen;
+    if (m[15] > warp.radius * 0.5f) {
+        const float across = sqrtf(s[0] * s[0] + s[4] * s[4] + s[8] * s[8]) / m[15] * 0.5f * warp.radius;
+        const float run = 1.0f - left;
+        const float strength = min(across * 0.4f * left * left, 0.03f);
+        if (strength * current->width > 0.3f)
+            current->bends.push_back({ m[12] / m[15] * 0.5f + 0.5f, 0.5f - m[13] / m[15] * 0.5f, across * (0.4f + 3.2f * (1.0f - (1.0f - run) * (1.0f - run))), strength });
+    }
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Add_Gate(const SPACE3D_VIEW& view, float radius, float time) {
+
+    if (!current || !current_is_main)
+        return;
+    Flame box{};
+    memcpy(box.to_screen, view.model_to_screen, sizeof(box.to_screen));
+    Space3D_Eye(view.model_to_view, box.eye);
+    box.time = time;
+    box.size[0] = radius;
+    box.burner = 1.0f;
+    box.pad0 = 1.0f;
+    for (int k = 0; k < 3; k++) {
+        box.box_high[k] = k < 2 ? radius : 0.05f;
+        box.box_low[k] = -box.box_high[k];
+    }
+    current->warps.push_back(box);
+}
+
+
+//____________________________________________________________________________________________________
+void Space3D_Set_Arrival(float amount) {
+    if (current && current_is_main)
+        current->arrival = amount;
 }
 
 

@@ -21,7 +21,7 @@
 #include "ModPack.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 40
+#define EFFECTS_BUILD 41
 #endif
 #include "Mod_Effects.h"
 
@@ -38,6 +38,7 @@ static bool used_wide = false;
 static bool used_smooth = false;
 static bool option_to_screen = false;    // as many pictures as the screen can show
 static bool used_to_screen = false;
+static bool drawing_between = false;     // the scene is one between two updates
 static bool option_3d = false;
 static bool used_3d = false;
 static bool option_short_waits = false;
@@ -198,6 +199,7 @@ static void Find_Surfaces() {
 
 //_________________________________________________________
 void Wide_3D_Scene_Begin(bool is_main, bool in_between) {
+    drawing_between = in_between;
     if (Wide_3D_Is_On() && want_surfaces) {
         want_surfaces = false;
         Find_Surfaces();
@@ -259,7 +261,7 @@ static BOOL __cdecl Wide_3D_Model(const BYTE* actor, const BYTE* model, const BY
         return is_enough;
     SPACE3D_VIEW view;
     Wide_3D_Get_View(view);
-    if (!Sky_Draw_Planet(actor, view))
+    if (!Effects_Draw_Gate(model, view, drawing_between) && !Sky_Draw_Planet(actor, view))
         Space3D_Add_Model(model, material, view);
     return is_enough;
 }

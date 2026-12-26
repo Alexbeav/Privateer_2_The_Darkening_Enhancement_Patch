@@ -13,6 +13,9 @@ void Effects_New_Flight();
 
 // For the new 3D graphics. True if the object was a shot, which is then drawn.
 bool Effects_Draw_Shot(const BYTE* actor);
+// The square in the middle of a jump gate, drawn as light instead.
+struct SPACE3D_VIEW;
+bool Effects_Draw_Gate(const BYTE* model, const SPACE3D_VIEW& view, bool in_between);
 // The dust is drawn by the renderer.
 bool Effects_Has_Dust();
 // Before the end of each 3D scene.

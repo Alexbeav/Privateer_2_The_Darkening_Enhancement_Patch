@@ -1,7 +1,7 @@
 #include "pch.h"
 
 #ifndef EFFECTS_BUILD
-#define EFFECTS_BUILD 40
+#define EFFECTS_BUILD 41
 #endif
 
 #include <cmath>
@@ -217,6 +217,14 @@ static std::vector<WRECK> wrecks;
 // These go on when the game's own explosion has ended.
 struct BLAST { VEC position; VEC movement; float radius; int age; float seed; bool is_missile; };
 static std::vector<BLAST> blasts;
+
+// Jumps: ships which went, and the player's own arrival.
+#define ARRIVAL_SECONDS 0.7f
+struct JUMP { VEC position; VEC along; float radius; int age; float seed; };
+static std::vector<JUMP> jumps;
+static int arrival_age = -1;            // updates since the player arrived, or -1
+static int player_point = -1;           // navigation point at the last update
+static int effect_updates = 0;          // since the start, for things which keep moving
 #define MAX_BLASTS 24
 #define UPDATES_PER_SECOND 30.0f
 
@@ -626,7 +634,8 @@ bool Effects_Has_Dust() {
 
 
 static void Draw_Blasts(const VEC* v, bool in_between);
-static void Draw_Far_Base();
+static void Draw_Far_Base(bool in_between);
+static bool Has_New_Blasts();
 
 
 // Bases and jump gates far away.
@@ -648,7 +657,7 @@ static void Draw_Far_Base();
 #define SPACE_MODELS 0x24430
 #define REC_MAP_PLACE 0x9C              // 3 int, in 16 units
 #define REC_PRESENT 0x92
-
+#define REC_POINT 0x1CA                 // int16, navigation point
 static int far_base = -1;               // the ship record of the one which is drawn here
 static int far_model = -1;              // its model number, kept loaded for that long
 
@@ -657,6 +666,8 @@ static int far_model = -1;              // its model number, kept loaded for tha
 //____________________________________________________________
 void Effects_New_Flight() {
     far_base = far_model = -1;
+    player_point = arrival_age = -1;
+    jumps.clear();
 }
 
 
@@ -692,6 +703,33 @@ static VEC Base_Place(const BYTE* space, const BYTE* record) {
 }
 
 
+static float Effect_Time(bool in_between) {
+    return (effect_updates - (in_between ? 1.0f - Smooth_Part() : 0.0f)) / UPDATES_PER_SECOND;
+}
+
+
+// The game has a plain grey square inside the ring of a gate. 12 parts make the ring.
+#define MODEL_GATE_PART 57
+#define MODEL_GATE_MIDDLE 58
+#define GATE_RADIUS 30.0f
+#define GATE_PARTS 12
+//____________________________________________________________
+static const BYTE* Loaded_Space_Model(int number) {
+    const short slot = current_space && Read<short>(current_space, SPACE_MODEL_USERS + number * 14) >= 0 ? Read<short>(current_space, SPACE_MODEL_SLOTS + number * 14) : -1;
+    return slot >= 0 ? Read<const BYTE*>(current_space, SPACE_MODELS + slot * 4) : nullptr;
+}
+
+
+//____________________________________________________________
+bool Effects_Draw_Gate(const BYTE* model, const SPACE3D_VIEW& view, bool in_between) {
+    if (EFFECTS_BUILD < 41 || !Has_New_Blasts() || !model || model != Loaded_Space_Model(MODEL_GATE_MIDDLE))
+        return false;
+    Space3D_Add_Gate(view, GATE_RADIUS - 1.6f, (float)fmod(Effect_Time(in_between), 3600.0));
+    return true;
+}
+
+
+//____________________________________________________________
 static bool Is_Base(WORD type) {
     return (type >= TYPE_FIRST_BASE && type <= TYPE_LAST_BASE && type != TYPE_NAV_POINT) || type == TYPE_LAB_1 || type == TYPE_LAB_2 || type == TYPE_KAPPA_LABS;
 }
@@ -732,7 +770,7 @@ static void Update_Far_Base(BYTE* space) {
 
 // The camera is worked out from its place in the scene, since there may be nothing else in the picture.
 //____________________________________________________________
-static void Draw_Far_Base() {
+static void Draw_Far_Base(bool in_between) {
 
     if (far_base < 0 || far_model < 0 || !smoke_camera.is_known)
         return;
@@ -768,7 +806,26 @@ static void Draw_Far_Base() {
     Wide_3D_Get_View(view);
     view.model_to_view = to_view;
     view.model_to_screen = to_screen;
-    Space3D_Add_Model(model, nullptr, view);
+    if (!Effects_Draw_Gate(model, view, in_between))
+        Space3D_Add_Model(model, nullptr, view);
+
+    const BYTE* part = Read<WORD>(record, REC_TYPE) == TYPE_LAST_BASE ? Loaded_Space_Model(MODEL_GATE_PART) : nullptr;
+    for (int i = 0; part && i < GATE_PARTS; i++) {
+        const float turn = i * 6.2831853f / GATE_PARTS, c = cosf(turn), s = sinf(turn);
+        const float place[4][3]{ { c, s, 0.0f }, { -s, c, 0.0f }, { 0.0f, 0.0f, 1.0f }, { -s * GATE_RADIUS, c * GATE_RADIUS, 0.0f } };
+        float part_view[12]{}, part_screen[16]{};
+        for (int row = 0; row < 4; row++)
+            for (int j = 0; j < 4; j++) {
+                const float by = j < 3 ? place[row][j] : row == 3 ? 1.0f : 0.0f;
+                for (int k = 0; k < 3; k++)
+                    part_view[row * 3 + k] += by * to_view[j * 3 + k];
+                for (int k = 0; k < 4; k++)
+                    part_screen[row * 4 + k] += by * to_screen[j * 4 + k];
+            }
+        view.model_to_view = part_view;
+        view.model_to_screen = part_screen;
+        Space3D_Add_Model(part, nullptr, view);
+    }
 }
 
 
@@ -781,7 +838,7 @@ void Effects_Scene_End(bool in_between) {
     if (ship >= 0 && ship < SHIP_COUNT && smoke_camera.is_known) {
         const BYTE* from = Read<const BYTE*>(current_space + SHIP_RECORD + ship * SHIP_SIZE, REC_ACTOR);
         const VEC* v = from ? (const VEC*)(from + ACTOR_MATRIX) : nullptr;
-        Draw_Far_Base();
+        Draw_Far_Base(in_between);
         if (v && dust_on)
             Draw_Dust(v);
         if (v && blasts_on)
@@ -976,6 +1033,16 @@ static void Draw_Blasts(const VEC* v, bool in_between) {
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& blast : order)
         Space3D_Add_Blast(to_screen, &eye.x, blast.second);
+
+    const float behind = in_between ? 1.0f - Smooth_Part() : 0.0f;
+    for (const JUMP& jump : jumps) {
+        const VEC place = jump.position - v[3];
+        Space3D_Add_Warp(to_screen, &eye.x, { { place.x, place.y, place.z }, jump.radius, max(jump.age - behind, 0.0f) / UPDATES_PER_SECOND, jump.seed, { jump.along.x, jump.along.y, jump.along.z } });
+    }
+    if (arrival_age >= 0) {
+        const float left = 1.0f - max(arrival_age - behind, 0.0f) / (ARRIVAL_SECONDS * UPDATES_PER_SECOND);
+        Space3D_Set_Arrival(max(left, 0.0f) * max(left, 0.0f));
+    }
 }
 
 
@@ -1007,7 +1074,7 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     const int frame = Read<short>(record, REC_FRAME);
     if (frame != -1 && Wide_Is_Active()) {
         const bool is_explosion = type == TYPE_EXPLOSION || type == TYPE_WARP;
-        if (type != TYPE_EXPLOSION || !Has_New_Blasts())
+        if (!Has_New_Blasts() || (type != TYPE_EXPLOSION && (EFFECTS_BUILD < 41 || type != TYPE_WARP)))
             Draw_Picture(frame, {}, (is_explosion ? max(ship.blast_radius, 3.0f) : 4.0f) * 3.4f / 96.0f, 0.0f, 0.35f);
     }
 
@@ -1181,6 +1248,27 @@ static void Add_Blast(VEC position, float radius, VEC movement, bool is_missile)
 
 
 //____________________________________________________________
+static void Update_Jumps(const BYTE* space, VEC shift, const bool* jumped) {
+    effect_updates++;
+    for (size_t i = 0; i < jumps.size();) {
+        jumps[i].position = jumps[i].position - shift;
+        if (++jumps[i].age > SPACE3D_WARP_LIFE * UPDATES_PER_SECOND)
+            jumps.erase(jumps.begin() + i);
+        else
+            i++;
+    }
+    if (arrival_age >= 0 && ++arrival_age > ARRIVAL_SECONDS * UPDATES_PER_SECOND)
+        arrival_age = -1;
+    const int player = Read<int>(space, SPACE_PLAYER);
+    const int point = player >= 0 && player < SHIP_COUNT ? Read<short>(space + SHIP_RECORD + player * SHIP_SIZE, REC_POINT) : -1;
+    if (point >= 0 && player_point >= 0 && point != player_point && jumped[player])
+        arrival_age = 0;
+    if (point < 0 || point == player_point || player_point < 0 || arrival_age == 0)
+        player_point = point;
+}
+
+
+//____________________________________________________________
 static void Update_Blasts(VEC shift) {
     for (size_t i = 0; i < blasts.size();) {
         BLAST& blast = blasts[i];
@@ -1203,9 +1291,22 @@ static void Start_Explosion(int index, SHIP_STATE& ship, WORD previous_type, VEC
     if (ship.type == TYPE_WARP) {
         // It is made where the ship is, and the ship itself stays in the list. No fire: nothing blew up.
         ship.blast_radius = 4.0f;
-        for (int i = 0; i < SHIP_COUNT; i++)
-            if (i != index && ships[i].type && ships[i].type != TYPE_WARP && ships[i].radius > 0.0f && Length(ships[i].position - ship.position) < 60.0f)
-                ship.blast_radius = min(ships[i].radius * 1.5f, 80.0f);
+        float nearest = 60.0f;
+        const VEC* axes = nullptr;
+        for (int i = 0; i < SHIP_COUNT; i++) {
+            const float distance = i != index && ships[i].type && ships[i].type != TYPE_WARP && ships[i].radius > 0.0f ? Length(ships[i].position - ship.position) : nearest;
+            if (distance >= nearest)
+                continue;
+            nearest = distance;
+            ship.blast_radius = min(ships[i].radius * 1.5f, 80.0f);
+            const BYTE* actor = Read<const BYTE*>(current_space + SHIP_RECORD + i * SHIP_SIZE, REC_ACTOR);
+            axes = actor ? (const VEC*)(actor + ACTOR_MATRIX) : nullptr;
+        }
+        if (Has_New_Blasts() && jumps.size() < MAX_BLASTS) {
+            // Ships fly towards -z.
+            const VEC along = axes && Length(axes[2]) > 0.0f ? axes[2] * (-1.0f / Length(axes[2])) : VEC{ 0.0f, 0.0f, -1.0f };
+            jumps.push_back({ ship.position, along, max(ship.blast_radius / 1.5f, 1.0f), 0, Random() });
+        }
         return;
     }
     bool is_missile = Is_Missile(previous_type);
@@ -1285,6 +1386,7 @@ void Effects_Update(BYTE* space) {
         memset(engine_states, 0, sizeof(engine_states));
         wrecks.clear();
         blasts.clear();
+        jumps.clear();
         memcpy(last_origin, origin, sizeof(last_origin));
     }
     Update_Far_Base(space);
@@ -1342,6 +1444,7 @@ void Effects_Update(BYTE* space) {
 
     Update_Dust(space, shift);
     Update_Blasts(shift);
+    Update_Jumps(space, shift, jumped);
     if (weapons_on) {
         for (size_t i = 0; i < flashes.size();) {
             HIT_FLASH& flash = flashes[i];

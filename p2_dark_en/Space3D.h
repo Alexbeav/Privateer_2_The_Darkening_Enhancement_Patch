@@ -80,6 +80,20 @@ struct SPACE3D_BLAST {
     float sun[3];                   // towards the sun, length 1
 };
 // Add the farthest first.
+// A ship jumping away. "along" is where it goes, length 1. Needs the modern look for the bending of what is behind.
+struct SPACE3D_WARP {
+    float place[3];
+    float radius;                   // of the ship
+    float age;                      // in seconds
+    float seed;                     // 0 to 1
+    float along[3];
+};
+#define SPACE3D_WARP_LIFE 0.8f
+void Space3D_Add_Warp(const float to_screen[16], const float eye[3], const SPACE3D_WARP& warp);
+// The surface inside a jump gate, flat in the model's x and y.
+void Space3D_Add_Gate(const SPACE3D_VIEW& view, float radius, float time);
+// The player has just jumped: 1, down to 0 when that is over.
+void Space3D_Set_Arrival(float amount);
 void Space3D_Add_Blast(const float to_screen[16], const float eye[3], const SPACE3D_BLAST& blast);
 struct SPACE3D_SPECK { float place[3]; float strength; float tint[3]; };
 // Dust: a short streak for each speck, all in the same direction (length 1). "length" is that of the streaks.
