@@ -128,7 +128,11 @@ namespace P2Launcher
             return isFound;
         }
 
-        public Process Start(string arguments = "") =>
-            Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
+        /// <summary>Not while a saved game is put into a slot, by this launcher or another one.</summary>
+        public Process Start(string arguments = "")
+        {
+            using (Turn turn = Turn.Take(3000))
+                return turn == null ? throw new IOException("The saved games are being changed just now. Try again in a moment.") : Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
+        }
     }
 }

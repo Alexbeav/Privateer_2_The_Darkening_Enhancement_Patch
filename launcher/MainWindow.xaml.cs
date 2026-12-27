@@ -498,7 +498,7 @@ namespace P2Launcher
                 SideContent.Children.Add(Text(fact.Item2, "Text", 16.5, 9));
             }
             if (save.IsNote)
-                SideContent.Children.Add(Text("This is a note, not a saved game. A slot was saved over while it could not be read or copied. The oldest copy may be its only good one, so none is cleaned up. Once you have what you need, delete this note.", "Warn", 13, 8));
+                SideContent.Children.Add(Text("This is a note, not a saved game. A slot was missing or damaged, was changed by something else, or could not be read or copied. The oldest copy may be its only good one, so none is cleaned up. Once you have what you need, delete this note.", "Warn", 13, 8));
             else if (save.Fault != "")
                 SideContent.Children.Add(Text("This saved game is not complete: " + save.Fault + ". It is kept as it is, but it cannot be put into a slot.", "Warn", 13, 8));
             if (copy == null)
@@ -528,6 +528,8 @@ namespace P2Launcher
                 var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.SlotStates[s] == SlotState.Missing ? "file missing" : saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
                 AutomationProperties.SetName(slots, "Slot to put it in");
                 SideContent.Children.Add(slots);
+                // What the player sees now. The page may be read again while the question is open.
+                SlotView[] seen = saves.Views.ToArray();
                 button("Put into this slot", () =>
                 {
                     int slot = slots.SelectedIndex;
@@ -537,7 +539,7 @@ namespace P2Launcher
                         Say("Nothing was changed. Slot " + (slot + 1) + " is as before.");
                         return;
                     }
-                    if (Try(() => saves.PutInSlot(save, slot, unknown == "" ? null : unknown)))
+                    if (Try(() => saves.PutInSlot(save, slot, seen[slot], unknown != "")))
                         again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? unknown == "" ? "" : " The file that was there is kept as \"Damaged file\"." : " " + before + " stays among the copies."));
                     else
                         refused();

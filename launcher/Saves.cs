@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace P2Launcher
@@ -16,6 +17,45 @@ namespace P2Launcher
     /// installation has: then nobody knows what was in it. Unreadable is a file that Windows does not let us read.
     /// </summary>
     public enum SlotState { Game, Empty, Missing, Damaged, Unreadable }
+
+    /// <summary>What was in a slot when somebody looked: which file it was read from, and its content. A slot is only changed for a player who saw just this.</summary>
+    public sealed class SlotView
+    {
+        public readonly SlotState State;
+        public readonly string Path, Id;
+        public SlotView(SlotState state, string path, string id) { State = state; Path = path; Id = id; }
+        public bool Is(SlotView other) => other != null && State == other.State && Id == other.Id && string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// One at a time at the saved games: this launcher, another one, or the game. The patch waits for it before it lists and before it saves
+    /// games, see Mod_Saves.cpp. Windows gives it back when a program ends, however it ends.
+    /// </summary>
+    sealed class Turn : IDisposable
+    {
+        Mutex mutex;
+        /// <summary>Null if somebody else has it all this time (ms).</summary>
+        public static Turn Take(int wait)
+        {
+            Mutex mutex = null;
+            try
+            {
+                mutex = new Mutex(false, @"Local\Privateer 2 saved games");
+                if (mutex.WaitOne(wait))
+                    return new Turn { mutex = mutex };
+            }
+            catch (AbandonedMutexException) { return new Turn { mutex = mutex }; }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is WaitHandleCannotBeOpenedException) { }
+            mutex?.Dispose();
+            return null;
+        }
+        public void Dispose()
+        {
+            mutex?.ReleaseMutex();
+            mutex?.Dispose();
+            mutex = null;
+        }
+    }
 
     /// <summary>One saved game, in a slot of the game or among the copies.</summary>
     public class SavedGame
@@ -53,13 +93,15 @@ namespace P2Launcher
         const int MaxFile = 4 << 20;
         const string StampFormat = "yyyyMMdd-HHmmss";
         static readonly Regex CopyName = new Regex(@"\A([0-9]{8}-[0-9]{6})-([0-9a-f]{16})(-keep)?\.iff\z", RegexOptions.CultureInvariant);
-        // What was in a slot and was no complete game when it was saved over. While there is one, nothing is cleaned up.
-        static readonly Regex DamagedName = new Regex(@"\A[0-9]{8}-[0-9]{6}-[0-9a-f]{16}-damaged\.iff\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // What was in a slot and was no complete game, or a note. While there is one, nothing is cleaned up. The patch has the same test (Is_Named).
+        const string DamagedEnd = "-damaged.iff";
         // Shown as well, but never cleaned up: copies of builds 52 and 53, those of a recovery start, and what stepped aside in Exchange.
         static readonly Regex OtherName = new Regex(@"\A[0-9]{8}-[0-9]{6}(-[0-9]+)?(-keep)?\.iff\z|\A[0-9]{8}-[0-9]{6}-[0-9a-f]{16}(-recovery|-[0-9a-f]{8}-displaced)\.iff\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         // Mod_Saves.cpp writes it when it cannot keep what is in a slot, as a "-damaged" file or, if that fails, beside the slots.
         const string NoteStart = "Privateer 2 backup protection";
+        // In the mark of a slot, before what was in it when it was last seen.
+        const string LastSeen = "Last seen in it: ";
 
         // The empty game in the slots of a new installation, to the byte.
         static readonly byte[] EmptyGame = Encoding.ASCII.GetBytes("FORM\0\0\0\u0012SAVENAME\0\0\0\u0006EMPTY\0");
@@ -82,9 +124,12 @@ namespace P2Launcher
         /// <summary>Why it is not certain what is in a slot. Empty if it has the empty game or a complete one.</summary>
         public readonly string[] SlotFaults = new string[SlotCount];
         public readonly SlotState[] SlotStates = new SlotState[SlotCount];
-        /// <summary>For a file in a slot that is no saved game: what is in it, and where it is. It is only replaced by someone who saw just this.</summary>
+        /// <summary>What is in each slot now, to give back to PutInSlot.</summary>
+        public readonly SlotView[] Views = new SlotView[SlotCount];
+        /// <summary>For a file in a slot that is no saved game: what is in it. It is only replaced if the player agrees.</summary>
         public readonly string[] SlotIds = new string[SlotCount];
-        readonly string[] slotPaths = new string[SlotCount];
+        /// <summary>Slots whose backups have to be protected, but nothing could be written. Tried again each time, and nothing is cleaned up until it works.</summary>
+        readonly bool[] isOwed = new bool[SlotCount];
         /// <summary>The newest first. Those which are not managed are in it too.</summary>
         public readonly List<SavedGame> Copies = new List<SavedGame>();
         IEnumerable<SavedGame> Managed => Copies.Where(c => c.IsManaged);
@@ -215,31 +260,84 @@ namespace P2Launcher
             return ReadFile(path);
         }
 
+        bool IsFolderApart => !string.Equals(game.DataFolder, game.Folder, StringComparison.OrdinalIgnoreCase);
+
+        string MarkFile(int slot) => System.IO.Path.Combine(Folder, "slot-" + (slot + 1) + "-has-its-own-file.txt");
+
+        /// <summary>The whole text of a mark. The patch has the same, see Mod_Saves.cpp.</summary>
+        static string MarkOf(int slot, string id) => "Privateer 2: slot " + (slot + 1) + " has a file of its own in the folder above this one.\r\nIf that file is missing, no backup is cleaned up while this one is here. Delete this one if the slot needs no file of its own any more.\r\n" + LastSeen + id + "\r\n";
+
         /// <summary>
-        /// Where a user's files are kept apart, a slot whose own file is lost looks like one that was never saved to: the game's folder
-        /// still has the file it came with. So for each slot with a file of its own there is a mark among the copies. The patch makes
-        /// the same one, see Mod_Saves.cpp. Throws if the mark cannot be written: then it is not certain either.
+        /// Every slot that has had a file of its own has a mark among the copies, which says what was in it when it was last seen. So a file
+        /// that is lost is not taken for a slot that was never used, whose file is still in the game's folder, and a game that is gone from
+        /// its slot without having been saved over is noticed. False if there is no mark. The id is empty if the mark is of build 58.
         /// </summary>
-        bool IsCertain(int slot, string path)
+        bool ReadMark(int slot, out string id)
         {
-            if (string.Equals(game.DataFolder, game.Folder, StringComparison.OrdinalIgnoreCase))
-                return true;
-            string mark = System.IO.Path.Combine(Folder, "slot-" + (slot + 1) + "-has-its-own-file.txt");
-            bool isOwn = path == OwnFile(slot);
-            // Not File.Exists: that also says no if it is not allowed to look.
+            byte[] data = ReadFile(MarkFile(slot));
+            id = "";
+            if (data == null)
+                return false;
+            Match match = Regex.Match(Encoding.ASCII.GetString(data), LastSeen + @"([0-9a-f]{64}:[0-9]+)\r\n\z", RegexOptions.CultureInvariant);
+            if (match.Success)
+                id = match.Groups[1].Value;
+            return true;
+        }
+
+        void WriteMark(int slot, string id)
+        {
+            Directory.CreateDirectory(Folder);
+            string path = MarkFile(slot), start = MarkOf(slot, "").Substring(0, 30);
+            byte[] old = ReadFile(path), data = Encoding.ASCII.GetBytes(MarkOf(slot, id));
+            if (old != null && !Encoding.ASCII.GetString(old).StartsWith(start, StringComparison.Ordinal))
+                throw new IOException(System.IO.Path.GetFileName(path) + " is another file.");
+            if (old == null)
+            {
+                Write(path, data, DateTime.Now);
+                return;
+            }
+            string unfinished = WriteUnfinished(path, data, DateTime.Now);
             try
             {
-                File.GetAttributes(mark);
-                return isOwn;
+                File.Replace(unfinished, path, null);
             }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
-            if (isOwn)
+            finally
+            {
+                File.Delete(unfinished);
+            }
+        }
+
+        /// <summary>
+        /// Keeps the backups from being cleaned up until the player has looked, also after a restart: with what is in the slot if it is
+        /// damaged, else with a note, among the copies or beside the slots. If neither can be written it is remembered here and tried again.
+        /// </summary>
+        void Protect(int slot, byte[] damaged)
+        {
+            byte[] data = damaged ?? NoteOf(slot + 1);
+            try
             {
                 Directory.CreateDirectory(Folder);
-                Write(mark, Encoding.ASCII.GetBytes("Privateer 2: slot " + (slot + 1) + " has a file of its own in the folder above this one.\r\nIf that file is missing, no backup is cleaned up while this one is here. Delete this one if the slot needs no file of its own any more.\r\n"), DateTime.Now);
+                string path = KeepDamaged(data, DateTime.Now);
+                if (Copies.All(c => c.Path != path))
+                {
+                    Copies.Add(Entry(path, data));
+                    Sort();
+                }
+                isOwed[slot] = false;
             }
-            return true;
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                try
+                {
+                    string beside = NoteFile(slot + 1);
+                    if (!IsNoteOf(slot + 1, ReadFile(beside)))
+                        Write(beside, NoteOf(slot + 1), DateTime.Now);
+                    isOwed[slot] = false;
+                }
+                catch (Exception second) when (second is IOException || second is UnauthorizedAccessException) { isOwed[slot] = true; }
+            }
+            if (Unsure == "" || isOwed[slot])
+                Unsure = isOwed[slot] ? "the backups of slot " + (slot + 1) + " cannot be protected: Windows does not let the launcher write to the folder of saved games. This is only known until you close the launcher, so copy the folder \"saves\" to another place first" : "slot " + (slot + 1) + " was not as it should be when it was looked at";
         }
 
         /// <summary>Reads everything, and first copies the games in the slots that have no copy yet.</summary>
@@ -247,59 +345,143 @@ namespace P2Launcher
 
         void Load(bool isCleaning)
         {
-            IsGameRunning = game.IsRunning();
-            LoadCopies();
+            Turn turn = Turn.Take(3000);
+            try
+            {
+                IsGameRunning = game.IsRunning();
+                // The running game looks after its slots itself, and may need its turn.
+                if (IsGameRunning)
+                    turn?.Dispose();
+                LoadCopies();
+                for (int slot = 0; slot < SlotCount; slot++)
+                    if (isOwed[slot])
+                        Protect(slot, null);
+                var marks = new string[SlotCount];
+                for (int slot = 0; slot < SlotCount; slot++)
+                    marks[slot] = LoadSlot(slot);
+                if (!IsGameRunning && turn != null)
+                    CheckMarks(marks);
+                string numbers(Func<int, bool> which) => string.Join(" and ", Enumerable.Range(0, SlotCount).Where(which).Select(i => (i + 1).ToString()));
+                string gone = numbers(i => SlotStates[i] == SlotState.Missing), faults = numbers(i => SlotFaults[i] != "" && SlotStates[i] != SlotState.Missing);
+                if (gone + faults != "" && !isOwed.Contains(true))
+                    Unsure = (gone == "" ? "" : "the file of slot " + gone + " is missing") + (gone == "" || faults == "" ? "" : ", and ") + (faults == "" ? "" : "slot " + faults + " cannot be read as a complete saved game");
+                // Only the running game knows of a slot it saved over when it could not write a note. So until it is closed nothing goes.
+                if (!(IsGameRunning |= game.IsRunning()) && isCleaning && turn != null)
+                    DropOldest();
+                foreach (SavedGame copy in Copies)
+                    copy.InSlots.AddRange(Slots.Where(s => s != null && s.Id == copy.Id).Select(s => s.Slot));
+            }
+            finally
+            {
+                turn?.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Reads one slot. If its file is missing or damaged, that is written down at once: the next time another file may be there, and
+        /// nothing else would say that the last good copy of this slot may be the oldest one. Gives what the mark says was in it, null without a mark.
+        /// </summary>
+        string LoadSlot(int slot)
+        {
+            Slots[slot] = null;
+            SlotFaults[slot] = SlotIds[slot] = "";
+            SlotStates[slot] = SlotState.Unreadable;
+            Views[slot] = new SlotView(SlotState.Unreadable, OwnFile(slot), "");
+            byte[] data;
+            string path, mark = null;
+            bool isLost;
+            try
+            {
+                if (ReadMark(slot, out string last))
+                    mark = last;
+                data = ReadSlot(slot, out path);
+                isLost = data == null || (mark != null && path != OwnFile(slot));
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                SlotFaults[slot] = error.Message;
+                if (mark == null)
+                    Protect(slot, null);
+                return mark;
+            }
+            string id = data == null ? "" : IdOf(data);
+            string fault = data == null || data.SequenceEqual(EmptyGame) ? "" : FindFault(data);
+            SlotStates[slot] = isLost ? SlotState.Missing : data.SequenceEqual(EmptyGame) ? SlotState.Empty : fault == "" ? SlotState.Game : SlotState.Damaged;
+            SlotFaults[slot] = isLost ? "its file " + System.IO.Path.GetFileName(path) + " is missing" + (data == null ? "" : " from your own folder") : fault;
+            Views[slot] = new SlotView(SlotStates[slot], path, id);
+            if (SlotStates[slot] == SlotState.Missing || SlotStates[slot] == SlotState.Damaged)
+                Protect(slot, isLost ? null : data);
+            if (data == null || data.SequenceEqual(EmptyGame))
+                return mark;
+            Slots[slot] = Read(data);
+            if (Slots[slot] == null)
+            {
+                SlotIds[slot] = id;
+                return mark;
+            }
+            Slots[slot].Slot = slot;
+            Slots[slot].Path = path;
+            Slots[slot].Time = File.GetLastWriteTime(path);
+            if (CopyOf(Slots[slot]) == null)
+                WriteCopy(Slots[slot], data);
+            return mark;
+        }
+
+        /// <summary>
+        /// Compares every slot with its mark. If another game is in it now, and the one from before was not put aside when it was replaced,
+        /// something else changed the slot: the copy of that one counts as replaced now, as if it had been saved over. If more than one
+        /// is gone at once and there is no room for them all, nothing is cleaned up until the player has looked. Then the marks are brought
+        /// up to date. A mark that cannot be written is no reason to call the slot unreadable, but the backups need another protection.
+        /// </summary>
+        void CheckMarks(string[] marks)
+        {
+            var gone = new List<int>();
             for (int slot = 0; slot < SlotCount; slot++)
             {
-                Slots[slot] = null;
-                SlotFaults[slot] = SlotIds[slot] = slotPaths[slot] = "";
-                SlotStates[slot] = SlotState.Unreadable;
-                byte[] data;
-                string path;
-                bool isLost;
+                SlotView now = Views[slot];
+                if (now.Path != OwnFile(slot) || (now.State != SlotState.Game && now.State != SlotState.Empty) || now.Id == marks[slot])
+                    continue;
                 try
                 {
-                    data = ReadSlot(slot, out path);
-                    isLost = data == null || !IsCertain(slot, path);
+                    if (!string.IsNullOrEmpty(marks[slot]) && PutAside(marks[slot]))
+                        gone.Add(slot);
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Protect(slot, null); }
+            }
+            if (gone.Count > 1 && ManagedCount > MaxCopies)
+                gone.ForEach(slot => Protect(slot, null));
+            for (int slot = 0; slot < SlotCount; slot++)
+            {
+                SlotView now = Views[slot];
+                if (now.Path != OwnFile(slot) || (now.State != SlotState.Game && now.State != SlotState.Empty) || now.Id == marks[slot] || isOwed[slot])
+                    continue;
+                // An empty slot that never had a game needs none, except where its file tells it from the one in the game's folder.
+                if (now.State == SlotState.Empty && marks[slot] == null && !IsFolderApart)
+                    continue;
+                try
+                {
+                    WriteMark(slot, now.Id);
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
-                    SlotFaults[slot] = error.Message;
-                    continue;
+                    Protect(slot, null);
+                    if (!isOwed[slot])
+                        Unsure = "it cannot be written down that slot " + (slot + 1) + " is used: " + error.Message.TrimEnd('.');
                 }
-                SlotStates[slot] = isLost ? SlotState.Missing : SlotState.Empty;
-                if (isLost)
-                    SlotFaults[slot] = "its file " + System.IO.Path.GetFileName(path) + " is missing" + (data == null ? "" : " from your own folder");
-                if (data == null || data.SequenceEqual(EmptyGame))
-                    continue;
-                string fault = FindFault(data);
-                if (!isLost)
-                {
-                    SlotStates[slot] = fault == "" ? SlotState.Game : SlotState.Damaged;
-                    SlotFaults[slot] = fault;
-                }
-                Slots[slot] = Read(data);
-                if (Slots[slot] == null)
-                {
-                    SlotIds[slot] = IdOf(data);
-                    slotPaths[slot] = path;
-                    continue;
-                }
-                Slots[slot].Slot = slot;
-                Slots[slot].Path = path;
-                Slots[slot].Time = File.GetLastWriteTime(path);
-                if (CopyOf(Slots[slot]) == null)
-                    WriteCopy(Slots[slot], data);
             }
-            string numbers(Func<int, bool> which) => string.Join(" and ", Enumerable.Range(0, SlotCount).Where(which).Select(i => (i + 1).ToString()));
-            string gone = numbers(i => SlotStates[i] == SlotState.Missing), faults = numbers(i => SlotFaults[i] != "" && SlotStates[i] != SlotState.Missing);
-            if (gone + faults != "")
-                Unsure = (gone == "" ? "" : "the file of slot " + gone + " is missing") + (gone == "" || faults == "" ? "" : ", and ") + (faults == "" ? "" : "slot " + faults + " cannot be read as a complete saved game");
-            // Only the running game knows of a slot it saved over when it could not write a note. So until it is closed nothing goes.
-            if (!(IsGameRunning |= game.IsRunning()) && isCleaning)
-                DropOldest();
-            foreach (SavedGame copy in Copies)
-                copy.InSlots.AddRange(Slots.Where(s => s != null && s.Id == copy.Id).Select(s => s.Slot));
+        }
+
+        /// <summary>The copy of a game that is gone from its slot becomes the latest of those in no slot. False if it is that already, or needs no protection.</summary>
+        bool PutAside(string id)
+        {
+            if (Slots.Any(s => s != null && s.Id == id) || Copies.Any(c => c.Id == id && (c.IsKept || c.Path.EndsWith("-recovery.iff", StringComparison.OrdinalIgnoreCase))))
+                return false;
+            List<SavedGame> free = Managed.Where(c => !c.IsKept && !Slots.Any(s => s != null && s.Id == c.Id)).ToList();
+            SavedGame copy = free.Where(c => c.Id == id).OrderByDescending(c => c.Stamp).FirstOrDefault();
+            if (copy == null || free.All(c => c.Stamp <= copy.Stamp))
+                return false;
+            Rename(copy, NextStamp(), false);
+            return true;
         }
 
         /// <summary>The managed copy of a game. Only that one counts as a copy.</summary>
@@ -307,14 +489,24 @@ namespace P2Launcher
 
         static string Mark(string id) => id.Substring(0, 16);
 
-        /// <summary>True if the file is a copy that the patch or the launcher made: its name is exactly like theirs and says what is in it.</summary>
-        public static bool IsManagedCopy(string name, byte[] data, out DateTime stamp)
+        /// <summary>
+        /// True if a file with this name stops the clean-up: a copy's name, small letters and a real date included, with "-damaged" at its end.
+        /// Any other name, also one that only has something before it, is a file of the player's. So a file with such a name must never count
+        /// as the protection that is needed. The patch has the same test.
+        /// </summary>
+        public static bool IsProtection(string name) => name.EndsWith(DamagedEnd, StringComparison.OrdinalIgnoreCase) && ReadName(name.Substring(0, name.Length - DamagedEnd.Length) + ".iff", out _, out _, out bool isKept) && !isKept;
+
+        static bool ReadName(string name, out DateTime stamp, out string mark, out bool isKept)
         {
             Match match = CopyName.Match(name);
             stamp = default(DateTime);
-            return match.Success && DateTime.TryParseExact(match.Groups[1].Value, StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out stamp) &&
-                stamp.Year >= 1980 && match.Groups[2].Value == Mark(IdOf(data));
+            mark = match.Groups[2].Value;
+            isKept = match.Groups[3].Success;
+            return match.Success && DateTime.TryParseExact(match.Groups[1].Value, StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out stamp) && stamp.Year >= 1980;
         }
+
+        /// <summary>True if the file is a copy that the patch or the launcher made: its name is exactly like theirs and says what is in it.</summary>
+        public static bool IsManagedCopy(string name, byte[] data, out DateTime stamp) => ReadName(name, out stamp, out string mark, out _) && mark == Mark(IdOf(data));
 
         static string CopyFile(DateTime stamp, string id, bool isKept) => stamp.ToString(StampFormat, CultureInfo.InvariantCulture) + "-" + Mark(id) + (isKept ? "-keep.iff" : ".iff");
 
@@ -339,7 +531,7 @@ namespace P2Launcher
             foreach (string path in Directory.GetFiles(Folder, "*.iff"))
             {
                 string name = System.IO.Path.GetFileName(path);
-                bool isDamaged = DamagedName.IsMatch(name);
+                bool isDamaged = IsProtection(name);
                 if (isDamaged && Unsure == "")
                     Unsure = "what was in a damaged slot is still among the copies";
                 if (!isDamaged && !CopyName.IsMatch(name) && !OtherName.IsMatch(name))
@@ -350,7 +542,7 @@ namespace P2Launcher
                     byte[] data = ReadFile(path);
                     save = Read(data);
                     if (save == null && isDamaged && data != null)
-                        save = new SavedGame { Id = IdOf(data), IsNote = IsNote(data), Fault = FindFault(data), Name = IsNote(data) ? "Backup protection" : "Damaged file", Place = "Unknown", Ship = "Unknown", Rating = "Unknown" };
+                        save = Entry(path, data);
                     if (save == null)
                         continue;
                     save.Time = File.GetLastWriteTime(path);
@@ -368,10 +560,26 @@ namespace P2Launcher
             Sort();
         }
 
+        /// <summary>A protection as the list shows it.</summary>
+        static SavedGame Entry(string path, byte[] data)
+        {
+            SavedGame save = Read(data) ?? new SavedGame { Id = IdOf(data), IsNote = IsNote(data), Fault = FindFault(data), Name = IsNote(data) ? "Backup protection" : "Damaged file", Place = "Unknown", Ship = "Unknown", Rating = "Unknown" };
+            save.Path = path;
+            save.Time = File.GetLastWriteTime(path);
+            return save;
+        }
+
         void Sort() => Copies.Sort((a, b) => a.Time != b.Time ? b.Time.CompareTo(a.Time) : a.Stamp != b.Stamp ? b.Stamp.CompareTo(a.Stamp) : string.CompareOrdinal(b.Path, a.Path));
 
         /// <summary>The whole text of a note. The patch has the same, see Mod_Saves.cpp.</summary>
-        static byte[] NoteOf(int slot) => Encoding.ASCII.GetBytes(NoteStart + "\r\nSlot " + slot + " was saved over while it could not be read or copied.\r\nThe oldest backup may be its only good one, so no backup is cleaned up while this file is here.\r\n");
+        static byte[] NoteOf(int slot) => NoteOf(slot, "was missing or damaged, was changed by something else, or could not be read or copied.");
+
+        static byte[] NoteOf(int slot, string why) => Encoding.ASCII.GetBytes(NoteStart + "\r\nSlot " + slot + " " + why + "\r\nThe oldest backup may be its only good one, so no backup is cleaned up while this file is here.\r\n");
+
+        /// <summary>The note of this slot, to the byte: the one from above, or that of builds 55 to 58.</summary>
+        static bool IsNoteOf(int slot, byte[] data) => data != null && (data.SequenceEqual(NoteOf(slot)) || data.SequenceEqual(NoteOf(slot, "was saved over while it could not be read or copied.")));
+
+        string NoteFile(int slot) => System.IO.Path.Combine(game.DataFolder, "p2_dark_en_protect_" + slot + ".txt");
 
         static bool IsNote(byte[] data) => Encoding.ASCII.GetString(data, 0, Math.Min(data.Length, NoteStart.Length)) == NoteStart;
 
@@ -384,13 +592,13 @@ namespace P2Launcher
         {
             for (int slot = 1; slot <= SlotCount; slot++)
             {
-                string path = System.IO.Path.Combine(game.DataFolder, "p2_dark_en_protect_" + slot + ".txt");
+                string path = NoteFile(slot);
                 try
                 {
                     byte[] data = ReadFile(path);
                     if (data == null)
                         continue;
-                    bool isNote = data.SequenceEqual(NoteOf(slot));
+                    bool isNote = IsNoteOf(slot, data);
                     if (!isNote && !data.Take(NoteStart.Length).SequenceEqual(NoteOf(slot).Take(Math.Min(data.Length, NoteStart.Length))))
                         continue;
                     if (!isNote || game.IsRunning())
@@ -496,74 +704,101 @@ namespace P2Launcher
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
         }
 
-        /// <summary>Puts a copy into a slot. The game that was there is among the copies before it is replaced, and stays there.</summary>
-        public void PutInSlot(SavedGame copy, int slot) => PutInSlot(copy, slot, null);
+        void NotWhileRunning()
+        {
+            if (IsGameRunning |= game.IsRunning())
+                throw new IOException("Close the game first. It would not notice the change, and could save over it. Nothing was changed.");
+        }
+
+        /// <summary>The same for a slot that is as this list last saw it. Not a file that is no saved game: that needs the player's consent.</summary>
+        public void PutInSlot(SavedGame copy, int slot) => PutInSlot(copy, slot, Views[slot], false);
 
         /// <summary>
-        /// The same. A file that is no saved game is only replaced if the player agreed to it: unknown is what SlotIds said when they
-        /// were asked. It is kept among the copies as it is, and nothing is cleaned up until the player deletes it there.
+        /// Puts a copy into a slot. The game that was there is among the copies before it is replaced, and stays there. A file that is no
+        /// saved game is only replaced if the player agreed to it; it is kept among the copies as it is. seen is what Views said when the
+        /// player chose the slot: if anything else is in it now, or the file is somewhere else, it is left alone and has to be chosen again.
+        /// After a refusal nothing is cleaned up that could have been the game of that slot.
         /// </summary>
-        public void PutInSlot(SavedGame copy, int slot, string unknown)
+        public void PutInSlot(SavedGame copy, int slot, SlotView seen, bool isAgreed)
         {
-            if (game.IsRunning())
-                throw new IOException("Close the game first. It would not notice the change, and could save over it.");
-            // Read again: the game may have saved since the page was drawn. Nothing is cleaned up here, as it could be this very copy.
-            string path = copy.Path;
-            Load(false);
-            SavedGame now = Copies.FirstOrDefault(c => c.Path == path);
-            if (now == null || now.Id != copy.Id)
-                throw new IOException("This copy is gone or was changed. Choose it again.");
-            if (now.Fault != "")
-                throw new IOException("This saved game is not complete: " + now.Fault + ". The game could not load it, so the slot is left alone.");
-            if (SlotStates[slot] == SlotState.Unreadable)
-                throw new IOException("Slot " + (slot + 1) + " cannot be read now, so it is left alone. Close what else uses it and try again. " + SlotFaults[slot]);
-            if (SlotIds[slot] != (unknown ?? ""))
-                throw new IOException("Slot " + (slot + 1) + (unknown == null ? " holds a file that is not a whole saved game, so it is left alone. It is only replaced if you agree to it." : " was changed since you were asked, so it is left alone. Choose it again."));
-            SavedGame old = Slots[slot];
-            if (old != null && old.Id == now.Id && SlotStates[slot] != SlotState.Missing)
-                return;
-            // Read before the slot is held: then its file cannot be opened a second time.
-            byte[] data = now.Data, damaged = old != null && SlotStates[slot] == SlotState.Damaged ? old.Data : null, strange = SlotIds[slot] == "" ? null : ReadSame(slotPaths[slot], SlotIds[slot]);
-            string own = OwnFile(slot), unfinished = WriteUnfinished(own, data, now.Time);
-            try
+            using (Turn turn = Turn.Take(3000))
             {
-                // From here on nobody else can write to the old file, rename or delete it.
-                using (SameFile held = File.Exists(own) ? SameFile.Hold(own, old?.Id ?? (strange == null ? IdOf(EmptyGame) : SlotIds[slot])) : null)
+                if (turn == null)
+                    throw new IOException("The game or another launcher is busy with the saved games, so nothing was changed. Try again.");
+                IsGameRunning = false;
+                NotWhileRunning();
+                // Read again: something may have changed since the page was drawn. Nothing is cleaned up here, as it could be this very copy.
+                string path = copy.Path;
+                Load(false);
+                // Reading many copies takes a while. If the game was seen at any time since, it may have read the slot already.
+                NotWhileRunning();
+                SlotView view = Views[slot];
+                if (!view.Is(seen))
                 {
-                    if (held == null && File.Exists(own))
-                        throw new IOException("Slot " + (slot + 1) + " was changed just now, so it is left alone. Choose it again.");
-                    SavedGame before = null;
-                    // Nobody knows which game was in it, and its last good copy may be the oldest. So nothing is cleaned up until the
-                    // player has looked: with a file in the slot again there is nothing else that says so.
-                    if (SlotStates[slot] == SlotState.Missing)
-                    {
-                        Directory.CreateDirectory(Folder);
-                        KeepDamaged(NoteOf(slot + 1), DateTime.Now);
-                    }
-                    if (strange != null)
-                    {
-                        Directory.CreateDirectory(Folder);
-                        before = new SavedGame { Path = KeepDamaged(strange, File.GetLastWriteTime(slotPaths[slot])), Id = SlotIds[slot] };
-                    }
-                    if (old != null)
-                    {
-                        before = CopyOf(old);
-                        if (before == null || IdOf(ReadFile(before.Path) ?? new byte[0]) != old.Id)
-                            throw new IOException("The game in slot " + (slot + 1) + " could not be copied, so it is left alone.");
-                        if (damaged != null)
-                            KeepDamaged(damaged, old.Time);
-                        // It leaves its slot now, so of the games in no slot it is the latest.
-                        if (!before.IsKept && Managed.Any(c => c.Stamp > before.Stamp))
-                            Rename(before, NextStamp(), false);
-                    }
-                    Exchange(held, own, unfinished, slot, before);
+                    Protect(slot, null);
+                    throw new IOException("Slot " + (slot + 1) + " was changed since you chose it, so it is left alone. Look at it again, then choose again.");
                 }
+                SavedGame now = Copies.FirstOrDefault(c => c.Path == path);
+                if (now == null || now.Id != copy.Id)
+                    throw new IOException("This copy is gone or was changed. Choose it again.");
+                if (now.Fault != "")
+                    throw new IOException("This saved game is not complete: " + now.Fault + ". The game could not load it, so the slot is left alone.");
+                if (view.State == SlotState.Unreadable)
+                    throw new IOException("Slot " + (slot + 1) + " cannot be read now, so it is left alone. Close what else uses it and try again. " + SlotFaults[slot]);
+                if (SlotIds[slot] != "" && !isAgreed)
+                    throw new IOException("Slot " + (slot + 1) + " holds a file that is not a whole saved game, so it is left alone. It is only replaced if you agree to it.");
+                if (view.State != SlotState.Missing && view.State != SlotState.Damaged && view.Id == now.Id)
+                    return;
+                // Read before the slot is held: then its file cannot be opened a second time.
+                SavedGame old = Slots[slot], before = null;
+                bool isUnsure = view.State == SlotState.Missing || view.State == SlotState.Damaged;
+                byte[] data = now.Data, kept = view.State == SlotState.Damaged ? ReadSame(view.Path, view.Id) : isUnsure ? NoteOf(slot + 1) : null;
+                string own = OwnFile(slot), unfinished = WriteUnfinished(own, data, now.Time);
+                try
+                {
+                    // From here on nobody else can write to the old file, rename or delete it.
+                    using (SameFile held = File.Exists(own) ? SameFile.Hold(own, view.Id) : null)
+                    {
+                        // Nothing was there, or something else is there now.
+                        if ((held == null && File.Exists(own)) || (held != null && view.State == SlotState.Missing) || (held == null && view.Path == own && view.State != SlotState.Missing))
+                        {
+                            Protect(slot, null);
+                            throw new IOException("Slot " + (slot + 1) + " was changed just now, so it is left alone. Look at it again, then choose again.");
+                        }
+                        // With a whole game in the slot nothing else says that its last good copy may be the oldest. So this has to be on
+                        // the disk, under a name that stops the clean-up, before the slot is touched.
+                        if (isUnsure)
+                        {
+                            Directory.CreateDirectory(Folder);
+                            string protection = KeepDamaged(kept, view.State == SlotState.Damaged ? File.GetLastWriteTime(view.Path) : DateTime.Now);
+                            if (!IsProtection(System.IO.Path.GetFileName(protection)) || IdOf(ReadFile(protection) ?? new byte[0]) != IdOf(kept))
+                                throw new IOException("The backups of slot " + (slot + 1) + " could not be protected, so it is left alone.");
+                            before = new SavedGame { Path = protection, Id = IdOf(kept) };
+                        }
+                        if (old != null)
+                        {
+                            before = CopyOf(old);
+                            if (before == null || IdOf(ReadFile(before.Path) ?? new byte[0]) != old.Id)
+                                throw new IOException("The game in slot " + (slot + 1) + " could not be copied, so it is left alone.");
+                        }
+                        // The last thing before the slot is touched. A game that is started after this waits for its turn before it reads one.
+                        NotWhileRunning();
+                        Exchange(held, own, unfinished, slot, before);
+                    }
+                    // It left its slot, so of the games in no slot it is the latest. If this fails its mark says so the next time.
+                    if (old != null && !before.IsKept && before.IsManaged && Managed.Any(c => c.Stamp > before.Stamp))
+                        try
+                        {
+                            Rename(before, NextStamp(), false);
+                        }
+                        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
+                }
+                finally
+                {
+                    File.Delete(unfinished);
+                }
+                Load();
             }
-            finally
-            {
-                File.Delete(unfinished);
-            }
-            Load();
         }
 
         /// <summary>
@@ -592,6 +827,7 @@ namespace P2Launcher
                     isBack = true;
                 }
                 catch (IOException) { }
+                Protect(slot, null);
                 throw new IOException("Another program changed slot " + (slot + 1) + " at the same moment, so nothing was put into it." + (isBack ? "" : " What was in it before is among the copies.") + " " + error.Message);
             }
             // The slot has its game now, so nothing that goes wrong with the old file is a failure. It stays among the copies then, and
@@ -605,13 +841,16 @@ namespace P2Launcher
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
         }
 
-        /// <summary>A second copy of what is damaged and leaves its slot. Its good copy may be the oldest, so nothing goes while this one is there.</summary>
+        /// <summary>
+        /// A second copy of what is damaged. Its good copy may be the oldest, so nothing goes while this one is there. One that is there already
+        /// is only good enough if its name stops the clean-up too: the player may have renamed it.
+        /// </summary>
         string KeepDamaged(byte[] data, DateTime time)
         {
-            string id = IdOf(data), path = Directory.GetFiles(Folder, "*-" + Mark(id) + "-damaged.iff").FirstOrDefault(f => IdOf(ReadFile(f) ?? new byte[0]) == id);
+            string id = IdOf(data), path = Directory.GetFiles(Folder, "*-" + Mark(id) + DamagedEnd).FirstOrDefault(f => IsProtection(System.IO.Path.GetFileName(f)) && IdOf(ReadFile(f) ?? new byte[0]) == id);
             if (path != null)
                 return path;
-            path = System.IO.Path.Combine(Folder, NextStamp().ToString(StampFormat, CultureInfo.InvariantCulture) + "-" + Mark(id) + "-damaged.iff");
+            path = System.IO.Path.Combine(Folder, NextStamp().ToString(StampFormat, CultureInfo.InvariantCulture) + "-" + Mark(id) + DamagedEnd);
             Write(path, data, time);
             return path;
         }
