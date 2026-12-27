@@ -429,8 +429,9 @@ namespace P2Launcher
                 Page.Children.Add(Text("KEEP_SAVES is off in p2_dark_en.ini, so copies are only made while this page is open.", "Warn", 14, 4));
             Heading("Slots in the game");
             for (int slot = 0; slot < SaveList.SlotCount; slot++)
-                Page.Children.Add(saves.Slots[slot] != null ? SaveRow(saves.Slots[slot]) : saves.SlotFaults[slot] == "" ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) :
-                    Text("Slot " + (slot + 1) + "   not empty, but no whole saved game: " + saves.SlotFaults[slot].TrimEnd('.') + ". It is left alone. If you have a copy of the game, put that into another slot.", "Warn", 14, 9));
+                Page.Children.Add(saves.Slots[slot] != null ? SaveRow(saves.Slots[slot]) : saves.SlotStates[slot] == SlotState.Missing ?
+                    Text("Slot " + (slot + 1) + "   " + saves.SlotFaults[slot] + ". The game may not start like this. If you have a copy of the game that was in it, choose it below and put it into this slot.", "Warn", 14, 9) : saves.SlotFaults[slot] == "" ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) :
+                    Text("Slot " + (slot + 1) + "   not empty, but no whole saved game: " + saves.SlotFaults[slot].TrimEnd('.') + ". " + (saves.SlotStates[slot] == SlotState.Unreadable ? "Close what else uses the file, then open this page again." : "The game may not start with it. If you have a copy of the game that was in it, choose it below and put it into this slot. The file that is there now is kept."), "Warn", 14, 9));
             if (saves.Unsure != "")
                 Page.Children.Add(Text("No copy is cleaned up now, because " + saves.Unsure + ". The oldest copy may be the only good one. Once you have your game back, delete what is called \"Damaged file\" or \"Backup protection\".", "Warn", 14, 4));
             if (saves.IsGameRunning)
@@ -522,17 +523,22 @@ namespace P2Launcher
             }
             if (save.Slot < 0 && save.Fault == "")
             {
-                // First an empty slot, then the oldest game.
+                // First an empty slot, then the oldest game. One without its file or with an unknown one is only for whoever chooses it.
                 var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.Slots[s] != null ? saves.Slots[s].Time : saves.SlotFaults[s] == "" ? DateTime.MinValue : DateTime.MaxValue).ToList();
-                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
+                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : saves.SlotStates[s] == SlotState.Missing ? "file missing" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
                 AutomationProperties.SetName(slots, "Slot to put it in");
                 SideContent.Children.Add(slots);
                 button("Put into this slot", () =>
                 {
                     int slot = slots.SelectedIndex;
-                    string before = saves.Slots[slot]?.Name;
-                    if (Try(() => saves.PutInSlot(save, slot)))
-                        again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? "" : " " + before + " stays among the copies."));
+                    string before = saves.Slots[slot]?.Name, unknown = saves.SlotIds[slot];
+                    if (unknown != "" && !ask("Slot " + (slot + 1) + " holds a file that is no whole saved game (" + unknown.Split(':')[1] + " bytes): " + saves.SlotFaults[slot] + ".\n\nPut " + save.Name + " into this slot instead? The file that is there now is kept among the copies as \"Damaged file\", and no copy is cleaned up until you delete it there."))
+                    {
+                        Say("Nothing was changed. Slot " + (slot + 1) + " is as before.");
+                        return;
+                    }
+                    if (Try(() => saves.PutInSlot(save, slot, unknown == "" ? null : unknown)))
+                        again(save.Name + " is in slot " + (slot + 1) + "." + (before == null ? unknown == "" ? "" : " The file that was there is kept as \"Damaged file\"." : " " + before + " stays among the copies."));
                     else
                         refused();
                 }, "Button");
