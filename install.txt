@@ -15,9 +15,11 @@ Saved games are not touched. Settings are not touched either, but the game chang
 INSTALL
 1. Close the game and the launcher. Unpack this zip into a new, empty folder, not into the game's folder.
 2. Open PowerShell. Paste the block below, with your two folders in its first lines, and press Enter.
-   It checks the files, keeps the old ones in the folder "before-@NUMBER@" beside DARK.EXE, and then puts in the new ones.
-   If anything goes wrong it puts the old ones back and says so.
-3. Start P2Launcher.exe, or DARK.EXE as before.
+   It checks that all files are here and are the right ones, keeps the old ones in the folder "before-@NUMBER@" beside DARK.EXE with a
+   list of what they are, and then puts in the new ones. At the end it checks each file in the game's folder again. If anything goes
+   wrong before that, the old files come back and it says so.
+3. Only if it says "is installed, and every file was checked": start P2Launcher.exe, or DARK.EXE as before.
+If it was cut off, for instance by a loss of power, old and new files can be mixed. Then use the second block before you start anything.
 
 ----- install -----
 & {
@@ -27,32 +29,47 @@ INSTALL
     $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
     $names = @NAMES@
     $keep = Join-Path $game 'before-@NUMBER@'
-    function Get-Sum($Path) { $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() } }
-    function Copy-Checked($From, $To) { [IO.File]::Copy($From, $To, $true); if ((Get-Sum $From) -ne (Get-Sum $To)) { throw "$To is not a good copy." } }
+@COMMON@
     if (-not (Test-Path -LiteralPath "$game\DARK.EXE")) { throw "There is no DARK.EXE in $game. Nothing was changed." }
     if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
     if (Test-Path -LiteralPath $keep) { throw "$keep is there already. Go back first, then rename that folder. Nothing was changed." }
-    foreach ($line in [IO.File]::ReadAllLines("$new\SHA256SUMS.txt")) { if ($line) { $sum, $name = $line -split '  ', 2; if ((Get-Sum "$new\$name") -ne $sum) { throw "$name is damaged. Unpack the zip again. Nothing was changed." } } }
-    New-Item -ItemType Directory "$keep\settings" | Out-Null
-    foreach ($name in $names) { if (Test-Path -LiteralPath "$game\$name") { Copy-Checked "$game\$name" "$keep\$name" } }
-    [IO.File]::WriteAllLines("$keep\not-there-before.txt", [string[]]@($names | Where-Object { -not (Test-Path -LiteralPath "$game\$_") }))
-    foreach ($place in $game, "$env:APPDATA\p2_dark_en") { foreach ($name in 'p2_dark_en.ini', 'p2_dark_en_ingame.ini', 'p2_dark_en_keys.dat', 'controllers') { if (Test-Path -LiteralPath "$place\$name") {
-        $to = "$keep\settings\" + $(if ($place -eq $game) { 'game folder' } else { 'user folder' }); New-Item -ItemType Directory -Force $to | Out-Null; Copy-Item -LiteralPath "$place\$name" $to -Recurse } } }
-    try { foreach ($name in $names) { Copy-Checked "$new\$name" "$game\$name" }; "Build @NUMBER@ is installed. The files from before are in $keep" }
+    try {
+        $list = [IO.File]::ReadAllBytes("$new\SHA256SUMS.txt")
+        $sums = Read-List ([Text.Encoding]::ASCII.GetString($list) -split '\r?\n') ($names -ne 'SHA256SUMS.txt'); $files = Read-Files $new $sums
+        $sums['SHA256SUMS.txt'] = Get-HexSum $list; $files['SHA256SUMS.txt'] = $list
+        if ($sums.Values -contains 'absent') { throw 'The list of checksums names a file that is not there.' }
+    } catch { throw "Nothing was changed. Unpack the zip again. $_" }
+    # The folder gets its name only when everything in it was checked.
+    $draft = "$keep-unfinished-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    try {
+        New-Item -ItemType Directory "$draft\settings" | Out-Null; $was = @{}
+        foreach ($name in $names) { $was[$name] = Get-Sum "$game\$name"; if ($was[$name] -ne 'absent') { [IO.File]::Copy("$game\$name", "$draft\$name") } }
+        [IO.File]::WriteAllLines("$draft\files-before.txt", [string[]]@($names | ForEach-Object { "$($was[$_])  $_" }))
+        [IO.File]::WriteAllLines("$draft\files-installed.txt", [string[]]@($names | ForEach-Object { "$($sums[$_])  $_" }))
+        foreach ($place in $game, "$env:APPDATA\p2_dark_en") { foreach ($name in 'p2_dark_en.ini', 'p2_dark_en_ingame.ini', 'p2_dark_en_keys.dat', 'controllers') { if (Test-Path -LiteralPath "$place\$name") {
+            $to = "$draft\settings\" + $(if ($place -eq $game) { 'game folder' } else { 'user folder' }); New-Item -ItemType Directory -Force $to | Out-Null; Copy-Item -LiteralPath "$place\$name" $to -Recurse } } }
+        Read-Files $draft (Read-List ([IO.File]::ReadAllLines("$draft\files-before.txt")) $names) | Out-Null
+        [IO.Directory]::Move($draft, $keep)
+    } catch { throw "The files from before could not be kept, so nothing was changed. $_" }
+    try { Set-GameFiles $game $names $files $sums }
     catch {
         $why = $_
-        foreach ($name in $names) { if (Test-Path -LiteralPath "$keep\$name") { if ((Get-Sum "$keep\$name") -ne (Get-Sum "$game\$name")) { Copy-Checked "$keep\$name" "$game\$name" } } elseif (Test-Path -LiteralPath "$game\$name") { Remove-Item -LiteralPath "$game\$name" } }
-        Rename-Item -LiteralPath $keep "failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        if (@($names | Where-Object { (Get-Sum "$game\$_") -ne $was[$_] })) { throw "Not installed, and old and new files are mixed now. Close everything that uses the game's folder, then go back with the second block. $why" }
+        [IO.Directory]::Move($keep, "$game\failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0, 4))")
         throw "Not installed, the old files are back: $why"
     }
+    "Build @NUMBER@ is installed, and every file was checked. The files from before are in $keep"
 }
 ----- end -----
 
 
 GO BACK
-Close the game and the launcher, open PowerShell and paste this block, with your folder in its first line. Every file that was replaced comes
-back, and those that were not there before are removed. It can be done again if it was cut off, also after an installation that was cut off.
-Your settings from before the installation are in "before-@NUMBER@\settings". They are not put back, as you may have changed something since.
+Close the game and the launcher, open PowerShell and paste this block, with your folder in its first line. It first compares every kept
+file with the list that was made when they were kept. If one is missing or is not the same any more, it stops and changes nothing. Then
+every file that was replaced comes back, and those that were not there before are removed. If one of them cannot be written, all stay as
+they were. It can be done again if it was cut off, also after an installation that was cut off.
+Keep the folder "before-@NUMBER@" until the game runs again as you want it. Your settings from before the installation are in it, in
+"settings". They are not put back, as you may have changed something since.
 
 ----- go back -----
 & {
@@ -61,15 +78,15 @@ Your settings from before the installation are in "before-@NUMBER@\settings". Th
     $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
     $names = @NAMES@
     $keep = Join-Path $game 'before-@NUMBER@'
-    function Get-Sum($Path) { $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() } }
+@COMMON@
     if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
-    if (-not (Test-Path -LiteralPath "$keep\not-there-before.txt")) { throw "$keep is missing or not complete. Then the installation had not begun. Nothing was changed." }
-    $gone = [IO.File]::ReadAllLines("$keep\not-there-before.txt")
-    foreach ($name in $names) { if ($gone -notcontains $name -and -not (Test-Path -LiteralPath "$keep\$name")) { throw "$keep\$name is missing. Nothing was changed." } }
-    foreach ($name in $names) {
-        if ($gone -contains $name) { if (Test-Path -LiteralPath "$game\$name") { Remove-Item -LiteralPath "$game\$name" } }
-        else { [IO.File]::Copy("$keep\$name", "$game\$name", $true); if ((Get-Sum "$keep\$name") -ne (Get-Sum "$game\$name")) { throw "$name could not be put back. Do this again." } }
-    }
-    "The files from before build @NUMBER@ are back. The folder $keep is not needed any more."
+    if (-not (Test-Path -LiteralPath $keep)) { throw "There is no $keep. Then the installation had not begun. Nothing was changed." }
+    try {
+        $sums = Read-List ([IO.File]::ReadAllLines("$keep\files-before.txt")) $names; $files = Read-Files $keep $sums
+        $put = Read-List ([IO.File]::ReadAllLines("$keep\files-installed.txt")) $names
+        foreach ($name in $names) { if ($sums[$name] -eq 'absent' -and (Get-Sum "$game\$name") -notin 'absent', $put[$name]) { throw "$game\$name was not there before, and it is not the file that was installed either. Move it to another place." } }
+    } catch { throw "Nothing was changed. $_" }
+    try { Set-GameFiles $game $names $files $sums } catch { throw "Not all could be put back. $keep is as it was. Close everything that uses the game's folder and do this again. $_" }
+    "The files from before build @NUMBER@ are back, and every file was checked."
 }
 ----- end -----

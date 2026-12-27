@@ -78,10 +78,11 @@ foreach ($file in $files.Keys) {
     }
     $content[$file] = $data
 }
-# The files that are named in it are the ones in this zip, whatever they are.
+# The files that are named in it are the ones in this zip, whatever they are. The functions are the same as in the author's installer.
+$common = ([IO.File]::ReadAllLines("$source\install_common.ps1") | Where-Object { $_ -notmatch '^#' } | ForEach-Object { "    $_" }) -join "`r`n"
 $names = @($content.Keys) + 'INSTALL.txt', 'SHA256SUMS.txt'
 $text = [Text.Encoding]::ASCII.GetString((Get-Text "$source\install.txt")).Replace('@NUMBER@', $number).Replace('@SOURCE@', "$commit$(if ($isChanged) { ' with changes that are not committed' })").
-    Replace('@LIST@', '    ' + ($names -join "`r`n    ")).Replace('@NAMES@', "'" + ($names -join "', '") + "'")
+    Replace('@COMMON@', $common).Replace('@LIST@', '    ' + ($names -join "`r`n    ")).Replace('@NAMES@', "'" + ($names -join "', '") + "'")
 if ($text -match '@[A-Z]+@') { throw "install.txt still holds $($Matches[0])." }
 $content['INSTALL.txt'] = [Text.Encoding]::ASCII.GetBytes($text)
 $sha = [Security.Cryptography.SHA256]::Create()
