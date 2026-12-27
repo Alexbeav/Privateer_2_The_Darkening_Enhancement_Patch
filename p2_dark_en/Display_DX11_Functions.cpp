@@ -554,24 +554,31 @@ bool Display_Dx_Recover() {
 
 // False while the window's own picture buffers do not have the size of the window.
 static bool is_window_ready = true;
+// How long that lasts. Whatever makes the buffers whole again ends it, so that a later failure gets its own ten seconds.
+static ULONGLONG window_failed_since, window_failed_last;
+static void Window_Is_Whole() {
+    is_window_ready = true;
+    window_failed_since = window_failed_last = 0;
+}
 static bool Window_Targets_Setup();
 
-// Tried again before each picture. If it does not work for ten seconds the game ends, with a message.
+// Tried again before each picture. If it does not work for ten seconds the game ends, with a message. Only time in which it was
+// tried counts: while no pictures are drawn nobody knows whether it would work.
 //___________________________________
 static bool Window_Is_Ready_Again() {
 
-    static ULONGLONG since = 0;
-    if (Window_Targets_Setup()) {
-        since = 0;
+    if (window_failed_last && GetTickCount64() - window_failed_last > 2000)
+        window_failed_since = 0;
+    if (Window_Targets_Setup())
         return true;
-    }
     if (is_device_lost) {
-        since = 0;
+        window_failed_since = window_failed_last = 0;
         return false;       // all of it is set up again before the next picture
     }
-    if (!since)
-        since = GetTickCount64();
-    if (GetTickCount64() - since < 10000) {
+    window_failed_last = GetTickCount64();
+    if (!window_failed_since)
+        window_failed_since = window_failed_last;
+    if (window_failed_last - window_failed_since < 10000) {
         Sleep(20);
         return false;
     }
@@ -1483,7 +1490,7 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
         return 0;
     }
 
-    is_window_ready = true;
+    Window_Is_Whole();
     Debug_Info("Display_Dx_Setup Done");
     return 1;
 }
@@ -1567,9 +1574,11 @@ static bool Window_Targets_Setup() {
         say("Create DepthStencilView", hr);
         is_good = false;
     }
-    if (is_good)
-        is_told = false;
     is_window_ready = is_good;
+    if (is_good) {
+        is_told = false;
+        Window_Is_Whole();
+    }
     return is_good;
 }
 
