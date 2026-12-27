@@ -17,7 +17,8 @@ INSTALL
 2. Open PowerShell. Paste the block below, with your two folders in its first lines, and press Enter.
    It checks that all files are here and are the right ones, keeps the old ones in the folder "before-@NUMBER@" beside DARK.EXE with a
    list of what they are, and then puts in the new ones. At the end it checks each file in the game's folder again. If anything goes
-   wrong before that, the old files come back and it says so.
+   wrong before that, the old files come back and it says so. A file that another program put there meanwhile is never deleted: it stays,
+   or it is moved to a folder "set-aside-..." and the message names it. The game cannot be started while the block is at work.
 3. Only if it says "is installed, and every file was checked": start P2Launcher.exe, or DARK.EXE as before.
 If it was cut off, for instance by a loss of power, old and new files can be mixed. Then use the second block before you start anything.
 
@@ -31,7 +32,8 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
     $keep = Join-Path $game 'before-@NUMBER@'
 @COMMON@
     if (-not (Test-Path -LiteralPath "$game\DARK.EXE")) { throw "There is no DARK.EXE in $game. Nothing was changed." }
-    if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
+    $hold = Lock-Game $game
+    try {
     if (Test-Path -LiteralPath $keep) { throw "$keep is there already. Go back first, then rename that folder. Nothing was changed." }
     try {
         $list = [IO.File]::ReadAllBytes("$new\SHA256SUMS.txt")
@@ -51,14 +53,20 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
         Read-Files $draft (Read-List ([IO.File]::ReadAllLines("$draft\files-before.txt")) $names) | Out-Null
         [IO.Directory]::Move($draft, $keep)
     } catch { throw "The files from before could not be kept, so nothing was changed. $_" }
-    try { Set-GameFiles $game $names $files $sums }
+    $known = @{}; foreach ($name in $names) { $known[$name] = @($was[$name]) }
+    $work = New-Work $keep; $how = @{}
+    try { Set-GameFiles $game $names $files $sums $known $work $how }
     catch {
-        $why = $_
-        if (@($names | Where-Object { (Get-Sum "$game\$_") -ne $was[$_] })) { throw "Not installed, and old and new files are mixed now. Close everything that uses the game's folder, then go back with the second block. $why" }
-        [IO.Directory]::Move($keep, "$game\failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0, 4))")
+        $why = $_; Remove-Work $work
+        if ($how.Bad) { throw "Not installed, and the recovery is not complete: old and new files are mixed now. Not put back: $($how.Bad -join ', '). Close everything that uses the game's folder, then go back with the second block. $why" }
+        $failed = "$game\failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0, 4))"; [IO.Directory]::Move($keep, $failed)
+        if ($how.Aside) { $why = "$why Something else had put files there meanwhile. They are kept in $failed\$(Split-Path $work -Leaf): $(@($how.Aside | Split-Path -Leaf) -join ', ')." }
+        if ($how.Left) { throw "Not installed. The old files are back, but these were changed by something else and stay as they are: $($how.Left -join ', '). Yours from before is in $failed. $why" }
         throw "Not installed, the old files are back: $why"
     }
+    Remove-Work $work
     "Build @NUMBER@ is installed, and every file was checked. The files from before are in $keep"
+    } finally { $hold.Dispose() }
 }
 ----- end -----
 
@@ -66,7 +74,8 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
 GO BACK
 Close the game and the launcher, open PowerShell and paste this block, with your folder in its first line. It first compares every kept
 file with the list that was made when they were kept. If one is missing or is not the same any more, it stops and changes nothing. Then
-every file that was replaced comes back, and those that were not there before are removed. If one of them cannot be written, all stay as
+every file that was replaced comes back, and those that were not there before are removed. A file in the game's folder that is neither the
+old one nor the installed one is somebody else's: then it stops too, and changes nothing. If one of them cannot be written, all stay as
 they were. It can be done again if it was cut off, also after an installation that was cut off.
 Keep the folder "before-@NUMBER@" until the game runs again as you want it. Your settings from before the installation are in it, in
 "settings". They are not put back, as you may have changed something since.
@@ -79,14 +88,25 @@ Keep the folder "before-@NUMBER@" until the game runs again as you want it. Your
     $names = @NAMES@
     $keep = Join-Path $game 'before-@NUMBER@'
 @COMMON@
-    if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
+    if (-not (Test-Path -LiteralPath "$game\DARK.EXE")) { throw "There is no DARK.EXE in $game. Nothing was changed." }
+    $hold = Lock-Game $game
+    try {
     if (-not (Test-Path -LiteralPath $keep)) { throw "There is no $keep. Then the installation had not begun. Nothing was changed." }
     try {
         $sums = Read-List ([IO.File]::ReadAllLines("$keep\files-before.txt")) $names; $files = Read-Files $keep $sums
         $put = Read-List ([IO.File]::ReadAllLines("$keep\files-installed.txt")) $names
-        foreach ($name in $names) { if ($sums[$name] -eq 'absent' -and (Get-Sum "$game\$name") -notin 'absent', $put[$name]) { throw "$game\$name was not there before, and it is not the file that was installed either. Move it to another place." } }
+        $known = @{}; foreach ($name in $names) { $known[$name] = @($sums[$name], $put[$name]); if ((Get-Sum "$game\$name") -notin @('absent') + $known[$name]) { throw "$game\$name is neither the file from before nor the one that was installed. Move it to another place, then do this again." } }
     } catch { throw "Nothing was changed. $_" }
-    try { Set-GameFiles $game $names $files $sums } catch { throw "Not all could be put back. $keep is as it was. Close everything that uses the game's folder and do this again. $_" }
+    $work = New-Work $keep; $how = @{}
+    try { Set-GameFiles $game $names $files $sums $known $work $how }
+    catch {
+        $why = $_; Remove-Work $work
+        if ($how.Aside) { $why = "$why Something else had put files there meanwhile. They are kept: $($how.Aside -join ', ')." }
+        if ($how.Bad) { throw "Not all could be put back: old and new files are mixed now. $keep is as it was. Close everything that uses the game's folder and do this again. $why" }
+        throw "Not done. What this had changed is as it was before again, and $keep is as it was. Close everything that uses the game's folder and do this again. $why"
+    }
+    Remove-Work $work
     "The files from before build @NUMBER@ are back, and every file was checked."
+    } finally { $hold.Dispose() }
 }
 ----- end -----

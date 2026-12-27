@@ -29,37 +29,66 @@ function Read-Files([string]$Folder, [hashtable]$Sums) {
     }
     $files
 }
-# Written beside its place and then exchanged, so the file is the old one or the new one, never half of it. What an earlier one that was
-# cut off left beside it goes first.
-function Set-GameFile([string]$Folder, [string]$Name, [byte[]]$Bytes, [string]$Wanted) {
-    $path = Join-Path $Folder $Name
-    foreach ($left in [IO.Directory]::GetFiles($Folder, "$Name.*.new")) { if ($left -match '\.[0-9a-f]{32}\.new$') { [IO.File]::Delete($left) } }
-    if ((Get-Sum $path) -eq $Wanted) { return }
-    if ($Wanted -eq 'absent') { [IO.File]::Delete($path) }
-    else {
-        $new = "$path.$([guid]::NewGuid().ToString('N')).new"
-        try {
-            [IO.File]::WriteAllBytes($new, $Bytes); Assert-Sum $new $Wanted
-            if ([IO.File]::Exists($path)) { [IO.File]::Replace($new, $path, [NullString]::Value) } else { [IO.File]::Move($new, $path) }
-        } finally { [IO.File]::Delete($new) }
+# While this is held, Windows starts no DARK.EXE from that folder, and no other installation gets past this line. It ends with this
+# program, however that ends, and leaves nothing behind.
+function Lock-Game([string]$Folder) {
+    for ($i = 1; ; $i++) {
+        try { $hold = [IO.File]::Open((Join-Path $Folder 'DARK.EXE'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None); break }
+        catch { if ($i -ge 10) { throw "DARK.EXE is in use, perhaps by another installation. Nothing was changed. $_" }; Start-Sleep -Milliseconds 300 }
     }
-    Assert-Sum $path $Wanted
+    try {
+        $at = (Get-Item -LiteralPath $Folder).FullName.TrimEnd('\')
+        if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $at }) { throw 'Close the game and the launcher first. Nothing was changed.' }
+    } catch { $hold.Dispose(); throw }
+    $hold
 }
-# All of them or none: if one cannot be written, or is not the wanted one at the end, those from before come back.
-function Set-GameFiles([string]$Folder, [string[]]$Names, [hashtable]$Files, [hashtable]$Sums) {
-    $old = @{}; $was = @{}
+# A new folder of this run alone. Only what this run puts there is ever deleted, and the folder itself only when it is empty.
+function New-Work([string]$Folder) { $work = Join-Path $Folder "set-aside-$([guid]::NewGuid().ToString('N'))"; New-Item -ItemType Directory $work | Out-Null; $work }
+function Remove-Work([string]$Work) { try { [IO.Directory]::Delete($Work) } catch { } }
+# Deletes a file of this run's own folder if it still is what this run knows it to be. Otherwise it stays.
+function Remove-Own([string]$Path, [string[]]$Known) { try { if ([IO.File]::Exists($Path) -and $Known -contains (Get-Sum $Path)) { [IO.File]::Delete($Path) } } catch { } }
+# The file is the old one or the new one, never half of it. $Known are the checksums of the files that may go: all others belong to
+# somebody else. What was in the place is moved out first and looked at there, so nothing can come in between: if it is not known, it
+# goes back and this stops. With -Aside it stays in $Work instead, and its path is given back.
+function Set-GameFile([string]$Folder, [string]$Name, [byte[]]$Bytes, [string]$Wanted, [string[]]$Known, [string]$Work, [switch]$Aside) {
+    $path = Join-Path $Folder $Name; $is = Get-Sum $path
+    if ($is -eq $Wanted) { return }
+    $strange = "$path was changed by something else. That file was left as it is."
+    if ($is -ne 'absent' -and $Known -notcontains $is -and -not $Aside) { throw $strange }
+    $new = Join-Path $Work "$([guid]::NewGuid().ToString('N')).new"; $out = Join-Path $Work "$(Split-Path $Name -Leaf).$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    try {
+        if ($Wanted -ne 'absent') { [IO.File]::WriteAllBytes($new, $Bytes); Assert-Sum $new $Wanted }
+        if ($is -eq 'absent') { [IO.File]::Move($new, $path) }
+        elseif ($Wanted -eq 'absent') { [IO.File]::Move($path, $out) }
+        else { [IO.File]::Replace($new, $path, $out) }
+    }
+    catch {
+        if ([IO.File]::Exists($out) -and -not [IO.File]::Exists($path)) { [IO.File]::Move($out, $path) }
+        Remove-Own $new $Wanted
+        throw
+    }
+    if (-not [IO.File]::Exists($out)) { return }
+    if ($Known -contains (Get-Sum $out)) { Remove-Own $out $Known; return }
+    if ($Aside) { return $out }
+    if ($Wanted -eq 'absent') { [IO.File]::Move($out, $path) } else { [IO.File]::Replace($out, $path, $new); Remove-Own $new $Wanted }
+    throw $strange
+}
+# All of them or none: if one cannot be written, or is not the wanted one at the end, those that were changed go back. $Report says how
+# that went. Left: another program changed it, so it stays. Aside: such a file was in the way, and is in $Work now. Bad: not put back.
+function Set-GameFiles([string]$Folder, [string[]]$Names, [hashtable]$Files, [hashtable]$Sums, [hashtable]$Known, [string]$Work, [hashtable]$Report) {
+    $old = @{}; $was = @{}; $changed = @(); $Report.Left = @(); $Report.Aside = @(); $Report.Bad = @()
     foreach ($name in $Names) {
         $path = Join-Path $Folder $name; $was[$name] = 'absent'; $old[$name] = $null
         if ([IO.File]::Exists($path)) { $old[$name] = [IO.File]::ReadAllBytes($path); $was[$name] = Get-HexSum $old[$name] }
     }
     try {
-        foreach ($name in $Names) { Set-GameFile $Folder $name $Files[$name] $Sums[$name] }
+        foreach ($name in $Names) { Set-GameFile $Folder $name $Files[$name] $Sums[$name] $Known[$name] $Work; $changed += $name }
         foreach ($name in $Names) { Assert-Sum (Join-Path $Folder $name) $Sums[$name] }
     }
     catch {
-        $why = $_; $bad = @()
-        foreach ($name in $Names) { try { Set-GameFile $Folder $name $old[$name] $was[$name] } catch { $bad += $name } }
-        if ($bad) { throw "It failed, and these files could not be put back: $($bad -join ', '). $why" }
-        throw "The files that were there are in place again. $why"
+        $why = $_
+        foreach ($name in $changed) { try { $Report.Aside += @(Set-GameFile $Folder $name $old[$name] $was[$name] $Sums[$name] $Work -Aside) } catch { $Report.Bad += $name } }
+        foreach ($name in $Names) { try { if ($Report.Bad -notcontains $name -and (Get-Sum (Join-Path $Folder $name)) -ne $was[$name]) { if ($changed -contains $name) { $Report.Bad += $name } else { $Report.Left += $name } } } catch { $Report.Bad += $name } }
+        throw $why
     }
 }
