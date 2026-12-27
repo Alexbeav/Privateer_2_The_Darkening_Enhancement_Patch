@@ -79,6 +79,7 @@ static HRESULT __stdcall Movie_Create_Surface_1(LPDDSURFACEDESC lp_desc, DrawSur
         return S_FALSE;
 
     static BOOL interlaced_movies = ConfigReadInt(L"MOVIES", L"SHOW_ORIGINAL_MOVIES_INTERLACED", CONFIG_MOVIES_SHOW_ORIGINAL_INTERLACED);
+    static bool is_told = false;
     SCALE_TYPE scale_type = SCALE_TYPE::fit;
 
     DWORD projected_width = lp_desc->dwWidth;
@@ -92,7 +93,14 @@ static HRESULT __stdcall Movie_Create_Surface_1(LPDDSURFACEDESC lp_desc, DrawSur
     if (!surface_movieTGV || surface_movieTGV->GetWidth() != projected_width || surface_movieTGV->GetHeight() != projected_height) {
         if (surface_movieTGV)
             delete surface_movieTGV;
-        surface_movieTGV = new RenderTarget(0, 0, projected_width, projected_height, 32, 0x00000000);
+        surface_movieTGV = Try_Surface<RenderTarget>(0.0f, 0.0f, projected_width, projected_height, 32, 0x00000000);
+        if (!surface_movieTGV) {
+            if (!is_told)       // the game asks again for each picture
+                Debug_Info_Error("Movie: no surface of %u x %u, the film is not shown", projected_width, projected_height);
+            is_told = true;
+            *pp_surface8_RT = nullptr;
+            return S_FALSE;
+        }
 
         if (interlaced_movies) {
             scale_type = SCALE_TYPE::fit_best;
@@ -103,7 +111,14 @@ static HRESULT __stdcall Movie_Create_Surface_1(LPDDSURFACEDESC lp_desc, DrawSur
     }
 
     if (!movie_tgv_1) {
-        movie_tgv_1 = new DrawSurface8(lp_desc->dwWidth, lp_desc->dwHeight, false, 0);
+        movie_tgv_1 = Try_Surface<DrawSurface8>(lp_desc->dwWidth, lp_desc->dwHeight, false, (BYTE)0);
+        if (!movie_tgv_1) {
+            if (!is_told)
+                Debug_Info_Error("Movie: no first surface of %u x %u, the film is not shown", lp_desc->dwWidth, lp_desc->dwHeight);
+            is_told = true;
+            *pp_surface8_RT = nullptr;
+            return S_FALSE;
+        }
         Debug_Info_Movie("Movie Create Surface 1 movie_tgv_1 width %d, height %d", lp_desc->dwWidth, lp_desc->dwHeight);
         Set_Scanline_Tex_Height((float)lp_desc->dwHeight);
         movie_tgv_1->ScaleTo((float)projected_width, (float)projected_height, SCALE_TYPE::fill);
@@ -125,7 +140,7 @@ static HRESULT __stdcall Movie_Create_Surface_2(LPDDSURFACEDESC lp_desc, DrawSur
         return S_FALSE;
 
     if (!movie_tgv_2)
-        movie_tgv_2 = new DrawSurface8(lp_desc->dwWidth, lp_desc->dwHeight, false, 0);
+        movie_tgv_2 = Try_Surface<DrawSurface8>(lp_desc->dwWidth, lp_desc->dwHeight, false, (BYTE)0);
 
     *pp_surface8_RT = movie_tgv_2;
     return S_OK;

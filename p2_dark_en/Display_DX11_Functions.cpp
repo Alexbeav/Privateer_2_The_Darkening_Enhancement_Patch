@@ -351,17 +351,16 @@ static void Surfaces_Resize(UINT width, UINT height) {
     if (surface_space2D)
         surface_space2D->ScaleTo((float)width, (float)height);
     
-    DrawSurface* const surface = new (std::nothrow) DrawSurface(0, 0, width, height, 8, 0x00000000);
-    if (surface && surface->Is_Complete()) {
+    DrawSurface* const surface = Try_Surface<DrawSurface>(0.0f, 0.0f, width, height, 8, 0x00000000);
+    if (surface) {
         delete surface_space3D;
         surface_space3D = surface;
     }
-    else {
-        delete surface;
+    else
         Debug_Info_Error("Surfaces_Resize: no surface of %u x %u", width, height);
-    }
 
-    Debug_Info("Surfaces_Resize Done - space w:%d, h:%d", surface_space3D->GetWidth(), surface_space3D->GetHeight());
+    if (surface_space3D)
+        Debug_Info("Surfaces_Resize Done - space w:%d, h:%d", surface_space3D->GetWidth(), surface_space3D->GetHeight());
 }
 
 
@@ -412,15 +411,9 @@ BOOL Space2D_Surface_Try(UINT width, UINT height) {
         return TRUE;
 
     DISPLAY_LOCK lock;
-    DrawSurface8_RT* surface = nullptr;
-    try {
-        surface = new DrawSurface8_RT(0, 0, width, height, 32, 0x00000000, false, 0);
-    }
-    catch (const std::bad_alloc&) {
-    }
+    DrawSurface8_RT* const surface = Try_Surface<DrawSurface8_RT>(0.0f, 0.0f, width, height, 32, 0x00000000, false, 0);
     static bool has_failed = false;         // said once, as this is also asked for at every picture
-    if (!surface || !surface->Is_Complete()) {
-        delete surface;
+    if (!surface) {
         if (!has_failed)
             Debug_Info_Error("Space2D_Surface: no surface of %u x %u", width, height);
         has_failed = true;
@@ -516,8 +509,12 @@ bool Display_Dx_Recover() {
         const COLOUR_BUFF_DATA colours = colour_options_buff;
         UINT space_width = GUI_WIDTH, space_height = GUI_HEIGHT;
         bool is_sharp = false;
-        if (surface_gui)
-            gui = surface_gui->Get_Copy();
+        try {
+            if (surface_gui)
+                gui = surface_gui->Get_Copy();
+        }
+        catch (const std::bad_alloc&) {     // the menu is empty until the game draws it again
+        }
         if (main_pal)
             main_pal->Get_Content(palette);
         if (surface_space2D) {
@@ -555,6 +552,59 @@ bool Display_Dx_Recover() {
     return true;
 }
 
+// False while the window's own picture buffers do not have the size of the window.
+static bool is_window_ready = true;
+static bool Window_Targets_Setup();
+
+// Tried again before each picture. If it does not work for ten seconds the game ends, with a message.
+//___________________________________
+static bool Window_Is_Ready_Again() {
+
+    static ULONGLONG since = 0;
+    if (Window_Targets_Setup()) {
+        since = 0;
+        return true;
+    }
+    if (is_device_lost) {
+        since = 0;
+        return false;       // all of it is set up again before the next picture
+    }
+    if (!since)
+        since = GetTickCount64();
+    if (GetTickCount64() - since < 10000) {
+        Sleep(20);
+        return false;
+    }
+    Debug_Info_Error("The window has no picture buffers any more");
+    MessageBoxA(nullptr, "The graphics card has no memory for the picture any more, so Privateer 2 has to close.\n\nYour saved games are not affected.", "Privateer 2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    ExitProcess(1);
+}
+
+
+// Both pictures have the size of the window. The first is drawn to, the second gets a copy of it, which is shown with the brightness.
+// With only one of them the copy is left out, which looks the same. With none the game draws to the window, without the brightness.
+//________________________________________
+static void RenderTargets_Setup() {
+
+    static bool is_told = false;
+    if (!rt_display)
+        rt_display = Try_Surface<RenderTarget>(0.0f, 0.0f, clientWidth, clientHeight, 32, 0x00000000);
+    if (!rt_display2)
+        rt_display2 = Try_Surface<RenderTarget>(0.0f, 0.0f, clientWidth, clientHeight, 32, 0x00000000);
+    if (rt_display && rt_display2) {
+        is_told = false;
+        return;
+    }
+    if (!is_told)
+        Debug_Info_Error("Present: no memory for %s of the two pictures of %u x %u, tried again each time", rt_display || rt_display2 ? "one" : "both", clientWidth, clientHeight);
+    is_told = true;
+    if (!rt_display) {
+        rt_display = rt_display2;
+        rt_display2 = nullptr;
+    }
+}
+
+
 //________________________________________________
 void Display_Dx_Present(PRESENT_TYPE present_type) {
     Pause_Point();      // before anything is in use
@@ -562,7 +612,11 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     if (!Display_Dx_Recover() || (device != device_number && present_type == PRESENT_TYPE::nav_map))
         return;             // the map makes its surface again for the next picture
     DISPLAY_LOCK lock;
-    if (!g_d3dDeviceContext || !g_d3dRenderTargetView)
+    if (!g_d3dDeviceContext || !clientWidth || !clientHeight)
+        return;
+    if (!is_window_ready && !Window_Is_Ready_Again())
+        return;
+    if (!g_d3dRenderTargetView)
         return;
 
     last_present_type = present_type;
@@ -571,17 +625,15 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
     g_d3dDeviceContext->ClearRenderTargetView(g_d3dRenderTargetView, colour);
     g_d3dDeviceContext->ClearDepthStencilView(g_d3dDepthStencilView, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
-    if (!rt_display)
-        rt_display = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
-
-    if (!rt_display->Is_Complete()) {
-        delete rt_display;
-        rt_display = nullptr;
-        return;             // tried again for the next picture
+    RenderTargets_Setup();
+    if (rt_display) {
+        rt_display->ClearRenderTarget(g_d3dDepthStencilView);
+        rt_display->SetRenderTarget(g_d3dDepthStencilView);
     }
-
-    rt_display->ClearRenderTarget(g_d3dDepthStencilView);
-    rt_display->SetRenderTarget(g_d3dDepthStencilView);
+    else {
+        g_d3dDeviceContext->OMSetRenderTargets(1, &g_d3dRenderTargetView, g_d3dDepthStencilView);
+        Set_ViewPort((long)clientWidth, (long)clientHeight);
+    }
 
     if (present_type == PRESENT_TYPE::space) {
         if (surface_space2D) 
@@ -624,25 +676,16 @@ void Display_Dx_Present(PRESENT_TYPE present_type) {
         }
     }
     
-    if (!rt_display2)
-        rt_display2 = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
-
-    if (!rt_display2->Is_Complete()) {
-        delete rt_display2;
-        rt_display2 = nullptr;
-        return;
+    if (rt_display2) {
+        rt_display2->ClearRenderTarget(g_d3dDepthStencilView);
+        rt_display2->SetRenderTarget(g_d3dDepthStencilView);
+        rt_display->Display(pd3d_PS_Basic_Tex_32);
     }
-
-    rt_display2->ClearRenderTarget(g_d3dDepthStencilView);
-    rt_display2->SetRenderTarget(g_d3dDepthStencilView);
-
-    rt_display->Display(pd3d_PS_Basic_Tex_32);
-
-
-    g_d3dDeviceContext->OMSetRenderTargets(1, &g_d3dRenderTargetView, g_d3dDepthStencilView);
-    g_d3dDeviceContext->OMSetDepthStencilState(g_d3dDepthStencilState, 0);
-
-    rt_display2->Display(pd3d_PS_Brightness_Tex_32);
+    if (rt_display) {
+        g_d3dDeviceContext->OMSetRenderTargets(1, &g_d3dRenderTargetView, g_d3dDepthStencilView);
+        g_d3dDeviceContext->OMSetDepthStencilState(g_d3dDepthStencilState, 0);
+        (rt_display2 ? rt_display2 : rt_display)->Display(pd3d_PS_Brightness_Tex_32);
+    }
 
     HRESULT hr = g_d3dSwapChain->Present(1, 0);
 #ifdef TEST_DEVICE_LOST
@@ -1440,6 +1483,7 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
         return 0;
     }
 
+    is_window_ready = true;
     Debug_Info("Display_Dx_Setup Done");
     return 1;
 }
@@ -1447,21 +1491,7 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
 
 
 //_____________________________________________
-BOOL Display_Dx_Resize(UINT width, UINT height) {
-
-    DISPLAY_LOCK lock;
-
-    if (g_d3dDevice == nullptr) {
-        return FALSE;
-    }
-
-    if (!g_d3dSwapChain) {
-        Debug_Info_Critical_Error("Display_Dx_Resize - no g_d3dSwapChain");
-        return FALSE;
-    }
-
-    clientWidth = width;
-    clientHeight = height;
+static bool Window_Targets_Setup() {
 
     g_d3dDeviceContext->OMSetRenderTargets(0, 0, 0);
     //Release all outstanding references to its back buffers.
@@ -1469,25 +1499,36 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
         g_d3dRenderTargetView->Release();
     g_d3dRenderTargetView = nullptr;
 
+    static bool is_told = false;        // said once, as this is tried again before each picture
+    auto say = [](const char* what, HRESULT result) {
+        if (!is_told)
+            Debug_Info_Error("Window_Targets_Setup - Failed %s: %X", what, result);
+        is_told = true;
+    };
+    bool is_good = true;
     HRESULT hr;
     //Preserve the existing number of buffers in the swap chain and format.
     //Use the client windows width and height.
     hr = g_d3dSwapChain->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
-    if (hr != S_OK)
-        Debug_Info_Critical_Error("Display_Dx_Resize - Failed ResizeBuffers");
+    if (hr != S_OK) {
+        say("ResizeBuffers", hr);
+        is_good = false;
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+            is_device_lost = true;
+    }
 
     //Get buffer and create a render-target-view.
     ID3D11Texture2D* pBuffer = nullptr;
     hr = g_d3dSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBuffer);
     if (hr != S_OK)
-        Debug_Info_Critical_Error("Display_Dx_Resize - Failed GetBuffer");
+        say("GetBuffer", hr);
 
     if (pBuffer != nullptr)
         hr = g_d3dDevice->CreateRenderTargetView(pBuffer, nullptr, &g_d3dRenderTargetView);
-    else
-        Debug_Info_Critical_Error("Display_Dx_Resize - Failed pBuffer");
-    if (hr != S_OK)
-        Debug_Info_Critical_Error("Display_Dx_Resize - Failed CreateRenderTargetView");
+    if (hr != S_OK || !g_d3dRenderTargetView) {
+        say("CreateRenderTargetView", hr);
+        is_good = false;
+    }
     if (pBuffer)
         pBuffer->Release();
 
@@ -1510,8 +1551,8 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
     depthStencilBufferDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     depthStencilBufferDesc.CPUAccessFlags = 0; // No CPU access required.
     depthStencilBufferDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-    depthStencilBufferDesc.Width = width;
-    depthStencilBufferDesc.Height = height;
+    depthStencilBufferDesc.Width = clientWidth;
+    depthStencilBufferDesc.Height = clientHeight;
     depthStencilBufferDesc.MipLevels = 1;
     depthStencilBufferDesc.SampleDesc.Count = 1;
     depthStencilBufferDesc.SampleDesc.Quality = 0;
@@ -1519,17 +1560,45 @@ BOOL Display_Dx_Resize(UINT width, UINT height) {
 
     hr = g_d3dDevice->CreateTexture2D(&depthStencilBufferDesc, nullptr, &g_d3dDepthStencilBuffer);
     if (FAILED(hr))
-        Debug_Info_Critical_Error("Display_Dx_Resize - Create DepthStencilBuffer Failed");
+        say("Create DepthStencilBuffer", hr);
     if (g_d3dDepthStencilBuffer != nullptr)
         hr = g_d3dDevice->CreateDepthStencilView(g_d3dDepthStencilBuffer, nullptr, &g_d3dDepthStencilView);
-    if (FAILED(hr))
-        Debug_Info_Critical_Error("Display_Dx_Resize - Create DepthStencilView Failed");
+    if (FAILED(hr) || !g_d3dDepthStencilView) {
+        say("Create DepthStencilView", hr);
+        is_good = false;
+    }
+    if (is_good)
+        is_told = false;
+    is_window_ready = is_good;
+    return is_good;
+}
+
+
+//_____________________________________________
+BOOL Display_Dx_Resize(UINT width, UINT height) {
+
+    DISPLAY_LOCK lock;
+
+    if (g_d3dDevice == nullptr) {
+        return FALSE;
+    }
+
+    if (!g_d3dSwapChain) {
+        Debug_Info_Critical_Error("Display_Dx_Resize - no g_d3dSwapChain");
+        return FALSE;
+    }
+
+    clientWidth = width;
+    clientHeight = height;
+
+    // The old pictures go first, which leaves more room.
+    RenderTargets_Destroy();
+    Window_Targets_Setup();
 
     Set_ViewPort(width, height);
     SetScreenProjectionMatrix_XM(width, height);
 
     Surfaces_Resize(width, height);
-    RenderTargets_Destroy();
 
     return TRUE;
 }

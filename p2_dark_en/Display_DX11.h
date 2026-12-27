@@ -1189,6 +1189,25 @@ public:
 };
 
 
+// Null if there is no memory for any part of it, in the computer or in the graphics card. The parts allocate for themselves, so
+// "new (std::nothrow)" is not enough.
+//________________________________________
+template<class SURFACE, class... VALUES>
+SURFACE* Try_Surface(VALUES... values) {
+    SURFACE* surface = nullptr;
+    try {
+        surface = new SURFACE(values...);
+    }
+    catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+    if (surface->Is_Complete())
+        return surface;
+    delete surface;
+    return nullptr;
+}
+
+
 class DrawSurface8_RT : public RenderTarget {
 public:
     DrawSurface8_RT(float inX, float inY, DWORD inWidth, DWORD inHeight, DWORD in_colour_bits, DWORD in_bgColour, bool has_mask, BYTE pal_mask_offset) :

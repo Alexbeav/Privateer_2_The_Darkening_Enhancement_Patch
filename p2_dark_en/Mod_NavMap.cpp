@@ -243,9 +243,16 @@ BOOL __cdecl NavMap_Show(BYTE* space) {
             if (!surface || surface->GetWidth() != clientWidth || surface->GetHeight() != clientHeight || device != Display_Dx_Device_Number()) {
                 NavMap_Release_Target();
                 delete surface;
-                surface = nullptr;      // "new" can fail
-                surface = new RenderTarget(0, 0, clientWidth, clientHeight, 32, 0x00000000);
+                surface = Try_Surface<RenderTarget>(0.0f, 0.0f, clientWidth, clientHeight, 32, 0x00000000);
                 device = Display_Dx_Device_Number();
+                if (!surface) {
+                    if (Display_Dx_Is_Lost()) {
+                        Display_Dx_Present(PRESENT_TYPE::nav_map);      // sets it up again
+                        continue;
+                    }
+                    Debug_Info_Error("Navigation map: no memory for a picture of %u x %u, using the original map", clientWidth, clientHeight);
+                    break;
+                }
             }
             QueryPerformanceCounter(&now);
             if (!NavMap_Draw(surface->GetTexture(), (double)(now.QuadPart - start.QuadPart) / frequency.QuadPart)) {

@@ -234,8 +234,7 @@ private:
 
         is_locked = surface->Lock((VOID**)&pSurface, &pitch) == S_OK;
         if (!is_locked) {
-            // The graphics device was lost. VLC writes the picture in any case, so it gets another place.
-            spare.resize((size_t)max(pitch_given, (LONG)surface->GetWidth() * 4) * (surface->GetHeight() + 32));
+            // The graphics device was lost. VLC writes the picture in any case, so it gets another place, made in format().
             pSurface = spare.data();
         }
         *planes = (VOID**)pSurface;
@@ -258,7 +257,11 @@ private:
         if (!surface || *width != surface->GetWidth() || *height < surface->GetHeight() || surface->GetPixelWidth() != 4) {
             if (surface)
                 delete surface;
-            surface = new DrawSurface(0, 0, *width, *height, 32, 0);
+            surface = Try_Surface<DrawSurface>(0.0f, 0.0f, *width, *height, 32, 0);
+            if (!surface) {
+                Debug_Info_Error("LibVlc_Movie: no surface of %u x %u, the film is not shown", *width, *height);
+                return 0;
+            }
             surface->ScaleTo((float)clientWidth, (float)clientHeight, SCALE_TYPE::fit);
             Debug_Info_Movie("LibVlc_Movie: surface created: %s", path.c_str());
         }
@@ -271,6 +274,13 @@ private:
         *height = surface->GetHeight();
         *p_pitch = pitch_given = pitch;
         *lines = *height;
+        try {       // nothing may be thrown into VLC, and lock() has no way to say no
+            spare.resize((size_t)max(pitch_given, (LONG)*width * 4) * (*height + 32));
+        }
+        catch (const std::bad_alloc&) {
+            Debug_Info_Error("LibVlc_Movie: no memory for a film of %u x %u, it is not shown", *width, *height);
+            return 0;
+        }
         return 1;
     };
 #endif
