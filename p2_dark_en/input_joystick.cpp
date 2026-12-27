@@ -100,7 +100,6 @@ bool Is_Rotation_Speed_Key_Reverse_Action() {
 //______________________________________________________
 void Set_Rotation_Speed_Key_Reverse_Action(bool is_true) {
 	rotation_speed_key_rev_action = is_true;
-	ConfigWriteInt_InGame(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", rotation_speed_key_rev_action);
 }
 
 
@@ -118,7 +117,14 @@ bool Is_Alt_Flight_Mode() {
 //____________________________________
 void Set_Alt_Flight_Mode(bool is_true) {
 	alt_flt_mode = is_true;
-	ConfigWriteInt_InGame(L"SPACE", L"ALT_FLIGHT_MODE", alt_flt_mode);
+}
+
+
+//Both of the above only count until the game closes. They are saved with everything else in their window.
+//________________________
+void Flight_Switches_Save() {
+	ConfigWriteInt_InGame(L"SPACE", L"ALT_FLIGHT_MODE", Is_Alt_Flight_Mode());
+	ConfigWriteInt_InGame(L"SPACE", L"ROTATION_SPEED_KEY_REVERSE_ACTION", Is_Rotation_Speed_Key_Reverse_Action());
 }
 
 

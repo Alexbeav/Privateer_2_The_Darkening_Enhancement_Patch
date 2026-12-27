@@ -1692,6 +1692,24 @@ static bool JoyConfig_Preset_Set() {
 }
 
 
+//The two switches work at once while the window is open. These are what they were before.
+static bool was_alt_flight_mode = false;
+static bool was_speed_key_reverse = false;
+
+//The window is closed without OK.
+//___________________________
+static void Discard_Changes() {
+	if (controller_enhancements_enabled)
+		Joysticks.Load();
+	else
+		Legacy_Joystick.Load();
+	Mouse.Load();
+	Keys_Load();
+	Set_Alt_Flight_Mode(was_alt_flight_mode);
+	Set_Rotation_Speed_Key_Reverse_Action(was_speed_key_reverse);
+}
+
+
 //No memory while something is saved is a failure like any other. Windows would not survive the exception.
 //_______________________________
 template<typename SAVE>
@@ -5103,6 +5121,8 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 		if (Is_Alt_Flight_Mode())
 			checked = BST_CHECKED;
 		SendMessage(hwnd_sub, BM_SETCHECK, (WPARAM)checked, (LPARAM)0);
+		was_alt_flight_mode = Is_Alt_Flight_Mode();
+		was_speed_key_reverse = Is_Rotation_Speed_Key_Reverse_Action();
 
 		midi_device_id_temp = midi_device_id;
 		Update_Midi_Device_List();
@@ -5200,6 +5220,7 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 			else
 				is_all_saved &= Is_Saved([] { Legacy_Joystick.Save(); return true; });	//ConfigWrite_InGame_End says if it failed.
 			is_all_saved &= Is_Saved([] { Mouse.Save(); return true; });
+			is_all_saved &= Is_Saved([] { Flight_Switches_Save(); return true; });
 			is_all_saved &= Is_Saved([] { return Keys_Save() != FALSE; });
 			Set_Midi_Device_ID(midi_device_id_temp);
 			is_all_saved &= Is_Saved(ConfigWrite_InGame_End);
@@ -5211,12 +5232,7 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 			return FALSE;
 		}
 		case IDCANCEL: {
-			if (controller_enhancements_enabled)
-				Joysticks.Load();
-			else
-				Legacy_Joystick.Load();
-			Mouse.Load();
-			Keys_Load();
+			Discard_Changes();
 			//EnableWindow(hwndParent, TRUE);
 			DestroyWindow(hwndDlg);
 			return FALSE;
@@ -5239,12 +5255,7 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 		}
 		break;
 	case WM_CLOSE:
-		if (controller_enhancements_enabled)
-			Joysticks.Load();
-		else
-			Legacy_Joystick.Load();
-		Mouse.Load();
-		Keys_Load();
+		Discard_Changes();
 		//EnableWindow(hwndParent, TRUE);
 		DestroyWindow(hwndDlg);
 		return FALSE;

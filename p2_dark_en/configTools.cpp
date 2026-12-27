@@ -534,6 +534,8 @@ const wchar_t* GetAppDataPath() {
 // The copy of the in-game settings that is written to between ConfigWrite_InGame_Begin and _End.
 static std::wstring ingame_unfinished;
 static bool is_ingame_failed = false;
+// There is no such copy although there should be one. Nothing is written then, least of all to the file itself.
+static bool is_ingame_refused = false;
 
 
 //________________________________________________________________
@@ -824,6 +826,8 @@ BOOL ConfigWriteInt(const wchar_t* lpAppName, const wchar_t* lpKeyName, int intV
 BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, int intVal) {
     if (Is_Recovery_Start())
         return TRUE;
+    if (is_ingame_refused)
+        return FALSE;
     wchar_t lpString[64]{ 0 };
     swprintf_s(lpString, 64, L"%d", intVal);
     if (WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath_InGame()))
@@ -835,23 +839,32 @@ BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, i
 
 //____________________________________
 bool ConfigWrite_InGame_Begin() {
-    is_ingame_failed = false;
-    if (Is_Recovery_Start())
+    // Until there is a copy, and also if there is no memory for its name.
+    is_ingame_failed = is_ingame_refused = !Is_Recovery_Start();
+    ingame_unfinished.clear();
+    if (!is_ingame_refused)
         return true;
     const std::wstring path = Get_ConfigPath_InGame();
     std::wstring unfinished = Get_Unfinished_Name(path.c_str());
     WritePrivateProfileString(nullptr, nullptr, nullptr, path.c_str());
     if (!CopyFileW(path.c_str(), unfinished.c_str(), TRUE) && GetLastError() != ERROR_FILE_NOT_FOUND) {
-        Debug_Info_Error("Settings: %S cannot be copied, error %u", path.c_str(), GetLastError());
-        is_ingame_failed = true;
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_EXISTS)
+            DeleteFileW(unfinished.c_str());
+        Debug_Info_Error("Settings: %S cannot be copied, error %u", path.c_str(), error);
+        return false;
     }
     ingame_unfinished = std::move(unfinished);
-    return !is_ingame_failed;
+    is_ingame_failed = is_ingame_refused = false;
+    return true;
 }
 
 
 //__________________________________
 bool ConfigWrite_InGame_End() {
+    if (is_ingame_refused)
+        Debug_Info_Error("Settings: nothing was written");
+    is_ingame_refused = false;
     if (ingame_unfinished.empty())
         return !is_ingame_failed;
     const std::wstring unfinished = std::move(ingame_unfinished);
