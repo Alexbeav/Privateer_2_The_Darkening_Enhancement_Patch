@@ -36,6 +36,7 @@ These are on by default and each has its own setting in the "[SPACE]" section, 0
 - Click on [Releases](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases) and download the latest "p2_dark_en_x.x.x.zip" where "x" is the version number and [libvlc_min_pack_3.0.21.zip](https://github.com/mattwells77/Wing_Commander_III_Enhancement_Patch/releases/tag/libvlc_min_pack_3.0.21) files.
 - You may wish to rename or back-up the original "WAIL32.DLL", as this file will be replaced by this patch.
 - Extract the contents of these files to your Privateer 2 Install directory.
+- The zip of this fork ("p2_dark_en_fork_x.x.x.x.zip") goes on top of that. Follow its "INSTALL.txt": it keeps every file that is replaced and says how to go back.
 - Run the "DARK.EXE" to play.
 
 #### CD version notes:

@@ -78,18 +78,12 @@ foreach ($file in $files.Keys) {
     }
     $content[$file] = $data
 }
-$content['INSTALL.txt'] = [Text.Encoding]::ASCII.GetBytes((@(
-    "Privateer 2 Enhancement Patch, fork build $number"
-    "Source: commit $commit$(if ($isChanged) { ' with changes that are not committed' })"
-    ''
-    'For the Windows version whose DARK.EXE loads P2DEN.dll, as the one on Steam does.'
-    '1. Install the original patch 0.5.1 first, with its libvlc pack. MSS32.dll and libvlc come with those and are not in this zip:'
-    '   https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases'
-    '2. Keep a copy of p2den.dll and WAIL32.dll, then put the files of this zip into the folder of DARK.EXE.'
-    '3. Start P2Launcher.exe, or DARK.EXE as before.'
-    'To go back, put the two old files back.'
-    ''
-) -join "`r`n"))
+# The files that are named in it are the ones in this zip, whatever they are.
+$names = @($content.Keys) + 'INSTALL.txt', 'SHA256SUMS.txt'
+$text = [Text.Encoding]::ASCII.GetString((Get-Text "$source\install.txt")).Replace('@NUMBER@', $number).Replace('@SOURCE@', "$commit$(if ($isChanged) { ' with changes that are not committed' })").
+    Replace('@LIST@', '    ' + ($names -join "`r`n    ")).Replace('@NAMES@', "'" + ($names -join "', '") + "'")
+if ($text -match '@[A-Z]+@') { throw "install.txt still holds $($Matches[0])." }
+$content['INSTALL.txt'] = [Text.Encoding]::ASCII.GetBytes($text)
 $sha = [Security.Cryptography.SHA256]::Create()
 function Get-Sum([byte[]]$Data) { [BitConverter]::ToString($sha.ComputeHash($Data)).Replace('-', '').ToLowerInvariant() }
 $content['SHA256SUMS.txt'] = [Text.Encoding]::ASCII.GetBytes((($content.Keys | ForEach-Object { "$(Get-Sum $content[$_])  $_" }) -join "`n") + "`n")

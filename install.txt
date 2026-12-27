@@ -1,0 +1,75 @@
+Privateer 2 Enhancement Patch, fork build @NUMBER@
+Source: commit @SOURCE@
+
+For the Windows version whose DARK.EXE loads P2DEN.dll, as the one on Steam does.
+
+If this is your first installation, install the original patch 0.5.1 first, with its libvlc pack. MSS32.dll and libvlc come with those
+and are not in this zip: https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases
+
+This zip replaces these files, if they are there:
+@LIST@
+All of them are kept, not only p2den.dll. The launcher and the patch belong together, so they go in together and go back together.
+Saved games are not touched. Settings are not touched either, but the game changes them when it runs, so a copy is kept.
+
+
+INSTALL
+1. Close the game and the launcher. Unpack this zip into a new, empty folder, not into the game's folder.
+2. Open PowerShell. Paste the block below, with your two folders in its first lines, and press Enter.
+   It checks the files, keeps the old ones in the folder "before-@NUMBER@" beside DARK.EXE, and then puts in the new ones.
+   If anything goes wrong it puts the old ones back and says so.
+3. Start P2Launcher.exe, or DARK.EXE as before.
+
+----- install -----
+& {
+    $new  = 'C:\Downloads\p2_dark_en_fork_@NUMBER@'
+    $game = 'C:\Games\Privateer 2 The Darkening\Windows'
+
+    $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
+    $names = @NAMES@
+    $keep = Join-Path $game 'before-@NUMBER@'
+    function Get-Sum($Path) { $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() } }
+    function Copy-Checked($From, $To) { [IO.File]::Copy($From, $To, $true); if ((Get-Sum $From) -ne (Get-Sum $To)) { throw "$To is not a good copy." } }
+    if (-not (Test-Path -LiteralPath "$game\DARK.EXE")) { throw "There is no DARK.EXE in $game. Nothing was changed." }
+    if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
+    if (Test-Path -LiteralPath $keep) { throw "$keep is there already. Go back first, then rename that folder. Nothing was changed." }
+    foreach ($line in [IO.File]::ReadAllLines("$new\SHA256SUMS.txt")) { if ($line) { $sum, $name = $line -split '  ', 2; if ((Get-Sum "$new\$name") -ne $sum) { throw "$name is damaged. Unpack the zip again. Nothing was changed." } } }
+    New-Item -ItemType Directory "$keep\settings" | Out-Null
+    foreach ($name in $names) { if (Test-Path -LiteralPath "$game\$name") { Copy-Checked "$game\$name" "$keep\$name" } }
+    [IO.File]::WriteAllLines("$keep\not-there-before.txt", [string[]]@($names | Where-Object { -not (Test-Path -LiteralPath "$game\$_") }))
+    foreach ($place in $game, "$env:APPDATA\p2_dark_en") { foreach ($name in 'p2_dark_en.ini', 'p2_dark_en_ingame.ini', 'p2_dark_en_keys.dat', 'controllers') { if (Test-Path -LiteralPath "$place\$name") {
+        $to = "$keep\settings\" + $(if ($place -eq $game) { 'game folder' } else { 'user folder' }); New-Item -ItemType Directory -Force $to | Out-Null; Copy-Item -LiteralPath "$place\$name" $to -Recurse } } }
+    try { foreach ($name in $names) { Copy-Checked "$new\$name" "$game\$name" }; "Build @NUMBER@ is installed. The files from before are in $keep" }
+    catch {
+        $why = $_
+        foreach ($name in $names) { if (Test-Path -LiteralPath "$keep\$name") { if ((Get-Sum "$keep\$name") -ne (Get-Sum "$game\$name")) { Copy-Checked "$keep\$name" "$game\$name" } } elseif (Test-Path -LiteralPath "$game\$name") { Remove-Item -LiteralPath "$game\$name" } }
+        Rename-Item -LiteralPath $keep "failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        throw "Not installed, the old files are back: $why"
+    }
+}
+----- end -----
+
+
+GO BACK
+Close the game and the launcher, open PowerShell and paste this block, with your folder in its first line. Every file that was replaced comes
+back, and those that were not there before are removed. It can be done again if it was cut off, also after an installation that was cut off.
+Your settings from before the installation are in "before-@NUMBER@\settings". They are not put back, as you may have changed something since.
+
+----- go back -----
+& {
+    $game = 'C:\Games\Privateer 2 The Darkening\Windows'
+
+    $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
+    $names = @NAMES@
+    $keep = Join-Path $game 'before-@NUMBER@'
+    function Get-Sum($Path) { $sha = [Security.Cryptography.SHA256]::Create(); try { -join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() } }
+    if (Get-Process DARK, P2Launcher -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or (Split-Path $_.Path) -eq $game }) { throw 'Close the game and the launcher first. Nothing was changed.' }
+    if (-not (Test-Path -LiteralPath "$keep\not-there-before.txt")) { throw "$keep is missing or not complete. Then the installation had not begun. Nothing was changed." }
+    $gone = [IO.File]::ReadAllLines("$keep\not-there-before.txt")
+    foreach ($name in $names) { if ($gone -notcontains $name -and -not (Test-Path -LiteralPath "$keep\$name")) { throw "$keep\$name is missing. Nothing was changed." } }
+    foreach ($name in $names) {
+        if ($gone -contains $name) { if (Test-Path -LiteralPath "$game\$name") { Remove-Item -LiteralPath "$game\$name" } }
+        else { [IO.File]::Copy("$keep\$name", "$game\$name", $true); if ((Get-Sum "$keep\$name") -ne (Get-Sum "$game\$name")) { throw "$name could not be put back. Do this again." } }
+    }
+    "The files from before build @NUMBER@ are back. The folder $keep is not needed any more."
+}
+----- end -----
