@@ -447,17 +447,46 @@ static bool Make_Folder(const std::wstring& saves) {
 // Where the patch keeps a user's files apart, a slot that was never saved to is still in the game's folder. Only then: if the
 // user's own file is there and cannot be read, the other one says nothing about it.
 //____________________________________________________________
-static SLOT Read_Slot(const wchar_t* folder, int slot, Bytes& data, FILETIME& time) {
+static SLOT Read_Slot(const wchar_t* folder, int slot, Bytes& data, FILETIME& time, bool& is_own) {
     wchar_t name[16];
     swprintf_s(name, L"\\GAME%02d.IFF", slot);
     FOUND result = Read_File(folder + std::wstring(name), data, &time);
-    if (result == FOUND::nothing)
+    is_own = result != FOUND::nothing;
+    if (!is_own)
         result = Read_File(GetAppPath() + std::wstring(name), data, &time);
     if (result == FOUND::nothing)
         return SLOT::missing;
     if (result == FOUND::unknown)
         return SLOT::unsure;
     return Is_Empty_Game(data) ? SLOT::empty : Is_Complete(data) ? SLOT::game : SLOT::unsure;
+}
+
+
+//____________________________________________________________
+static bool Is_Folder_Apart(const wchar_t* folder) {
+    return _wcsicmp(folder, GetAppPath()) != 0;
+}
+
+
+// Where a user's files are kept apart, a slot whose own file is lost looks like one that was never saved to: the game's folder still
+// has the file it came with. So for each slot with a file of its own there is a mark among the copies. The launcher makes the same one,
+// see Saves.cs. True if it is certain that the slot is what it seems to be.
+//____________________________________________________________
+static bool Is_Slot_Certain(const wchar_t* folder, int slot, bool is_own, bool is_new_mark) {
+    if (!Is_Folder_Apart(folder))
+        return true;
+    const std::wstring path = folder + std::wstring(L"\\saves\\slot-") + std::to_wstring(slot + 1) + L"-has-its-own-file.txt";
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return is_own;
+    const DWORD error = GetLastError();
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+        return false;
+    if (!is_own || !is_new_mark)
+        return true;
+    const std::string text = "Privateer 2: slot " + std::to_string(slot + 1) + " has a file of its own in the folder above this one.\r\nIf that file is missing, no backup is cleaned up while this one is here. Delete this one if the slot needs no file of its own any more.\r\n";
+    FILETIME time;
+    GetSystemTimeAsFileTime(&time);
+    return Write_Copy(path, Bytes(text.begin(), text.end()), time);
 }
 
 
@@ -653,10 +682,12 @@ static void Drop_Oldest(const std::wstring& saves, const std::vector<COPY>& copi
 static void Note_Replaced(const std::wstring& folder, int slot) {
     Bytes data;
     FILETIME time;
+    bool is_own;
     if (slot < 0 || slot >= SAVE_SLOTS)
         return;
-    const SLOT state = Read_Slot(folder.c_str(), slot, data, time);
-    if (state != SLOT::missing && state != SLOT::empty && !Write_Note(folder, slot))
+    // Without that folder nothing says whether the slot had a file of its own.
+    const bool is_empty = Read_Slot(folder.c_str(), slot, data, time, is_own) == SLOT::empty && (is_own || !Is_Folder_Apart(folder.c_str()));
+    if (!is_empty && !Write_Note(folder, slot))
         is_note_owed[slot] = true;
 }
 
@@ -675,7 +706,16 @@ void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
     for (int slot = 0; slot < SAVE_SLOTS; slot++) {
         Bytes data;
         FILETIME time;
-        const SLOT state = Read_Slot(folder, slot, data, time);
+        bool is_own;
+        const SLOT state = Read_Slot(folder, slot, data, time, is_own);
+        // Every slot of an installation has a file, an empty one too. If it is gone, nobody knows which game was in it, and its last
+        // good copy may be the oldest. After the player saves to it that is not to be seen any more, so there has to be a note.
+        if (state == SLOT::missing || !Is_Slot_Certain(folder, slot, is_own, true)) {
+            is_unsure = true;
+            Debug_Info_Error("Saves: the file of slot %d is missing, or it cannot be marked as used, so no copy is cleaned up", slot + 1);
+            if (slot == replaced && !Write_Note(folder, slot))
+                is_note_owed[slot] = true;
+        }
         if (state == SLOT::missing || state == SLOT::empty)
             continue;
         if (state == SLOT::unsure) {
@@ -689,6 +729,10 @@ void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
         CONTENT content;
         if (!Get_Content(data, content)) {
             is_unsure = true;
+            Debug_Info_Error("Saves: Windows could not work out what is in slot %d, so no copy is cleaned up", slot + 1);
+            // The game that is saved over now has no new copy and keeps its old place among them, which may be the oldest.
+            if (slot == replaced && !Write_Note(folder, slot))
+                is_note_owed[slot] = true;
             continue;
         }
         const std::wstring mark = Get_Mark(content);
@@ -742,13 +786,19 @@ void Saves_Keep_Replaced(const wchar_t* folder, int slot) {
         Are_Notes_Open(folder);
     if (slot < 0 || slot >= SAVE_SLOTS)
         return;
-    const SLOT state = Read_Slot(folder, slot, data, time);
-    if (state == SLOT::missing || state == SLOT::empty)
+    bool is_own;
+    const SLOT state = Read_Slot(folder, slot, data, time, is_own);
+    const bool is_missing = state == SLOT::missing || !Is_Slot_Certain(folder, slot, is_own, false);
+    if (state == SLOT::empty && !is_missing)
         return;
     if (!Make_Folder(saves)) {
         Note_Replaced(folder, slot);
         return;
     }
+    if (is_missing && !Write_Note(folder, slot))
+        is_note_owed[slot] = true;
+    if (state == SLOT::missing || state == SLOT::empty)
+        return;
     if (state == SLOT::unsure) {
         if (!Protect_Slot(folder, slot, data, time))
             is_note_owed[slot] = true;
