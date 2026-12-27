@@ -433,6 +433,8 @@ namespace P2Launcher
                     Text("Slot " + (slot + 1) + "   not empty, but no whole saved game: " + saves.SlotFaults[slot].TrimEnd('.') + ". It is left alone. If you have a copy of the game, put that into another slot.", "Warn", 14, 9));
             if (saves.Unsure != "")
                 Page.Children.Add(Text("No copy is cleaned up now, because " + saves.Unsure + ". The oldest copy may be the only good one. Once you have your game back, delete what is called \"Damaged file\" or \"Backup protection\".", "Warn", 14, 4));
+            if (saves.IsGameRunning)
+                Page.Children.Add(Text("The game is running, so no copy is cleaned up until you close it.", "Muted", 14, 4));
             int others = saves.Copies.Count - saves.ManagedCount;
             Heading("Copies: " + saves.ManagedCount + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
             Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes. These never do: the ones you always keep, games that are in a slot, and the last one that was replaced in a slot." +

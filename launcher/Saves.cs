@@ -82,6 +82,8 @@ namespace P2Launcher
         public int KeptCount => Managed.Count(c => c.IsKept);
         /// <summary>Why nothing is cleaned up now. Empty if everything is certain.</summary>
         public string Unsure { get; private set; } = "";
+        /// <summary>When the list was made. Then nothing was cleaned up either.</summary>
+        public bool IsGameRunning { get; private set; }
 
         public SaveList(Game game) { this.game = game; }
 
@@ -206,6 +208,7 @@ namespace P2Launcher
         /// <summary>Reads everything, and first copies the games in the slots that have no copy yet.</summary>
         public void Load()
         {
+            IsGameRunning = game.IsRunning();
             LoadCopies();
             for (int slot = 0; slot < SlotCount; slot++)
             {
@@ -237,7 +240,9 @@ namespace P2Launcher
             string faults = string.Join(" and ", Enumerable.Range(0, SlotCount).Where(i => SlotFaults[i] != "").Select(i => (i + 1).ToString()));
             if (faults != "")
                 Unsure = "slot " + faults + " cannot be read as a complete saved game";
-            DropOldest();
+            // Only the running game knows of a slot it saved over when it could not write a note. So until it is closed nothing goes.
+            if (!(IsGameRunning |= game.IsRunning()))
+                DropOldest();
             foreach (SavedGame copy in Copies)
                 copy.InSlots.AddRange(Slots.Where(s => s != null && s.Id == copy.Id).Select(s => s.Slot));
         }
@@ -310,9 +315,16 @@ namespace P2Launcher
 
         void Sort() => Copies.Sort((a, b) => a.Time != b.Time ? b.Time.CompareTo(a.Time) : a.Stamp != b.Stamp ? b.Stamp.CompareTo(a.Stamp) : string.CompareOrdinal(b.Path, a.Path));
 
+        /// <summary>The whole text of a note. The patch has the same, see Mod_Saves.cpp.</summary>
+        static byte[] NoteOf(int slot) => Encoding.ASCII.GetBytes(NoteStart + "\r\nSlot " + slot + " was saved over while it could not be read or copied.\r\nThe oldest backup may be its only good one, so no backup is cleaned up while this file is here.\r\n");
+
         static bool IsNote(byte[] data) => Encoding.ASCII.GetString(data, 0, Math.Min(data.Length, NoteStart.Length)) == NoteStart;
 
-        /// <summary>A note that the patch had to write beside the slots goes to the copies, where it is shown and can be deleted.</summary>
+        /// <summary>
+        /// A note that the patch had to write beside the slots goes to the copies, where it is shown and can be deleted. Not while the
+        /// game runs, which does that itself. Only the note of that slot, to the byte: another file with its name is the player's. What
+        /// begins like a note but is none stays where it is, and nothing is cleaned up.
+        /// </summary>
         void MoveNotes()
         {
             for (int slot = 1; slot <= SlotCount; slot++)
@@ -323,6 +335,14 @@ namespace P2Launcher
                     byte[] data = ReadFile(path);
                     if (data == null)
                         continue;
+                    bool isNote = data.SequenceEqual(NoteOf(slot));
+                    if (!isNote && !data.Take(NoteStart.Length).SequenceEqual(NoteOf(slot).Take(Math.Min(data.Length, NoteStart.Length))))
+                        continue;
+                    if (!isNote || game.IsRunning())
+                    {
+                        Unsure = "there is a note about slot " + slot + " (" + System.IO.Path.GetFileName(path) + ")" + (isNote ? "" : ", which is not whole");
+                        continue;
+                    }
                     Directory.CreateDirectory(Folder);
                     KeepDamaged(data, File.GetLastWriteTime(path));
                     using (SameFile file = SameFile.Hold(path, IdOf(data)))
@@ -410,6 +430,9 @@ namespace P2Launcher
             for (int i = 0; i + 1 < free.Count && left > MaxCopies; i++)
                 try
                 {
+                    // Asked again each time: reading many copies takes a while, and the game can be started meanwhile.
+                    if (IsGameRunning = game.IsRunning())
+                        return;
                     if (!DeleteSame(free[i].Path, free[i].Id))
                         continue;
                     Copies.Remove(free[i]);

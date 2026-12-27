@@ -18,8 +18,9 @@
 // only good copy is the oldest one here. If such a slot is saved over, what was in it is kept as "...-damaged.iff", and until
 // the player deletes that file nothing goes either. If there is nothing to keep, because the slot has no bytes or cannot be
 // read, a note with such a name takes its place. If the folder cannot be written to, the note goes beside the slots, as
-// p2_dark_en_protect_1.txt, and is moved when that is possible. If that fails too, nothing goes until the game is closed, and
-// the player is told.
+// p2_dark_en_protect_1.txt, and is moved when that is possible. If that fails too, nothing goes until the game is closed, the
+// player is told, and the note is tried again every few seconds. The launcher deletes and moves nothing while the game runs, as
+// it cannot know of such a slot. Another file with the name of a note is the player's: only the exact text of a note is one.
 //
 // The folder can become large while nothing goes. So only the names of the copies are kept in memory. What is in them is read
 // piece by piece when it matters: to find the copy of a slot, and before anything is deleted.
@@ -118,6 +119,11 @@ private:
 
 // Slots that were or are about to be saved over without a note of what was in them. Remembered until there is one.
 static bool is_note_owed[SAVE_SLOTS];
+#define NOTE_AGAIN 5000     // ms
+// The game saves on its own thread, and a note is tried again on another one.
+static SRWLOCK notes_lock = SRWLOCK_INIT;
+static bool is_warning_due = false;
+enum class NOTE { none, ours, unsure, foreign };
 
 
 // The empty game in the slots of a new installation.
@@ -482,28 +488,62 @@ static bool Keep_As_Damaged(const std::wstring& saves, const Bytes& data, const 
 
 
 //____________________________________________________________
+static std::wstring Get_Save_Folder() {
+    const std::wstring data = GetAppDataPath();
+    return data.empty() ? GetAppPath() : data;
+}
+
+
+//____________________________________________________________
 static std::wstring Get_Note_Path(const std::wstring& folder, int slot) {
     return folder + L"\\p2_dark_en_protect_" + std::to_wstring(slot + 1) + L".txt";
 }
 
 
+// The launcher has the same text, see Saves.cs.
+//____________________________________________________________
+static Bytes Make_Note(int slot) {
+    const std::string text = "Privateer 2 backup protection\r\nSlot " + std::to_string(slot + 1) + " was saved over while it could not be read or copied.\r\nThe oldest backup may be its only good one, so no backup is cleaned up while this file is here.\r\n";
+    return Bytes(text.begin(), text.end());
+}
+
+
+// What there is beside the slots under the name of a note. "ours" only if it is the note of this slot, to the byte. "unsure" if it
+// cannot be read or begins like one: it stays where it is, and so do all copies. Anything else is a file of the player's.
+//____________________________________________________________
+static NOTE Look_At_Note(const std::wstring& path, int slot, CONTENT& content) {
+    Bytes data;
+    const FOUND result = Read_File(path, data, nullptr);
+    if (result != FOUND::a_file)
+        return result == FOUND::nothing ? NOTE::none : NOTE::unsure;
+    const Bytes note = Make_Note(slot);
+    if (data == note)
+        return Get_Content(data, content) ? NOTE::ours : NOTE::unsure;
+    const size_t line = std::find(note.begin(), note.end(), '\r') - note.begin();
+    return std::equal(data.begin(), data.begin() + min(data.size(), line), note.begin()) ? NOTE::unsure : NOTE::foreign;
+}
+
+
 // Says that a slot was saved over and that its last good copy may be the oldest one. It does not depend on what was in the slot.
-// The launcher knows it by its first line. True if it is on the disk, in one place or the other.
+// True if it is on the disk, in one place or the other. The one beside the slots goes only if it is still what was read.
 //____________________________________________________________
 static bool Write_Note(const std::wstring& folder, int slot) {
     const std::wstring beside = Get_Note_Path(folder, slot);
-    const std::string text = "Privateer 2 backup protection\r\nSlot " + std::to_string(slot + 1) + " was saved over while it could not be read or copied.\r\nThe oldest backup may be its only good one, so no backup is cleaned up while this file is here.\r\n";
-    const Bytes data(text.begin(), text.end());
+    CONTENT content;
+    const NOTE there = Look_At_Note(beside, slot, content);
+    const Bytes data = Make_Note(slot);
     FILETIME time;
     GetSystemTimeAsFileTime(&time);
     if (Keep_As_Damaged(folder + L"\\saves", data, time)) {
-        DeleteFileW(beside.c_str());
+        if (there == NOTE::ours && !Delete_Copy(beside, content))
+            Debug_Info_Error("Saves: the note beside the slots stays, error %d", GetLastError());
         return true;
     }
     const DWORD error = GetLastError();
-    if (GetFileAttributesW(beside.c_str()) != INVALID_FILE_ATTRIBUTES || Write_Copy(beside, data, time))
+    if (there == NOTE::ours || (there == NOTE::none && Write_Copy(beside, data, time)))
         return true;
-    Debug_Info_Error("Saves: slot %d cannot be protected, errors %d and %d", slot + 1, error, GetLastError());
+    if (!is_note_owed[slot])
+        Debug_Info_Error("Saves: slot %d cannot be protected, errors %d and %d", slot + 1, error, GetLastError());
     return false;
 }
 
@@ -518,26 +558,67 @@ static bool Protect_Slot(const std::wstring& folder, int slot, const Bytes& data
 }
 
 
+//____________________________________________________________
+static bool Is_Any_Note_Owed() {
+    return std::find(is_note_owed, is_note_owed + SAVE_SLOTS, true) != is_note_owed + SAVE_SLOTS;
+}
+
+
+static bool Are_Notes_Open(const std::wstring& folder);
+
+// Until there is a note nothing on the disk protects the copies once the game is closed. So it is not left to the next time the
+// player saves. While the game is at its copies this waits for the next time.
+//____________________________________________________________
+static void CALLBACK Try_Notes_Again(void*, BOOLEAN) {
+    if (!TryAcquireSRWLockExclusive(&notes_lock))
+        return;
+    if (Is_Any_Note_Owed()) {
+        try {
+            Are_Notes_Open(Get_Save_Folder());
+        }
+        catch (const std::exception&) {     // the next time
+        }
+        if (!Is_Any_Note_Owed())
+            Debug_Info_Error("Saves: the note could be written now");
+    }
+    ReleaseSRWLockExclusive(&notes_lock);
+}
+
+
 // Notes that are not where the launcher shows them yet. True if anything has to stay because of them.
 //____________________________________________________________
 static bool Are_Notes_Open(const std::wstring& folder) {
     static bool is_told = false;
+    static HANDLE timer = nullptr;      // stays until the game ends
     bool is_open = false, is_failed = false;
     for (int slot = 0; slot < SAVE_SLOTS; slot++) {
-        const DWORD there = GetFileAttributesW(Get_Note_Path(folder, slot).c_str());
-        if (!is_note_owed[slot] && there == INVALID_FILE_ATTRIBUTES && (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND))
+        CONTENT content;
+        const NOTE there = Look_At_Note(Get_Note_Path(folder, slot), slot, content);
+        if (!is_note_owed[slot] && (there == NOTE::none || there == NOTE::foreign))
             continue;
         is_open = true;
-        if (Write_Note(folder, slot))
+        if (!is_note_owed[slot] && there == NOTE::unsure)
+            Debug_Info_Error("Saves: the note about slot %d cannot be read or is not whole, so no copy is cleaned up", slot + 1);
+        else if (Write_Note(folder, slot))
             is_note_owed[slot] = false;
         else
             is_failed = true;
     }
-    if (is_failed && !is_told) {
-        is_told = true;
+    if (is_failed && !timer && !CreateTimerQueueTimer(&timer, nullptr, Try_Notes_Again, nullptr, NOTE_AGAIN, NOTE_AGAIN, WT_EXECUTEDEFAULT))
+        timer = nullptr;
+    if (is_failed && !is_told)
+        is_told = is_warning_due = true;
+    return is_open;
+}
+
+
+// Not while the lock is held: the window's own thread has work to do for a message.
+//____________________________________________________________
+static void Tell_Player() {
+    if (is_warning_due) {
+        is_warning_due = false;
         MessageBoxA(*p_p2_hWinMain, "Privateer 2 cannot write to its folder of saved games, so it cannot protect the backups of a damaged slot.\n\nNo backup is cleaned up until you close the game. Before you start it again, copy the folder \"saves\" to another place.", "Privateer 2", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
     }
-    return is_open;
 }
 
 
@@ -567,13 +648,28 @@ static void Drop_Oldest(const std::wstring& saves, const std::vector<COPY>& copi
 }
 
 
+// The slot is saved over without a copy, as the folder for them cannot be made.
+//____________________________________________________________
+static void Note_Replaced(const std::wstring& folder, int slot) {
+    Bytes data;
+    FILETIME time;
+    if (slot < 0 || slot >= SAVE_SLOTS)
+        return;
+    const SLOT state = Read_Slot(folder.c_str(), slot, data, time);
+    if (state != SLOT::missing && state != SLOT::empty && !Write_Note(folder, slot))
+        is_note_owed[slot] = true;
+}
+
+
 //____________________________________________________________
 void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
     const std::wstring saves = std::wstring(folder) + L"\\saves";
-    if (!Make_Folder(saves))
-        return;
-
+    const bool is_folder = Make_Folder(saves);
     bool is_unsure = Are_Notes_Open(folder);
+    if (!is_folder) {
+        Note_Replaced(folder, replaced);
+        return;
+    }
     std::vector<COPY> copies = Read_Copies(saves, is_unsure);
     std::vector<CONTENT> slots;
     for (int slot = 0; slot < SAVE_SLOTS; slot++) {
@@ -642,13 +738,17 @@ void Saves_Keep_Replaced(const wchar_t* folder, int slot) {
     const std::wstring saves = std::wstring(folder) + L"\\saves";
     Bytes data;
     FILETIME time;
-    if (std::find(is_note_owed, is_note_owed + SAVE_SLOTS, true) != is_note_owed + SAVE_SLOTS)
+    if (Is_Any_Note_Owed())
         Are_Notes_Open(folder);
     if (slot < 0 || slot >= SAVE_SLOTS)
         return;
     const SLOT state = Read_Slot(folder, slot, data, time);
-    if (state == SLOT::missing || state == SLOT::empty || !Make_Folder(saves))
+    if (state == SLOT::missing || state == SLOT::empty)
         return;
+    if (!Make_Folder(saves)) {
+        Note_Replaced(folder, slot);
+        return;
+    }
     if (state == SLOT::unsure) {
         if (!Protect_Slot(folder, slot, data, time))
             is_note_owed[slot] = true;
@@ -658,8 +758,11 @@ void Saves_Keep_Replaced(const wchar_t* folder, int slot) {
     const bool is_known = Get_Content(data, content);
     if (is_known && (Is_Kept_As(saves, content, L"-recovery.iff") || Is_Kept_As(saves, content, L"-keep.iff")))
         return;
-    if (!is_known || !Write_Copy(saves + L"\\" + Make_Name(Next_Stamp({}), Get_Mark(content), L"-recovery"), data, time))
+    if (!is_known || !Write_Copy(saves + L"\\" + Make_Name(Next_Stamp({}), Get_Mark(content), L"-recovery"), data, time)) {
         Debug_Info_Error("Saves: the game in slot %d could not be copied, error %d", slot + 1, GetLastError());
+        if (!Write_Note(folder, slot))
+            is_note_owed[slot] = true;
+    }
 }
 
 
@@ -668,9 +771,9 @@ void Saves_Keep_Replaced(const wchar_t* folder, int slot) {
 static void __cdecl Keep_Copies(int replaced) {
     if (!ConfigReadInt(L"MAIN", L"KEEP_SAVES", CONFIG_MAIN_KEEP_SAVES))
         return;
+    AcquireSRWLockExclusive(&notes_lock);
     try {
-        const std::wstring data = GetAppDataPath();
-        const std::wstring folder = data.empty() ? GetAppPath() : data;
+        const std::wstring folder = Get_Save_Folder();
         if (Is_Recovery_Start())
             Saves_Keep_Replaced(folder.c_str(), replaced);
         else
@@ -682,6 +785,8 @@ static void __cdecl Keep_Copies(int replaced) {
             is_note_owed[replaced] = true;
         Debug_Info_Error("Saves: no copies made: %s", error.what());
     }
+    ReleaseSRWLockExclusive(&notes_lock);
+    Tell_Player();
 }
 
 
