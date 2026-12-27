@@ -1692,6 +1692,22 @@ static bool JoyConfig_Preset_Set() {
 }
 
 
+//No memory while something is saved is a failure like any other. Windows would not survive the exception.
+//_______________________________
+template<typename SAVE>
+static bool Is_Saved(SAVE save) {
+	const PROFILE_TYPE type = current_pro_type;
+	try {
+		return save();
+	}
+	catch (const std::bad_alloc&) {
+		current_pro_type = type;
+		Debug_Info_Error("Controls: no memory to save");
+		return false;
+	}
+}
+
+
 //____________________________________________________________________________________________________
 static INT_PTR CALLBACK DialogProc_SaveAsPreset(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
@@ -1794,8 +1810,8 @@ static INT_PTR CALLBACK DialogProc_SaveAsPreset(HWND hwndDlg, UINT uMsg, WPARAM 
 			}
 			FindClose(hFind);
 
-			if(save_ok == IDYES)
-				p_joy_selected->Profile_Save(file_path.c_str());
+			if(save_ok == IDYES && !Is_Saved([&] { return p_joy_selected->Profile_Save(file_path.c_str()) != FALSE; }))
+				MessageBoxW(hwndDlg, L"The preset could not be saved. If there was one with this name, it is as before.", L"Privateer 2", MB_OK | MB_ICONWARNING);
 
 			DestroyWindow(hwndDlg);
 			return TRUE;
@@ -5178,15 +5194,18 @@ static INT_PTR CALLBACK DialogProc_Config_Control(HWND hwndDlg, UINT uMsg, WPARA
 	case WM_COMMAND:
 		switch (LOWORD(wParam)) {
 		case IDOK: {
-			is_all_saved = true;
+			is_all_saved = Is_Saved(ConfigWrite_InGame_Begin);
 			if (controller_enhancements_enabled)
-				is_all_saved = Joysticks.Save() != FALSE;
+				is_all_saved &= Is_Saved([] { return Joysticks.Save() != FALSE; });
 			else
-				Legacy_Joystick.Save();
-			Mouse.Save();
-			if (!Keys_Save())
-				is_all_saved = false;
+				is_all_saved &= Is_Saved([] { Legacy_Joystick.Save(); return true; });	//ConfigWrite_InGame_End says if it failed.
+			is_all_saved &= Is_Saved([] { Mouse.Save(); return true; });
+			is_all_saved &= Is_Saved([] { return Keys_Save() != FALSE; });
 			Set_Midi_Device_ID(midi_device_id_temp);
+			is_all_saved &= Is_Saved(ConfigWrite_InGame_End);
+			//The launcher says it itself, see JoyConfig_Only.
+			if (!is_all_saved && !is_config_only)
+				MessageBoxW(hwndDlg, L"Not all of your controls could be saved. The files that could not be written are as before. Your changes work until you close the game. To try again, open this window again and press OK.", L"Privateer 2", MB_OK | MB_ICONWARNING);
 			//EnableWindow(hwndParent, TRUE);
 			DestroyWindow(hwndDlg);
 			return FALSE;
@@ -5341,6 +5360,7 @@ int JoyConfig_Only() {
 	QueryPerformanceFrequency(&Frequency);
 	Check_Optional_Enhancements();
 	Keys_Load();
+	Mouse.Setup();	//in the game the first movement of the mouse does it, before this window can open.
 
 	//A hidden window in place of the game's, for the screen to centre itself on.
 	RECT rc{ 0,0,0,0 };

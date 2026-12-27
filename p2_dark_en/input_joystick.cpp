@@ -1463,102 +1463,101 @@ BOOL JOYSTICK::Profile_Save(const wchar_t* file_path) {
 	if (Is_Recovery_Start())//the new assignments work until the game closes, the files stay as they are.
 		return TRUE;
 
-	FILE* fileCache = nullptr;
+	//The old file stays until all of the new one is on the disk.
+	std::vector<BYTE> file_data;
+	auto add = [&file_data](const void* data, size_t size) { file_data.insert(file_data.end(), (const BYTE*)data, (const BYTE*)data + size); };
 	DWORD profile_type = GAME_CODE;
 	DWORD version = JOYSTICK_PROFILE_VERSION;
 	int i_data = 10;
 	DWORD dw_data = 0;
 
-	if (_wfopen_s(&fileCache, file_path, L"wb") == 0) {
+	{
 		PROFILE_TYPE saved_pro_type = current_pro_type;
 		ACTION_AXIS* p_axis = nullptr;
 		AXIS_LIMITS* p_limits = nullptr;
 		ACTION_KEY* p_key = nullptr;
 		ACTION_SWITCH* p_switch = nullptr;
 
-		fwrite(&version, sizeof(DWORD), 1, fileCache);
-		fwrite(&profile_type, sizeof(DWORD), 1, fileCache);
+		add(&version, sizeof(DWORD));
+		add(&profile_type, sizeof(DWORD));
 		//data = NonRoamableId.size();
 		//fwrite(&data, sizeof(DWORD), 1, fileCache);
 		//fwrite(NonRoamableId.c_str(), sizeof(wchar_t), NonRoamableId.size(), fileCache);
 		dw_data = 0;
 		if (enabled)
 			dw_data |= 1;
-		fwrite(&dw_data, sizeof(DWORD), 1, fileCache);
+		add(&dw_data, sizeof(DWORD));
 
-		fwrite(&num_axes, sizeof(num_axes), 1, fileCache);
+		add(&num_axes, sizeof(num_axes));
 
 		for (int i = 0; i < num_axes; i++) {
 			p_axis = Get_Action_Axis(i);
 			if (!p_axis) {
 				Debug_Info_Error("JOYSTICK::Profile_Save() FAILED!: p_axis %d = null", i);
-				fclose(fileCache);
 				current_pro_type = saved_pro_type;
 				return FALSE;
 			}
 			p_limits = p_axis->Get_Axis_Limits();
-			fwrite(&p_limits->min, sizeof(p_limits->min), 1, fileCache);
-			fwrite(&p_limits->max, sizeof(p_limits->max), 1, fileCache);
-			fwrite(&p_limits->span, sizeof(p_limits->span), 1, fileCache);
-			fwrite(&p_limits->centre, sizeof(p_limits->centre), 1, fileCache);
+			add(&p_limits->min, sizeof(p_limits->min));
+			add(&p_limits->max, sizeof(p_limits->max));
+			add(&p_limits->span, sizeof(p_limits->span));
+			add(&p_limits->centre, sizeof(p_limits->centre));
 
-			fwrite(&p_limits->centre_min, sizeof(p_limits->centre_min), 1, fileCache);
-			fwrite(&p_limits->centre_max, sizeof(p_limits->centre_max), 1, fileCache);
-			fwrite(&p_limits->centre_span, sizeof(p_limits->centre_span), 1, fileCache);
+			add(&p_limits->centre_min, sizeof(p_limits->centre_min));
+			add(&p_limits->centre_max, sizeof(p_limits->centre_max));
+			add(&p_limits->centre_span, sizeof(p_limits->centre_span));
 
-			fwrite(&p_limits->dead_zone, sizeof(p_limits->dead_zone), 1, fileCache);//added version 4
+			add(&p_limits->dead_zone, sizeof(p_limits->dead_zone));//added version 4
 
 			for (int jpro_num = 0; jpro_num < NUM_JOY_PROFILES; jpro_num++) {
 				current_pro_type = static_cast<PROFILE_TYPE>(jpro_num);
 				i_data = static_cast<int>(p_axis->Get_Axis_As());
-				fwrite(&i_data, sizeof(i_data), 1, fileCache);
+				add(&i_data, sizeof(i_data));
 
 				i_data = p_axis->Is_Axis_Reversed();
-				fwrite(&i_data, sizeof(i_data), 1, fileCache);
+				add(&i_data, sizeof(i_data));
 
 				i_data = static_cast<int>(p_axis->Get_Button_Action_Min());
-				fwrite(&i_data, sizeof(i_data), 1, fileCache);
+				add(&i_data, sizeof(i_data));
 
 				i_data = static_cast<int>(p_axis->Get_Button_Action_Max());
-				fwrite(&i_data, sizeof(i_data), 1, fileCache);
+				add(&i_data, sizeof(i_data));
 			}
 		}
 
-		fwrite(&num_buttons, sizeof(num_buttons), 1, fileCache);
+		add(&num_buttons, sizeof(num_buttons));
 		
 		for (int jpro_num = 0; jpro_num < NUM_JOY_PROFILES; jpro_num++) {
 			current_pro_type = static_cast<PROFILE_TYPE>(jpro_num);
 			for (int i = 0; i < num_buttons; i++) {
 				p_key = Get_Action_Button(i);
 				i_data = static_cast<int>(p_key->GetAction());
-				fwrite(&i_data, sizeof(i_data), 1, fileCache);
+				add(&i_data, sizeof(i_data));
 			}
 		}
-		fwrite(&num_switches, sizeof(num_switches), 1, fileCache);
+		add(&num_switches, sizeof(num_switches));
 		for (int switch_num = 0; switch_num < num_switches; switch_num++) {
 			p_switch = Get_Action_Switch(switch_num);
 			if (!p_switch) {
 				Debug_Info_Error("JOYSTICK::Profile_Save() FAILED!: p_switch %d = null", switch_num);
-				fclose(fileCache);
 				current_pro_type = saved_pro_type;
 				return FALSE;
 			}
 			int num_positions = p_switch->Get_Num_Positions();
-			fwrite(&num_positions, sizeof(num_positions), 1, fileCache);
+			add(&num_positions, sizeof(num_positions));
 			
 			for (int jpro_num = 0; jpro_num < NUM_JOY_PROFILES; jpro_num++) {
 				current_pro_type = static_cast<PROFILE_TYPE>(jpro_num);
 				for (int pos_num = 0; pos_num < num_positions; pos_num++) {
 					i_data = static_cast<int>(p_switch->GetAction(pos_num));
-					fwrite(&i_data, sizeof(i_data), 1, fileCache);
+					add(&i_data, sizeof(i_data));
 				}
 			}
 		}
-		fclose(fileCache);
 		current_pro_type = saved_pro_type;
 	}
-	else {
-		Debug_Info_Error("JOYSTICK::Profile_Save(), _wfopen_s failed: %S", file_path);
+	if (!Write_File_Safely(file_path, file_data.data(), (DWORD)file_data.size())) {
+		Debug_Info_Error("JOYSTICK::Profile_Save(), %S could not be written and is as before, error %u", file_path, GetLastError());
 		return FALSE;
 	}
 	return TRUE;

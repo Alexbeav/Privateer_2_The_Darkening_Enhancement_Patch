@@ -131,6 +131,13 @@ BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, i
 DWORD ConfigReadString(const wchar_t* lpAppName, const wchar_t* lpKeyName, const wchar_t* lpDefault, wchar_t* lpReturnedString, DWORD nSize);
 BOOL ConfigWriteString(const wchar_t* lpAppName, const wchar_t* lpKeyName, const wchar_t* lpString);
 
+// The settings written between these two go into the file together at the end, or none of them if anything fails: then End returns false.
+bool ConfigWrite_InGame_Begin();
+bool ConfigWrite_InGame_End();
+
+// All of the file, on the disk, or the file stays as it is. False says that it stayed, and GetLastError why.
+bool Write_File_Safely(const wchar_t* path, const void* data, DWORD size);
+
 BOOL ConfigReadWinData(const wchar_t* lpAppName, const wchar_t* lpKeyName, WINDOWPLACEMENT* pWinData);
 BOOL ConfigWriteWinData(const wchar_t* lpAppName, const wchar_t* lpKeyName, WINDOWPLACEMENT* pWinData);
 

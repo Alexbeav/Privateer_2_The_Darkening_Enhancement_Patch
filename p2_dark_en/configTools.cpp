@@ -531,6 +531,57 @@ const wchar_t* GetAppDataPath() {
 }
 
 
+// The copy of the in-game settings that is written to between ConfigWrite_InGame_Begin and _End.
+static std::wstring ingame_unfinished;
+static bool is_ingame_failed = false;
+
+
+//________________________________________________________________
+static std::wstring Get_Unfinished_Name(const wchar_t* path) {
+    static LONG number = 0;
+    LARGE_INTEGER count{};
+    QueryPerformanceCounter(&count);
+    wchar_t end[64];
+    swprintf_s(end, L".%lx-%llx-%lx.tmp", GetCurrentProcessId(), count.QuadPart, InterlockedIncrement(&number));
+    return std::wstring(path) + end;
+}
+
+
+// Puts a finished file in the place of the one with that name. If that fails the old one is still there and the new one goes.
+//____________________________________________________________________________
+static bool Replace_File(const std::wstring& unfinished, const wchar_t* path) {
+    if (MoveFileExW(unfinished.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    const DWORD error = GetLastError();
+    DeleteFileW(unfinished.c_str());
+    SetLastError(error);
+    return false;
+}
+
+
+//______________________________________________________________________________
+bool Write_File_Safely(const wchar_t* path, const void* data, DWORD size) {
+    const std::wstring unfinished = Get_Unfinished_Name(path);
+    HANDLE file = CreateFileW(unfinished.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD done = 0, error = 0;
+    SetLastError(ERROR_SUCCESS);
+    bool is_good = WriteFile(file, data, size, &done, nullptr) && done == size && FlushFileBuffers(file);
+    if (!is_good)
+        error = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+    if (!CloseHandle(file) && is_good) {
+        error = GetLastError();
+        is_good = false;
+    }
+    if (is_good)
+        return Replace_File(unfinished, path);
+    DeleteFileW(unfinished.c_str());
+    SetLastError(error);
+    return false;
+}
+
+
 //_______________________________
 static void ConfigCreate_InGame() {
 
@@ -549,6 +600,8 @@ static void ConfigCreate_InGame() {
 
 //___________________________________________
 static const wchar_t* Get_ConfigPath_InGame() {
+    if (!ingame_unfinished.empty())
+        return ingame_unfinished.c_str();
 
     static bool config_path_set = false;
     static wstring wConfigPath;
@@ -773,7 +826,57 @@ BOOL ConfigWriteInt_InGame(const wchar_t* lpAppName, const wchar_t* lpKeyName, i
         return TRUE;
     wchar_t lpString[64]{ 0 };
     swprintf_s(lpString, 64, L"%d", intVal);
-    return WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath_InGame());
+    if (WritePrivateProfileString(lpAppName, lpKeyName, lpString, Get_ConfigPath_InGame()))
+        return TRUE;
+    is_ingame_failed = true;
+    return FALSE;
+}
+
+
+//____________________________________
+bool ConfigWrite_InGame_Begin() {
+    is_ingame_failed = false;
+    if (Is_Recovery_Start())
+        return true;
+    const std::wstring path = Get_ConfigPath_InGame();
+    std::wstring unfinished = Get_Unfinished_Name(path.c_str());
+    WritePrivateProfileString(nullptr, nullptr, nullptr, path.c_str());
+    if (!CopyFileW(path.c_str(), unfinished.c_str(), TRUE) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        Debug_Info_Error("Settings: %S cannot be copied, error %u", path.c_str(), GetLastError());
+        is_ingame_failed = true;
+    }
+    ingame_unfinished = std::move(unfinished);
+    return !is_ingame_failed;
+}
+
+
+//__________________________________
+bool ConfigWrite_InGame_End() {
+    if (ingame_unfinished.empty())
+        return !is_ingame_failed;
+    const std::wstring unfinished = std::move(ingame_unfinished);
+    ingame_unfinished.clear();
+    const wchar_t* path = Get_ConfigPath_InGame();
+    WritePrivateProfileString(nullptr, nullptr, nullptr, unfinished.c_str());
+    DWORD error = 0;
+    if (!is_ingame_failed) {
+        HANDLE file = CreateFileW(unfinished.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        is_ingame_failed = file == INVALID_HANDLE_VALUE || !FlushFileBuffers(file);
+        error = is_ingame_failed ? GetLastError() : 0;
+        if (file != INVALID_HANDLE_VALUE && !CloseHandle(file) && !is_ingame_failed) {
+            error = GetLastError();
+            is_ingame_failed = true;
+        }
+    }
+    if (!is_ingame_failed && Replace_File(unfinished, path))
+        return true;
+    if (!is_ingame_failed)
+        error = GetLastError();
+    is_ingame_failed = true;
+    SetFileAttributesW(unfinished.c_str(), FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(unfinished.c_str());
+    Debug_Info_Error("Settings: %S could not be written and is as before, error %u", path, error);
+    return false;
 }
 
 

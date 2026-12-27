@@ -231,22 +231,12 @@ BOOL Keys_Save() {
     w_path.append(L"_keys");
     w_path.append(L".dat");
 
-    FILE* fileCache = nullptr;
-    DWORD profile_type = GAME_CODE;
-    DWORD keys_dat_txt = KEYS_DAT_CODE;
-    int i_data = 10;
-    DWORD dw_data = 0;
-
-    if (_wfopen_s(&fileCache, w_path.c_str(), L"wb") == 0 && fileCache) {
-        fwrite(&keys_dat_txt, sizeof(DWORD), 1, fileCache);
-        fwrite(&profile_type, sizeof(DWORD), 1, fileCache);
-        dw_data = keys_file_size;
-        fwrite(&dw_data, sizeof(DWORD), 1, fileCache);
-        fwrite(P2_ACTIONS_KEYS, keys_file_size, 1, fileCache);
-        fclose(fileCache);
-    }
-    else {
-        Debug_Info_Error("Keys_Save(), _wfopen_s failed: %S", w_path.c_str());
+    //The old file stays until all of the new one is on the disk.
+    const DWORD start[3]{ KEYS_DAT_CODE, GAME_CODE, (DWORD)keys_file_size };
+    std::vector<BYTE> data((const BYTE*)start, (const BYTE*)start + sizeof(start));
+    data.insert(data.end(), (const BYTE*)P2_ACTIONS_KEYS, (const BYTE*)P2_ACTIONS_KEYS + keys_file_size);
+    if (!Write_File_Safely(w_path.c_str(), data.data(), (DWORD)data.size())) {
+        Debug_Info_Error("Keys_Save(), %S could not be written and is as before, error %u", w_path.c_str(), GetLastError());
         return FALSE;
     }
     //Debug_Info("Keys_Save(), Save Success: %S", w_path);
@@ -312,8 +302,14 @@ BOOL Keys_Load() {
             return FALSE;
         }
 
-        fread(P2_ACTIONS_KEYS, sizeof(BYTE), keys_file_size, fileCache);
+        std::vector<BYTE> data(keys_file_size);
+        const size_t size = fread(data.data(), sizeof(BYTE), keys_file_size, fileCache);
         fclose(fileCache);
+        if (size != data.size()) {
+            Debug_Info_Error("Keys_Load(), the file is cut short: %S", w_path.c_str());
+            return FALSE;
+        }
+        memcpy(P2_ACTIONS_KEYS, data.data(), size);
     }
     else {
         Debug_Info_Error("Keys_Load(), _wfopen_s failed: %S", w_path.c_str());
