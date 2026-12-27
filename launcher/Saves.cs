@@ -436,7 +436,8 @@ namespace P2Launcher
             SavedGame old = Slots[slot];
             if (old != null && old.Id == now.Id)
                 return;
-            byte[] data = now.Data;
+            // Read before the slot is held: then its file cannot be opened a second time.
+            byte[] data = now.Data, damaged = old != null && SlotFaults[slot] != "" ? old.Data : null;
             string own = OwnFile(slot), unfinished = WriteUnfinished(own, data, now.Time);
             try
             {
@@ -451,8 +452,8 @@ namespace P2Launcher
                         before = CopyOf(old);
                         if (before == null || IdOf(ReadFile(before.Path) ?? new byte[0]) != old.Id)
                             throw new IOException("The game in slot " + (slot + 1) + " could not be copied, so it is left alone.");
-                        if (SlotFaults[slot] != "")
-                            KeepDamaged(old.Data, old.Time);
+                        if (damaged != null)
+                            KeepDamaged(damaged, old.Time);
                         // It leaves its slot now, so of the games in no slot it is the latest.
                         if (!before.IsKept && Managed.Any(c => c.Stamp > before.Stamp))
                             Rename(before, NextStamp(), false);
