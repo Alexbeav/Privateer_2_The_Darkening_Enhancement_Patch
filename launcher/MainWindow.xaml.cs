@@ -397,7 +397,7 @@ namespace P2Launcher
                     Show("Controls");
                     // 0: closed as it should. 3: a file could not be written. See JoyConfig_Only.
                     if (code == 3)
-                        Say("Not all of your controls could be saved. The patch's log in the game's folder says which file could not be written.", true);
+                        Say("Not all of your controls could be saved. What could not be written is as before. The patch's log in the game's folder says which file could not be written.", true);
                     else if (code != 0 || !wasSeen)
                         Say("The controller window could not be opened" + (code != 0 ? " (code " + code + ")" : "") + ". Press Alt+J in the game instead.", true);
                     else
@@ -432,7 +432,7 @@ namespace P2Launcher
                 Page.Children.Add(saves.Slots[slot] != null ? SaveRow(saves.Slots[slot]) : saves.SlotFaults[slot] == "" ? Text("Slot " + (slot + 1) + "   empty", "Muted", 14, 9) :
                     Text("Slot " + (slot + 1) + "   not empty, but no whole saved game: " + saves.SlotFaults[slot].TrimEnd('.') + ". It is left alone. If you have a copy of the game, put that into another slot.", "Warn", 14, 9));
             if (saves.Unsure != "")
-                Page.Children.Add(Text("No copy is cleaned up now, because " + saves.Unsure + ". The oldest copy may be the only good one. Once you have your game back, delete what is called damaged.", "Warn", 14, 4));
+                Page.Children.Add(Text("No copy is cleaned up now, because " + saves.Unsure + ". The oldest copy may be the only good one. Once you have your game back, delete what is called \"Damaged file\" or \"Backup protection\".", "Warn", 14, 4));
             int others = saves.Copies.Count - saves.ManagedCount;
             Heading("Copies: " + saves.ManagedCount + " of " + SaveList.MaxCopies + (saves.KeptCount > 0 ? ", " + saves.KeptCount + " always kept" : ""));
             Page.Children.Add(Text(saves.Copies.Count == 0 ? "None yet." : "The newest first. When there are more than " + SaveList.MaxCopies + ", the oldest goes. These never do: the ones you always keep, games that are in a slot, and the last one that was replaced in a slot." +
@@ -494,7 +494,9 @@ namespace P2Launcher
                 SideContent.Children.Add(Text(fact.Item1, "Muted", 12.5));
                 SideContent.Children.Add(Text(fact.Item2, "Text", 16.5, 9));
             }
-            if (save.Fault != "")
+            if (save.IsNote)
+                SideContent.Children.Add(Text("This is a note, not a saved game. A slot was saved over while it could not be read or copied. The oldest copy may be its only good one, so none is cleaned up. Once you have what you need, delete this note.", "Warn", 13, 8));
+            else if (save.Fault != "")
                 SideContent.Children.Add(Text("This saved game is not complete: " + save.Fault + ". It is kept as it is, but it cannot be put into a slot.", "Warn", 13, 8));
             if (copy == null)
                 return;
@@ -549,7 +551,7 @@ namespace P2Launcher
             if (save.Slot < 0 && (save.InSlots.Count == 0 || !save.IsManaged))
                 button("Delete this copy", () =>
                 {
-                    if (ask("Delete the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back."))
+                    if (ask("Delete " + (save.IsNote ? "this note? The oldest copies can be cleaned up again then." : "the copy of " + save.Name + " from " + Date(save.Time, "d MMM yyyy, HH:mm") + "? It cannot be brought back.")))
                     {
                         if (Try(() => saves.Delete(save)))
                             again("Deleted.");
