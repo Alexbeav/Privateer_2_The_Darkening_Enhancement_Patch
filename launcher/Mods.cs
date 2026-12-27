@@ -446,12 +446,12 @@ namespace P2Launcher
         {
             if (IsUnreadable)
                 throw new IOException("mods.ini cannot be read, so it is not written over. All mods are off until it can be read or is deleted.");
-            string folder = Path.GetDirectoryName(game.ModsIni), next = game.ModsIni + ".new";
+            string folder = Path.GetDirectoryName(game.ModsIni), next = Unfinished(game.ModsIni);
             Directory.CreateDirectory(folder);
             var text = new List<string> { "; One line per mod: file name=1 is on, =0 is off. Lower in the list wins.", "[mods]" };
             text.AddRange(Mods.Select(m => m.FileName + "=" + (m.IsOn ? "1" : "0")));
             // Written in full first, so that a crash or a full disk leaves the old list.
-            using (var file = new FileStream(next, FileMode.Create, FileAccess.Write))
+            using (var file = new FileStream(next, FileMode.CreateNew, FileAccess.Write))
             {
                 byte[] data = new UTF8Encoding(false).GetBytes(string.Join("\r\n", text) + "\r\n");
                 file.Write(data, 0, data.Length);
@@ -459,6 +459,9 @@ namespace P2Launcher
             }
             PutInPlace(next, game.ModsIni);
         }
+
+        /// <summary>A name that no other file has, so whatever is written there and deleted again is ours.</summary>
+        static string Unfinished(string path) => path + "." + Guid.NewGuid().ToString("N") + ".new";
 
         static void PutInPlace(string from, string to)
         {
@@ -493,13 +496,13 @@ namespace P2Launcher
             if (IsUnreadable)
                 Save();     // says why not
             Directory.CreateDirectory(game.ModsFolder);
-            string target = Path.Combine(game.ModsFolder, Path.GetFileName(path)), next = target + ".new";
+            string target = Path.Combine(game.ModsFolder, Path.GetFileName(path)), next = Unfinished(target);
             bool isThere = Path.GetFullPath(path).Equals(Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase);
             if (!isThere)
             {
                 if (new FileInfo(path).Length > MaxFile)
                     throw new IOException("The file is too large.");
-                File.Copy(path, next, true);
+                File.Copy(path, next, false);
                 File.SetAttributes(next, FileAttributes.Normal);
             }
             // The copy is what is checked, as that is what will be used.
