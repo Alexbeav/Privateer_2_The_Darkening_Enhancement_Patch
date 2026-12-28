@@ -279,27 +279,37 @@ namespace P2Launcher
             if (data == null)
                 return false;
             Match match = Regex.Match(Encoding.ASCII.GetString(data), LastSeen + @"([0-9a-f]{64}:[0-9]+)\r\n\z", RegexOptions.CultureInvariant);
-            if (match.Success)
+            if (match.Success && data.SequenceEqual(Encoding.ASCII.GetBytes(MarkOf(slot, match.Groups[1].Value))))
                 id = match.Groups[1].Value;
             return true;
         }
 
-        void WriteMark(int slot, string id)
+        void WriteMark(int slot, string id, string previous)
         {
             Directory.CreateDirectory(Folder);
-            string path = MarkFile(slot), start = MarkOf(slot, "").Substring(0, 30);
-            byte[] old = ReadFile(path), data = Encoding.ASCII.GetBytes(MarkOf(slot, id));
-            if (old != null && !Encoding.ASCII.GetString(old).StartsWith(start, StringComparison.Ordinal))
-                throw new IOException(System.IO.Path.GetFileName(path) + " is another file.");
-            if (old == null)
+            string path = MarkFile(slot);
+            byte[] data = Encoding.ASCII.GetBytes(MarkOf(slot, id));
+            if (previous == null)
             {
                 Write(path, data, DateTime.Now);
                 return;
             }
+            // Build 58's entire marker ends just before the LastSeen line.
+            string expected = MarkOf(slot, previous);
+            if (previous == "")
+                expected = expected.Substring(0, expected.Length - LastSeen.Length - 2);
+            byte[] old = Encoding.ASCII.GetBytes(expected);
+            if (!old.SequenceEqual(ReadFile(path) ?? new byte[0]))
+                throw new IOException(System.IO.Path.GetFileName(path) + " is another file.");
             string unfinished = WriteUnfinished(path, data, DateTime.Now);
             try
             {
-                File.Replace(unfinished, path, null);
+                // Verify the actual displaced file too. Keep unexpected bytes even if
+                // the name changed hands between the read and the atomic replacement.
+                string aside = unfinished + ".previous";
+                File.Replace(unfinished, path, aside);
+                if (!DeleteSame(aside, IdOf(old)))
+                    throw new IOException("The slot marker changed. Its previous contents are in " + aside);
             }
             finally
             {
@@ -361,6 +371,8 @@ namespace P2Launcher
                     marks[slot] = LoadSlot(slot);
                 if (!IsGameRunning && turn != null)
                     CheckMarks(marks);
+                else if (IsFolderApart)
+                    RecordFirstUse(marks);
                 string numbers(Func<int, bool> which) => string.Join(" and ", Enumerable.Range(0, SlotCount).Where(which).Select(i => (i + 1).ToString()));
                 string gone = numbers(i => SlotStates[i] == SlotState.Missing), faults = numbers(i => SlotFaults[i] != "" && SlotStates[i] != SlotState.Missing);
                 if (gone + faults != "" && !isOwed.Contains(true))
@@ -427,6 +439,28 @@ namespace P2Launcher
             return mark;
         }
 
+        // Even while a game has the turn, don't forget a user file we actually saw. Create only:
+        // never update another writer's record or prune until we have the turn and the game is closed.
+        void RecordFirstUse(string[] marks)
+        {
+            for (int slot = 0; slot < SlotCount; slot++)
+            {
+                SlotView view = Views[slot];
+                if (marks[slot] != null || view.Path != OwnFile(slot) ||
+                    (view.State != SlotState.Game && view.State != SlotState.Empty))
+                    continue;
+                try
+                {
+                    Directory.CreateDirectory(Folder);
+                    Write(MarkFile(slot), Encoding.ASCII.GetBytes(MarkOf(slot, view.Id)), DateTime.Now);
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                {
+                    Protect(slot, null);
+                }
+            }
+        }
+
         /// <summary>
         /// Compares every slot with its mark. If another game is in it now, and the one from before was not put aside when it was replaced,
         /// something else changed the slot: the copy of that one counts as replaced now, as if it had been saved over. If more than one
@@ -435,7 +469,9 @@ namespace P2Launcher
         /// </summary>
         void CheckMarks(string[] marks)
         {
-            var gone = new List<int>();
+            // Count distinct displaced games from one snapshot. The newest one is also at
+            // risk if another is promoted. Changing stamps during discovery made order matter.
+            var gone = new Dictionary<string, int>();
             for (int slot = 0; slot < SlotCount; slot++)
             {
                 SlotView now = Views[slot];
@@ -443,13 +479,30 @@ namespace P2Launcher
                     continue;
                 try
                 {
-                    if (!string.IsNullOrEmpty(marks[slot]) && PutAside(marks[slot]))
-                        gone.Add(slot);
+                    string id = marks[slot];
+                    if (!string.IsNullOrEmpty(id) && !gone.ContainsKey(id) && Displaced(id) != null)
+                        gone.Add(id, slot);
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Protect(slot, null); }
             }
             if (gone.Count > 1 && ManagedCount > MaxCopies)
-                gone.ForEach(slot => Protect(slot, null));
+            {
+                foreach (int slot in gone.Values)
+                    Protect(slot, null);
+            }
+            else
+            {
+                foreach (var item in gone)
+                {
+                    try
+                    {
+                        SavedGame copy = Displaced(item.Key);
+                        if (copy != null && Managed.Any(c => !c.IsKept && c.Stamp > copy.Stamp && !Slots.Any(s => s != null && s.Id == c.Id)))
+                            Rename(copy, NextStamp(), false);
+                    }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Protect(item.Value, null); }
+                }
+            }
             for (int slot = 0; slot < SlotCount; slot++)
             {
                 SlotView now = Views[slot];
@@ -460,7 +513,7 @@ namespace P2Launcher
                     continue;
                 try
                 {
-                    WriteMark(slot, now.Id);
+                    WriteMark(slot, now.Id, marks[slot]);
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
@@ -471,17 +524,11 @@ namespace P2Launcher
             }
         }
 
-        /// <summary>The copy of a game that is gone from its slot becomes the latest of those in no slot. False if it is that already, or needs no protection.</summary>
-        bool PutAside(string id)
+        SavedGame Displaced(string id)
         {
             if (Slots.Any(s => s != null && s.Id == id) || Copies.Any(c => c.Id == id && (c.IsKept || c.Path.EndsWith("-recovery.iff", StringComparison.OrdinalIgnoreCase))))
-                return false;
-            List<SavedGame> free = Managed.Where(c => !c.IsKept && !Slots.Any(s => s != null && s.Id == c.Id)).ToList();
-            SavedGame copy = free.Where(c => c.Id == id).OrderByDescending(c => c.Stamp).FirstOrDefault();
-            if (copy == null || free.All(c => c.Stamp <= copy.Stamp))
-                return false;
-            Rename(copy, NextStamp(), false);
-            return true;
+                return null;
+            return Managed.Where(c => c.Id == id).OrderByDescending(c => c.Stamp).FirstOrDefault();
         }
 
         /// <summary>The managed copy of a game. Only that one counts as a copy.</summary>

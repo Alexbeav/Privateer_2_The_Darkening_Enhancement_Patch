@@ -406,7 +406,9 @@ static ULONGLONG Next_Stamp(const std::vector<COPY>& copies) {
 // Written under a name nobody else has, read again, and only then given its own. Never over another file, except where the caller has
 // looked at that one: the old one is there until the new one is.
 //____________________________________________________________
-static bool Write_Copy(const std::wstring& path, const Bytes& data, const FILETIME& time, bool is_replacing = false) {
+static bool Delete_Copy(const std::wstring& path, const CONTENT& expected);
+
+static bool Write_Copy(const std::wstring& path, const Bytes& data, const FILETIME& time, const CONTENT* previous = nullptr) {
     static LONG number = 0;
     std::wstring unfinished;
     DWORD error = 0;
@@ -436,7 +438,14 @@ static bool Write_Copy(const std::wstring& path, const Bytes& data, const FILETI
             const OPEN_FILE file(CreateFileW(unfinished.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
             is_written = file.handle != INVALID_HANDLE_VALUE && Get_Content(data, wanted) && Get_Content(file.handle, there) && there == wanted;
         }
-        if (is_written && (is_replacing ? MoveFileExW(unfinished.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) : MoveFileW(unfinished.c_str(), path.c_str())))
+        if (is_written && previous) {
+            // Only marker updates replace a name. Keep the actual displaced file
+            // unless the handle we delete still has the bytes seen in the scan.
+            const std::wstring aside = unfinished + L".previous";
+            if (ReplaceFileW(path.c_str(), unfinished.c_str(), aside.c_str(), 0, nullptr, nullptr))
+                return Delete_Copy(aside, *previous);
+        }
+        else if (is_written && MoveFileW(unfinished.c_str(), path.c_str()))
             return true;
         error = GetLastError();
     }
@@ -534,7 +543,8 @@ static std::wstring Get_Mark_Path(const std::wstring& folder, int slot) {
 // The launcher makes the same text, see Saves.cs.
 //____________________________________________________________
 static std::string Make_Mark(int slot, const std::string& last) {
-    return "Privateer 2: slot " + std::to_string(slot + 1) + " has a file of its own in the folder above this one.\r\nIf that file is missing, no backup is cleaned up while this one is here. Delete this one if the slot needs no file of its own any more.\r\n" LAST_SEEN + last + "\r\n";
+    return "Privateer 2: slot " + std::to_string(slot + 1) + " has a file of its own in the folder above this one.\r\nIf that file is missing, no backup is cleaned up while this one is here. Delete this one if the slot needs no file of its own any more.\r\n" +
+        (last.empty() ? std::string() : LAST_SEEN + last + "\r\n");
 }
 
 
@@ -549,7 +559,7 @@ static SEEN Read_Seen(const std::wstring& folder, int slot) {
     const size_t at = text.rfind(LAST_SEEN), end = text.size() - min(text.size(), 2u);
     if (at != std::string::npos && !text.compare(end, 2, "\r\n")) {
         seen.last = text.substr(at + strlen(LAST_SEEN), end - at - strlen(LAST_SEEN));
-        if (seen.last.size() < 66 || seen.last[64] != ':' || seen.last.find_first_not_of("0123456789abcdef") != 64 || seen.last.find_first_not_of("0123456789", 65) != std::string::npos)
+        if (seen.last.size() < 66 || seen.last[64] != ':' || seen.last.find_first_not_of("0123456789abcdef") != 64 || seen.last.find_first_not_of("0123456789", 65) != std::string::npos || text != Make_Mark(slot, seen.last))
             seen.last.clear();
     }
     return seen;
@@ -561,12 +571,14 @@ static bool Write_Seen(const std::wstring& folder, int slot, const SEEN& seen, c
     const std::string text = Make_Mark(slot, last);
     FILETIME time;
     GetSystemTimeAsFileTime(&time);
-    // Another file with this name is not replaced.
-    if (seen.result == FOUND::unknown || (seen.result == FOUND::a_file && (seen.text.size() < 30 || !std::equal(seen.text.begin(), seen.text.begin() + 30, text.begin())))) {
+    // Empty last denotes the complete build 58 format. A prefix is never enough.
+    CONTENT previous{};
+    if (seen.result == FOUND::unknown || (seen.result == FOUND::a_file &&
+        (std::string(seen.text.begin(), seen.text.end()) != Make_Mark(slot, seen.last) || !Get_Content(seen.text, previous)))) {
         SetLastError(ERROR_FILE_EXISTS);
         return false;
     }
-    return Write_Copy(Get_Mark_Path(folder, slot), Bytes(text.begin(), text.end()), time, seen.result == FOUND::a_file);
+    return Write_Copy(Get_Mark_Path(folder, slot), Bytes(text.begin(), text.end()), time, seen.result == FOUND::a_file ? &previous : nullptr);
 }
 
 
@@ -793,16 +805,14 @@ static void Note_Replaced(const std::wstring& folder, int slot) {
 }
 
 
-// A game is gone from its slot: its copy gets a new time, as if it had been saved over, so of the games in no slot it is the latest.
-// "nothing" if that is so already, as after every saving in the game, or if its copy never goes. "unknown" if it cannot be done.
+// Find every displaced game before changing any timestamp. Even the current
+// newest free copy is at risk if another displaced game becomes newer.
 //____________________________________________________________
-static FOUND Put_Aside(const std::wstring& saves, std::vector<COPY>& copies, const std::vector<CONTENT>& slots, const std::string& id) {
+static FOUND Displaced(const std::wstring& saves, std::vector<COPY>& copies, const std::vector<CONTENT>& slots, const std::string& id, COPY*& copy, CONTENT& content) {
     const auto is_in_slot = [&slots](const std::wstring& mark) { return std::any_of(slots.begin(), slots.end(), [&mark](const CONTENT& c) { return Get_Mark(c) == mark; }); };
     const std::wstring mark(id.begin(), id.begin() + 16);
     if (is_in_slot(mark))
         return FOUND::nothing;
-    COPY* copy = nullptr;
-    CONTENT content{};
     for (COPY& one : copies) {
         CONTENT other;
         if (one.mark != mark)
@@ -819,17 +829,23 @@ static FOUND Put_Aside(const std::wstring& saves, std::vector<COPY>& copies, con
             content = other;
         }
     }
-    if (!copy || Is_Kept_As(saves, content, L"-recovery.iff") || std::none_of(copies.begin(), copies.end(), [&](const COPY& c) { return !c.is_kept && c.stamp > copy->stamp && !is_in_slot(c.mark); }))
-        return FOUND::nothing;
+    return !copy || Is_Kept_As(saves, content, L"-recovery.iff") ? FOUND::nothing : FOUND::a_file;
+}
+
+static bool Put_Aside(const std::wstring& saves, const std::vector<COPY>& copies, const std::vector<CONTENT>& slots, COPY* copy, const CONTENT& content) {
+    if (std::none_of(copies.begin(), copies.end(), [&](const COPY& c) {
+        return !c.is_kept && c.stamp > copy->stamp && std::none_of(slots.begin(), slots.end(), [&](const CONTENT& s) { return Get_Mark(s) == c.mark; });
+    }))
+        return true;
     const ULONGLONG stamp = Next_Stamp(copies);
-    const std::wstring name = Make_Name(stamp, mark, L"");
+    const std::wstring name = Make_Name(stamp, copy->mark, L"");
     if (name.empty() || !Rename_Copy(saves + L"\\" + copy->name, saves + L"\\" + name, content)) {
         Debug_Info_Error("Saves: the copy of a game that is gone from its slot could not be renamed, error %d", GetLastError());
-        return FOUND::unknown;
+        return false;
     }
     copy->name = name;
     copy->stamp = stamp;
-    return FOUND::a_file;
+    return true;
 }
 
 
@@ -922,16 +938,19 @@ void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
     }
     // Did a game leave its slot without having been saved over? More than one at once may be more than there is room for.
     std::vector<int> gone;
+    COPY* displaced[SAVE_SLOTS]{};
+    CONTENT old[SAVE_SLOTS]{};
     for (int slot = 0; slot < SAVE_SLOTS; slot++)
         if (!ids[slot].empty() && !seen[slot].last.empty() && seen[slot].last != ids[slot]) {
-            const FOUND result = Put_Aside(saves, copies, slots, seen[slot].last);
-            if (result == FOUND::a_file)
+            const FOUND result = Displaced(saves, copies, slots, seen[slot].last, displaced[slot], old[slot]);
+            if (result == FOUND::a_file && std::none_of(gone.begin(), gone.end(), [&](int i) { return old[i] == old[slot]; }))
                 gone.push_back(slot);
             else if (result == FOUND::unknown)
                 protect(slot, Write_Note(folder, slot));
         }
-    if (gone.size() > 1 && copies.size() > SAVES_MAX)
-        for (const int slot : gone)
+    const bool group = gone.size() > 1 && copies.size() > SAVES_MAX;
+    for (const int slot : gone)
+        if (group || !Put_Aside(saves, copies, slots, displaced[slot], old[slot]))
             protect(slot, Write_Note(folder, slot));
     // Only now, when all of that is on the disk.
     for (int slot = 0; slot < SAVE_SLOTS; slot++)
