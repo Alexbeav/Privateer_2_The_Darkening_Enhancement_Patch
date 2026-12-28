@@ -456,6 +456,13 @@ namespace P2Launcher
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
+                    // The running game can win the create. Only its exact observation counts.
+                    try
+                    {
+                        if (ReadMark(slot, out string current) && current == view.Id)
+                            continue;
+                    }
+                    catch (Exception retry) when (retry is IOException || retry is UnauthorizedAccessException) { }
                     Protect(slot, null);
                 }
             }

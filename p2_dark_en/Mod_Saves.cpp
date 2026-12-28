@@ -578,7 +578,10 @@ static bool Write_Seen(const std::wstring& folder, int slot, const SEEN& seen, c
         SetLastError(ERROR_FILE_EXISTS);
         return false;
     }
-    return Write_Copy(Get_Mark_Path(folder, slot), Bytes(text.begin(), text.end()), time, seen.result == FOUND::a_file ? &previous : nullptr);
+    if (Write_Copy(Get_Mark_Path(folder, slot), Bytes(text.begin(), text.end()), time, seen.result == FOUND::a_file ? &previous : nullptr))
+        return true;
+    // A concurrent first view in the launcher may already have created this exact marker.
+    return seen.result == FOUND::nothing && Read_Seen(folder, slot).last == last;
 }
 
 
