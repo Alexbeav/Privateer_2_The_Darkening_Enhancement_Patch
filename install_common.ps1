@@ -63,7 +63,12 @@ function Set-GameFile([string]$Folder, [string]$Name, [byte[]]$Bytes, [string]$W
         else { [IO.File]::Replace($new, $path, $out) }
     }
     catch {
-        if ([IO.File]::Exists($out) -and -not [IO.File]::Exists($path)) { [IO.File]::Move($out, $path) }
+        if ([IO.File]::Exists($out) -and -not [IO.File]::Exists($path)) {
+            # A partial exchange changed the destination. Recovery must revisit it if this immediate repair fails.
+            if ($null -ne $Applied) { $Applied.Add($Name) }
+            [IO.File]::Move($out, $path)
+            if ($null -ne $Applied) { [void]$Applied.Remove($Name) }
+        }
         Remove-Own $new $Wanted
         throw
     }
@@ -92,6 +97,9 @@ function Set-GameFiles([string]$Folder, [string[]]$Names, [hashtable]$Files, [ha
         $why = $_
         foreach ($name in $changed) { try { $Report.Aside += @(Set-GameFile $Folder $name $old[$name] $was[$name] $Sums[$name] $Work -Aside) } catch { $Report.Bad += $name } }
         foreach ($name in $Names) { try { if ($Report.Bad -notcontains $name -and (Get-Sum (Join-Path $Folder $name)) -ne $was[$name]) { if ($changed -contains $name) { $Report.Bad += $name } else { $Report.Left += $name } } } catch { $Report.Bad += $name } }
+        # If reading the displaced file failed, it may still be here even though recovery succeeded.
+        try { $Report.Aside = @([IO.Directory]::GetFiles($Work)) }
+        catch { $Report.Aside += (Join-Path $Work '*') }
         throw $why
     }
 }

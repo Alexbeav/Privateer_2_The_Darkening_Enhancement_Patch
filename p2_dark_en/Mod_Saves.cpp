@@ -837,7 +837,7 @@ static FOUND Displaced(const std::wstring& saves, std::vector<COPY>& copies, con
 
 static bool Put_Aside(const std::wstring& saves, const std::vector<COPY>& copies, const std::vector<CONTENT>& slots, COPY* copy, const CONTENT& content) {
     if (std::none_of(copies.begin(), copies.end(), [&](const COPY& c) {
-        return !c.is_kept && c.stamp > copy->stamp && std::none_of(slots.begin(), slots.end(), [&](const CONTENT& s) { return Get_Mark(s) == c.mark; });
+        return &c != copy && !c.is_kept && c.stamp >= copy->stamp && std::none_of(slots.begin(), slots.end(), [&](const CONTENT& s) { return Get_Mark(s) == c.mark; });
     }))
         return true;
     const ULONGLONG stamp = Next_Stamp(copies);
@@ -952,8 +952,12 @@ void Saves_Keep_Copies(const wchar_t* folder, int replaced) {
                 protect(slot, Write_Note(folder, slot));
         }
     const bool group = gone.size() > 1 && copies.size() > SAVES_MAX;
+    if (group)
+        for (const int slot : gone)
+            protect(slot, Write_Note(folder, slot));
+    // Keep the new replacement order even after the player clears the notes.
     for (const int slot : gone)
-        if (group || !Put_Aside(saves, copies, slots, displaced[slot], old[slot]))
+        if (!Put_Aside(saves, copies, slots, displaced[slot], old[slot]) && !group)
             protect(slot, Write_Note(folder, slot));
     // Only now, when all of that is on the disk.
     for (int slot = 0; slot < SAVE_SLOTS; slot++)

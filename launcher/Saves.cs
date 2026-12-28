@@ -371,7 +371,7 @@ namespace P2Launcher
                     marks[slot] = LoadSlot(slot);
                 if (!IsGameRunning && turn != null)
                     CheckMarks(marks);
-                else if (IsFolderApart)
+                else
                     RecordFirstUse(marks);
                 string numbers(Func<int, bool> which) => string.Join(" and ", Enumerable.Range(0, SlotCount).Where(which).Select(i => (i + 1).ToString()));
                 string gone = numbers(i => SlotStates[i] == SlotState.Missing), faults = numbers(i => SlotFaults[i] != "" && SlotStates[i] != SlotState.Missing);
@@ -439,7 +439,7 @@ namespace P2Launcher
             return mark;
         }
 
-        // Even while a game has the turn, don't forget a user file we actually saw. Create only:
+        // Even while a game has the turn, remember a game we actually saw. Create only:
         // never update another writer's record or prune until we have the turn and the game is closed.
         void RecordFirstUse(string[] marks)
         {
@@ -447,7 +447,7 @@ namespace P2Launcher
             {
                 SlotView view = Views[slot];
                 if (marks[slot] != null || view.Path != OwnFile(slot) ||
-                    (view.State != SlotState.Game && view.State != SlotState.Empty))
+                    (view.State != SlotState.Game && !(view.State == SlotState.Empty && IsFolderApart)))
                     continue;
                 try
                 {
@@ -497,18 +497,16 @@ namespace P2Launcher
                 foreach (int slot in gone.Values)
                     Protect(slot, null);
             }
-            else
+            // The notes stop pruning now. The stamps still matter when the player clears the notes.
+            foreach (var item in gone)
             {
-                foreach (var item in gone)
+                try
                 {
-                    try
-                    {
-                        SavedGame copy = Displaced(item.Key);
-                        if (copy != null && Managed.Any(c => !c.IsKept && c.Stamp > copy.Stamp && !Slots.Any(s => s != null && s.Id == c.Id)))
-                            Rename(copy, NextStamp(), false);
-                    }
-                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Protect(item.Value, null); }
+                    SavedGame copy = Displaced(item.Key);
+                    if (copy != null && Managed.Any(c => c != copy && !c.IsKept && c.Stamp >= copy.Stamp && !Slots.Any(s => s != null && s.Id == c.Id)))
+                        Rename(copy, NextStamp(), false);
                 }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Protect(item.Value, null); }
             }
             for (int slot = 0; slot < SlotCount; slot++)
             {

@@ -58,11 +58,12 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
     try { Set-GameFiles $game $names $files $sums $known $work $how }
     catch {
         $why = $_; Remove-Work $work
+        if ($how.Bad -and $how.Aside) { $why = "$why Check files kept in $work ($(@($how.Aside | Split-Path -Leaf) -join ', '))." }
         if ($how.Bad) { throw "Not installed. Recovery is incomplete or could not be verified. Files may be mixed. Check $($how.Bad -join ', '). Keep $keep. Close everything that uses the game's folder, then go back with the second block. $why" }
         $failed = "$game\failed-@NUMBER@-$(Get-Date -Format yyyyMMdd-HHmmss)-$([guid]::NewGuid().ToString('N').Substring(0, 4))"
         try { [IO.Directory]::Move($keep, $failed) }
         catch { $failed = $keep; $why = "$why The recovery folder could not be renamed. Keep $keep and use the second block before retrying." }
-        if ($how.Aside) { $why = "$why Something else had put files there meanwhile. They are kept in $failed\$(Split-Path $work -Leaf): $(@($how.Aside | Split-Path -Leaf) -join ', ')." }
+        if ($how.Aside) { $why = "$why Check the files kept in $failed\$(Split-Path $work -Leaf): $(@($how.Aside | Split-Path -Leaf) -join ', ')." }
         if ($how.Left) { throw "Not installed. The old files are back, but these were changed by something else and stay as they are: $($how.Left -join ', '). Yours from before is in $failed. $why" }
         throw "Not installed, the old files are back: $why"
     }
@@ -103,7 +104,7 @@ Keep the folder "before-@NUMBER@" until the game runs again as you want it. Your
     try { Set-GameFiles $game $names $files $sums $known $work $how }
     catch {
         $why = $_; Remove-Work $work
-        if ($how.Aside) { $why = "$why Something else had put files there meanwhile. They are kept: $($how.Aside -join ', ')." }
+        if ($how.Aside) { $why = "$why Check the files kept during recovery: $($how.Aside -join ', ')." }
         if ($how.Bad) { throw "Recovery is incomplete or could not be verified. Files may be mixed. Check $($how.Bad -join ', '). Keep $keep. Close everything that uses the game's folder and do this again. $why" }
         if ($how.Left) { throw "Not done. These files changed independently and were left alone: $($how.Left -join ', '). Keep $keep. Check those files before retrying. $why" }
         throw "Not done. What this had changed is as it was before again, and $keep is as it was. Close everything that uses the game's folder and do this again. $why"
