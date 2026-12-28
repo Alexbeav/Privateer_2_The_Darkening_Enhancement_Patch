@@ -23,6 +23,29 @@ $commit = "$(Invoke-Tool 'git' 'git' @('-C', $source, 'rev-parse', 'HEAD'))".Tri
 $isChanged = [bool](Invoke-Tool 'git' 'git' @('-C', $source, 'status', '--porcelain'))
 if ($isChanged -and -not $AllowChanges) { throw 'There are changes which are not committed. Commit them, or use -AllowChanges for a test.' }
 
+# A source tree copied without .git can still be checked. The digest is
+# over the binding headers at the reference revision in NOTICE-libvlcpp.txt,
+# with Windows and Unix line endings treated the same way.
+$headers = Join-Path $source '..\libvlcpp\vlcpp'
+$expected = [IO.File]::ReadAllLines("$source\libvlcpp.sha256")
+$matchesReference = @(Get-ChildItem -LiteralPath $headers -File -Filter '*.hpp').Count -eq $expected.Length
+$hash = [Security.Cryptography.SHA256]::Create()
+try {
+    foreach ($line in $expected) {
+        if ($line -cnotmatch '^([0-9a-f]{64})  ([a-zA-Z0-9_]+\.hpp)$') { throw 'Invalid libvlcpp.sha256' }
+        $wanted = $Matches[1]
+        $path = Join-Path $headers $Matches[2]
+        if (-not [IO.File]::Exists($path)) { $matchesReference = $false; break }
+        $bytes = [Text.Encoding]::UTF8.GetBytes([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($path)).Replace("`r`n", "`n"))
+        if ([BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') -ne $wanted) { $matchesReference = $false; break }
+    }
+} finally { $hash.Dispose() }
+if (-not $matchesReference) {
+    if (-not $AllowChanges) { throw 'The libvlcpp headers differ from the pin in NOTICE-libvlcpp.txt. Use -AllowChanges for a test build.' }
+    $isChanged = $true
+    Write-Warning 'Using local changes to libvlcpp in this test build.'
+}
+
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio or its Build Tools were not found.' }
 $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
@@ -67,6 +90,8 @@ $files = [ordered]@{
     'WAIL32.dll'                = "$work\WAIL32\WAIL32.dll"
     'p2_dark_en_readme.md'      = "$source\README.md"
     'p2den.dll'                 = "$work\p2_dark_en\p2_dark_en.dll"
+    'LICENSE-libvlcpp.txt'      = "$source\LICENSE-libvlcpp.txt"
+    'NOTICE-libvlcpp.txt'       = "$source\NOTICE-libvlcpp.txt"
 }
 $content = [ordered]@{}
 foreach ($file in $files.Keys) {
@@ -80,10 +105,23 @@ foreach ($file in $files.Keys) {
 }
 # The files that are named in it are the ones in this zip, whatever they are. The functions are the same as in the author's installer.
 $common = ([IO.File]::ReadAllLines("$source\install_common.ps1") | Where-Object { $_ -notmatch '^#' } | ForEach-Object { "    $_" }) -join "`r`n"
-$names = @($content.Keys) + 'INSTALL.txt', 'SHA256SUMS.txt'
+$names = @($content.Keys) + 'Setup.ps1', 'INSTALL.txt', 'SHA256SUMS.txt'
 $text = [Text.Encoding]::ASCII.GetString((Get-Text "$source\install.txt")).Replace('@NUMBER@', $number).Replace('@SOURCE@', "$commit$(if ($isChanged) { ' with changes that are not committed' })").
     Replace('@COMMON@', $common).Replace('@LIST@', '    ' + ($names -join "`r`n    ")).Replace('@NAMES@', "'" + ($names -join "', '") + "'")
-if ($text -match '@[A-Z]+@') { throw "install.txt still holds $($Matches[0])." }
+# Generate a standalone setup program from the two tested transaction blocks.
+# At runtime no commands are read from INSTALL.txt or from the game folder.
+function Get-Transaction([string]$Section) {
+    $block = [regex]::Match($text, "(?ms)^----- $Section -----\r?\n(.*?)^----- end -----")
+    if (-not $block.Success) { throw "Missing $Section block in install.txt." }
+    $block.Groups[1].Value.TrimEnd().Replace('@GAME@', '$target').Replace('@NEW@', '$source').
+        Replace('@PREFLIGHT@', '    Assert-P2Runtime $game $hold' + "`r`n")
+}
+$script = [Text.Encoding]::ASCII.GetString((Get-Text "$source\setup.ps1.in")).Replace('@NUMBER@', $number).
+    Replace('@INSTALL@', (Get-Transaction 'install')).Replace('@ROLLBACK@', (Get-Transaction 'go back'))
+$text = $text.Replace('@GAME@', "'C:\Games\Privateer 2 The Darkening\Windows'").Replace('@NEW@', "'C:\Downloads\p2_dark_en_fork_$number'").Replace('@PREFLIGHT@', '')
+if (($script + $text) -match '@[A-Z]+@') { throw "Setup still holds $($Matches[0])." }
+[void][scriptblock]::Create($script)
+$content['Setup.ps1'] = [Text.Encoding]::ASCII.GetBytes($script)
 $content['INSTALL.txt'] = [Text.Encoding]::ASCII.GetBytes($text)
 $sha = [Security.Cryptography.SHA256]::Create()
 function Get-Sum([byte[]]$Data) { [BitConverter]::ToString($sha.ComputeHash($Data)).Replace('-', '').ToLowerInvariant() }

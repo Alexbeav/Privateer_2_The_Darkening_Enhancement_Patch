@@ -135,20 +135,85 @@ namespace P2Launcher
             Row(name, box.IsEnabled ? about : about + " Start the game once to be able to change this.", box);
         }
 
-        void Choice(string name, string about, IList<string> choices, int chosen, Action<int> save, bool isEnabled = true)
+        // On Proton a WPF popup can black out the whole Video page. The inline controls
+        // never open a separate window. Windows also gets the arrows for drawing size.
+        static bool InlineVideo => Type.GetType("Mono.Runtime") != null ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WINEPREFIX")) ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STEAM_COMPAT_DATA_PATH"));
+
+        void Choice(string name, string about, IList<string> choices, int chosen, Action<int> save, bool isEnabled = true, bool arrows = false)
         {
-            var list = new ComboBox { ItemsSource = choices, SelectedIndex = chosen, IsEnabled = isEnabled };
+            bool inline = page == "Video" && InlineVideo;
+            string hint = isEnabled ? about : about + " Start the game once to be able to change this.";
+            var value = inline ? Text(choices[chosen], "Text", 15) : null;
+            var list = inline ? null : new ComboBox { ItemsSource = choices, SelectedIndex = chosen, IsEnabled = isEnabled };
+            Button previous = null, next = null;
+            void Refresh()
+            {
+                if (inline)
+                    value.Text = choices[chosen];
+                if (previous != null)
+                {
+                    previous.IsEnabled = isEnabled && chosen > 0;
+                    next.IsEnabled = isEnabled && chosen + 1 < choices.Count;
+                }
+            }
+            void Select(int index)
+            {
+                if (index < 0 || index >= choices.Count || !isEnabled)
+                    return;
+                if (Try(() => save(index)))
+                {
+                    chosen = index;
+                    Say("Saved.");
+                }
+                Refresh();
+            }
+            if (inline || arrows)
+            {
+                var panel = new StackPanel { Orientation = Orientation.Horizontal };
+                Button step(int by)
+                {
+                    var button = new Button { Content = by < 0 ? "\u2039" : "\u203a", Width = 36, FontSize = 21, Padding = new Thickness(0, 2, 0, 4) };
+                    AutomationProperties.SetName(button, (by < 0 ? "Previous " : "Next ") + name);
+                    button.Click += (s, e) =>
+                    {
+                        if (inline)
+                            Select(chosen + by);
+                        else
+                            list.SelectedIndex = chosen + by;
+                    };
+                    return button;
+                }
+                previous = step(-1);
+                next = step(1);
+                FrameworkElement middle = inline ? (FrameworkElement)value : list;
+                middle.Margin = new Thickness(5, 0, 5, 0);
+                middle.VerticalAlignment = VerticalAlignment.Center;
+                AutomationProperties.SetName(middle, name);
+                if (inline)
+                {
+                    value.TextAlignment = TextAlignment.Center;
+                    value.Width = 142;
+                }
+                panel.Children.Add(previous);
+                panel.Children.Add(middle);
+                panel.Children.Add(next);
+                Refresh();
+                Row(name, hint, panel);
+                if (inline)
+                    return;
+            }
+            else
+                Row(name, hint, list);
             bool isBack = false;
             list.SelectionChanged += (s, e) =>
             {
                 if (isBack)
                     return;
-                if (Try(() => save(list.SelectedIndex)))
-                {
-                    chosen = list.SelectedIndex;
-                    Say("Saved.");
+                Select(list.SelectedIndex);
+                if (list.SelectedIndex == chosen)
                     return;
-                }
                 isBack = true;
                 list.SelectedIndex = chosen;
                 isBack = false;
@@ -161,7 +226,6 @@ namespace P2Launcher
                 e.Handled = true;
                 Scroll.ScrollToVerticalOffset(Scroll.VerticalOffset - e.Delta);
             };
-            Row(name, isEnabled ? about : about + " Start the game once to be able to change this.", list);
         }
 
         void ShowPlay()
@@ -180,6 +244,11 @@ namespace P2Launcher
                 Page.Children.Add(Text("The enhancement patch, p2den.dll, is missing from this folder.", "Warn", 15, 12));
             if (!isReady)
                 return;
+            string missing = game.MissingRuntime(), problem = "";
+            if (missing != "")
+                Page.Children.Add(Text("Missing beside DARK.EXE — " + missing + ". Check the original patch 0.5.1 and its libvlc pack before starting.", "Warn", 15, 12));
+            if (Try(() => problem = saves.StartupProblem()) && problem != "")
+                Page.Children.Add(Text(problem, "Warn", 15, 12));
             bool on(string key) => Game.Read(game.MainIni, "SPACE", key, "0") == "1";
             Heading("Your set-up");
             Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + SpaceSize().Width + " x " + SpaceSize().Height : "original 4:3") +
@@ -189,6 +258,9 @@ namespace P2Launcher
                 Page.Children.Add(Text("All mods are off: mods.ini cannot be read.", "Warn", 14, 4));
             var active = mods.Mods.Where(m => m.IsOn && m.Skipped == "").Select(m => m.Name).ToList();
             Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
+            if (!on("NEW_3D") && mods.Mods.Any(m => m.IsOn && m.Skipped == "" && m.Features.Contains("hud")))
+                Page.Children.Add(Text("Your flight display mod needs New 3D graphics. Enable it on the Video page.", "Warn", 14, 6));
+            Page.Children.Add(Text("Choose enhanced graphics on Video. For the original gameplay rules, choose Classic on Gameplay.", "Muted", 14, 6));
             foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Skipped != ""))
                 Page.Children.Add(Text(mod.Name + " will be skipped. " + mod.Skipped, "Warn", 14, 4));
             Heading("In the game");
@@ -246,6 +318,16 @@ namespace P2Launcher
 
         void ShowVideo()
         {
+            var enhance = new Button { Content = "Enable enhanced graphics", Background = Colour("Button"), IsEnabled = File.Exists(game.MainIni) };
+            enhance.Click += (s, e) =>
+            {
+                if (Try(game.EnableEnhancedGraphics))
+                {
+                    Show("Video");
+                    Say("Enhanced graphics saved.");
+                }
+            };
+            Row("Enhanced graphics", "Turns on widescreen, new 3D graphics and a target of 60 fps. Keeps your drawing size, controls and gameplay settings.", enhance);
             Heading("Display");
             int mode = Game.Read(game.UserIni, "MAIN", "WINDOWED", "0") == "1" ? 2 : Game.Read(game.UserIni, "MAIN", "BORDERLESS", "0") == "1" ? 1 : 0;
             Choice("Display mode", "Full screen stays on top and shrinks when you switch away. Borderless stays in place behind other windows.", new[] { "Full screen", "Borderless", "Window" }, mode, i =>
@@ -262,17 +344,15 @@ namespace P2Launcher
             var sizes = SpaceSizes(screens, now);
             Choice("Drawing size in space", "How finely widescreen space flight is drawn, at most 2048 across. The result is enlarged to fill your screen, whose own setting stays as it is. Higher is sharper, but more work for the processor.", sizes.Select(s => s.Width + " x " + s.Height).ToList(), sizes.IndexOf(now), i =>
             {
-                Game.Write(game.MainIni, "SPACE", "WIDE_WIDTH", sizes[i].Width.ToString());
-                Game.Write(game.MainIni, "SPACE", "WIDE_HEIGHT", sizes[i].Height.ToString());
-            });
+                game.WriteSpace(("WIDE_WIDTH", sizes[i].Width.ToString()), ("WIDE_HEIGHT", sizes[i].Height.ToString()));
+            }, File.Exists(game.MainIni), arrows: true);
             Heading("Space flight");
             Switch("Widescreen", "Fill a wide screen in space. Rooms and menus stay 4:3.", "SPACE", "WIDE", false);
             int rate = Game.Read(game.MainIni, "SPACE", "SMOOTH", "0") != "1" ? 0 : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? 2 : 1;
             Choice("Frames a second in space", "The game's own speed stays the same while the computer keeps up. The last one shows as many as your screen, up to 180: set the screen itself to 120 Hz or more in Windows.", new[] { "30", "60", "Same as the screen" }, rate, i =>
             {
-                Game.Write(game.MainIni, "SPACE", "SMOOTH", i > 0 ? "1" : "0");
-                Game.Write(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", i == 1 ? "0" : "1");
-            });
+                game.WriteSpace(("SMOOTH", i > 0 ? "1" : "0"), ("SMOOTH_TO_SCREEN", i == 1 ? "0" : "1"));
+            }, File.Exists(game.MainIni));
             Switch("New 3D graphics", "The graphics card draws ships, planets and stations, with smooth edges and sharper surfaces.", "SPACE", "NEW_3D", false);
             Level("Flight display", "Where the panels are in widescreen: as far in as on a 4:3 screen, or in the corners of yours. The last one follows hud.ini in the game's folder, which you can change while you fly.", new[] { "Original 4:3 places", "Screen corners", "My own (hud.ini)" }, game.MainIni, "SPACE", "HUD_LAYOUT", "1");
             Switch("One weapons panel", "Guns and missiles share one list: a red lamp means it fires, the bar marks the one your keys switch. Needs one of the flight display mods.", "SPACE", "ONE_WEAPONS_PANEL", true);
@@ -649,6 +729,104 @@ namespace P2Launcher
                 Page.Children.Add(ModCard(mod));
         }
 
+        // A separate view keeps the list wide enough to read even on a small screen. Nothing is
+        // written while browsing. Returning to the Mods page without Apply discards this selection.
+        void ChooseParts(Mod mod)
+        {
+            var labels = mods.Parts(mod, out var off);
+            var order = labels.Keys.OrderBy(id => labels[id], StringComparer.CurrentCultureIgnoreCase).ThenBy(id => id).ToList();
+            var selection = order;
+            const int pageSize = 16;
+            int first = 0;
+            double savedScroll = Scroll.VerticalOffset;
+            page = "Mod contents";
+            Page.Children.Clear();
+            Scroll.ScrollToTop();
+            Page.Children.Add(Text(mod.Name, "Text", 23, 4));
+            Page.Children.Add(Text("Choose what to use from this pack. Shared files stay on while any selected part needs them. Apply saves your choices for the next start.", "Muted", 14, 8));
+            if (!mod.IsOn)
+                Page.Children.Add(Text("This pack is off. You can choose its contents now and switch it on later.", "Warn", 14, 8));
+            var bar = new WrapPanel();
+            Button action(string name, Action use)
+            {
+                var button = new Button { Content = name, Padding = new Thickness(13, 6, 13, 6), Margin = new Thickness(0, 0, 7, 6) };
+                button.Click += (s, e) => use();
+                bar.Children.Add(button);
+                return button;
+            }
+            void back()
+            {
+                Show("Mods");
+                Scroll.ScrollToVerticalOffset(savedScroll);
+            }
+            var count = Text("", "Orange", 14, 8);
+            var rows = new StackPanel();
+            var search = new TextBox
+            {
+                Margin = new Thickness(0, 0, 0, 10), Padding = new Thickness(9, 6, 9, 6), MaxLength = 100,
+                Background = Colour("Panel"), BorderBrush = Colour("Edge"), Foreground = Colour("Text"), CaretBrush = Colour("Text")
+            };
+            AutomationProperties.SetName(search, "Filter parts");
+            void updateCount() => count.Text = (order.Count - off.Count) + " of " + order.Count + " selected" +
+                (selection.Count == 0 ? "   ·   No matches" : "   ·   Showing " + (first + 1) + "–" + Math.Min(selection.Count, first + pageSize) + " of " + selection.Count);
+            action("Apply", () =>
+            {
+                List<Mod> rivals = null;
+                if (!Try(() => rivals = mods.ApplyParts(mod, labels, off)))
+                    return;
+                Say("Saved " + (order.Count - off.Count) + " of " + order.Count + " parts." + TurnedOff(rivals));
+                back();
+            }).Background = Colour("Button");
+            action("Cancel", back);
+            Button previous = null, next = null;
+            action("All on", () => { off.Clear(); redraw(); });
+            action("All off", () => { off.UnionWith(order); redraw(); });
+            previous = action("Previous", () => { first -= pageSize; redraw(); });
+            next = action("Next", () => { first += pageSize; redraw(); });
+            // Limit live WPF controls even if a large pack has thousands of labels.
+            void redraw()
+            {
+                previous.IsEnabled = first > 0;
+                next.IsEnabled = first + pageSize < selection.Count;
+                rows.Children.Clear();
+                foreach (string id in selection.Skip(first).Take(pageSize))
+                {
+                    var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                    var box = new CheckBox { IsChecked = !off.Contains(id), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+                    AutomationProperties.SetName(box, labels[id] + " (" + id + ")");
+                    box.Click += (s, e) =>
+                    {
+                        if (box.IsChecked == true)
+                            off.Remove(id);
+                        else
+                            off.Add(id);
+                        updateCount();
+                    };
+                    row.Children.Add(box);
+                    var label = Text(labels[id], "Text", 15);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    label.ToolTip = id;
+                    row.Children.Add(label);
+                    rows.Children.Add(row);
+                }
+                updateCount();
+            }
+            search.TextChanged += (s, e) =>
+            {
+                string find = search.Text.Trim();
+                selection = order.Where(id => labels[id].IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    id.IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                first = 0;
+                redraw();
+            };
+            Page.Children.Add(bar);
+            Page.Children.Add(Text("Filter by name or ID. All on and All off affect the whole pack.", "Muted", 13, 4));
+            Page.Children.Add(search);
+            Page.Children.Add(count);
+            Page.Children.Add(rows);
+            redraw();
+        }
+
         FrameworkElement ModCard(Mod mod)
         {
             var grid = new Grid();
@@ -683,11 +861,25 @@ namespace P2Launcher
             }
             if (mod.Description != "")
                 words.Children.Add(Text(mod.Description, mod.IsOn ? "Text" : "Muted", 13.5));
+            if (mod.Features.Contains("hud"))
+                words.Children.Add(Text("Needs widescreen and new 3D graphics. Both are on the Video page.", "Orange", 13));
             string clash = mods.Clashes(mod);
             if (mod.Skipped != "")
                 words.Children.Add(Text("This mod will be skipped. " + mod.Skipped, "Warn", 13));
             else if (clash != "")
                 words.Children.Add(Text(clash, "Warn", 13));
+            if (mod.Parts > 0 && mod.Problem == "")
+            {
+                var parts = new WrapPanel { Margin = new Thickness(0, 7, 0, 0) };
+                var choose = new Button { Content = "Choose parts", IsEnabled = !mods.IsUnreadable, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 9, 0) };
+                AutomationProperties.SetName(choose, "Choose parts of " + mod.Name);
+                choose.Click += (s, e) => Try(() => ChooseParts(mod));
+                parts.Children.Add(choose);
+                var count = Text(mod.Selected + " of " + mod.Parts + " selected", "Muted", 13);
+                count.VerticalAlignment = VerticalAlignment.Center;
+                parts.Children.Add(count);
+                words.Children.Add(parts);
+            }
             Grid.SetColumn(words, 1);
             grid.Children.Add(words);
 

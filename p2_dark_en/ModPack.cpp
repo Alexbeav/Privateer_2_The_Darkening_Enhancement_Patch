@@ -33,6 +33,8 @@ const uint64_t MAX_PICTURES = 1u << 30;         // pictures of all mods together
 const uint64_t MAX_PICTURE_FILE = 32u << 20;
 const uint64_t MAX_ARCHIVE = 256u << 20;
 const uint64_t MAX_INFO = 64u << 10;
+const uint64_t MAX_COMPONENTS_FILE = 1u << 20;
+const unsigned MAX_COMPONENTS = 4096, MAX_COMPONENT_ROWS = 16384;
 const unsigned MAX_ENTRIES = 4096;
 const unsigned MAX_MODS = 256;
 const unsigned MAX_INI = 1u << 20;
@@ -570,10 +572,71 @@ private:
     bool is_open = false;
 };
 
+// A manifest only selects files already in this zip. No name from it becomes a disk path.
+// The launcher writes disabled ids in mods.ini, keyed by the archive's file name.
+using Disabled = map<string, std::set<string>>;
+
+bool Component_Id(const string& id) {
+    if (id.empty() || id.size() > 64)
+        return false;
+    for (char c : id)
+        if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-')
+            return false;
+    return true;
+}
+
+bool Omitted_Files(Mod_Zip& zip, const wstring& path, const Disabled& disabled, std::set<string>& omit) {
+    unsigned at = 0;
+    while (at < zip.entries.size() && Lower(zip.entries[at].m_filename) != "components.tsv")
+        ++at;
+    if (at == zip.entries.size())
+        return true;
+    Bytes data;
+    if (zip.entries[at].m_uncomp_size > MAX_COMPONENTS_FILE || !zip.Extract(at, data) || data.empty() ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char*)data.data(), (int)data.size(), nullptr, 0))
+        return false;
+    const string text(data.begin(), data.end());
+    const auto off = disabled.find(Lower(Narrow(path.substr(path.find_last_of(L"\\/") + 1))));
+    std::set<string> names;
+    for (const auto& entry : zip.entries)
+        if (!entry.m_is_directory)
+            names.insert(Lower(entry.m_filename));
+    map<string, string> labels;
+    map<string, bool> selected;
+    std::set<std::pair<string, string>> rows;
+    for (size_t pos = 0; pos < text.size();) {
+        size_t end = text.find('\n', pos);
+        if (end == string::npos)
+            end = text.size();
+        string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const size_t tab = line.find('\t'), next = line.find('\t', tab + 1);
+        if (tab == string::npos || next == string::npos || line.find('\t', next + 1) != string::npos)
+            return false;
+        const string id = line.substr(0, tab), label = line.substr(tab + 1, next - tab - 1), name = Lower(line.substr(next + 1));
+        if (!Component_Id(id) || label.empty() || label.size() > 100 || label.front() == ' ' || label.back() == ' ' ||
+            std::any_of(label.begin(), label.end(), [](unsigned char c) { return c < 32 || c == 127; }) ||
+            name.compare(0, 6, "files/") || !names.count(name) || !rows.emplace(id, name).second || rows.size() > MAX_COMPONENT_ROWS)
+            return false;
+        auto added = labels.emplace(id, label);
+        if (labels.size() > MAX_COMPONENTS || added.first->second != label)
+            return false;
+        // A shared texture survives until the last component that needs it is turned off.
+        selected[name] |= off == disabled.end() || !off->second.count(id);
+    }
+    for (const auto& owner : selected)
+        if (!owner.second)
+            omit.insert(owner.first);
+    return true;
+}
+
 struct Rules {
     wstring game_dir, mods_dir;
     uint64_t patch_version;
     bool allow_unchecked;
+    const Disabled& disabled;
 };
 
 bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, string& error) {
@@ -586,6 +649,11 @@ bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, str
     error = Why_Not(info, rules.patch_version);
     if (!error.empty())
         return false;
+    std::set<string> omit, resolved;
+    if (!Omitted_Files(zip, path, rules.disabled, omit)) {
+        error = "components.tsv is invalid or names a missing file";
+        return false;
+    }
     mod.features = info.features;
     mod.settings = info.settings;
     mod.name = Shown(info.values["name"]);
@@ -627,10 +695,13 @@ bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, str
                 error = shown + " " + reason;
                 return false;
             }
-        if (!mod.files.emplace(key, std::move(data)).second) {
+        if (!resolved.insert(key).second) {
             error = shown + " is in the mod twice";
             return false;
         }
+        // Even a disabled entry must pass the same checks as a selected one.
+        if (!omit.count(name))
+            mod.files.emplace(key, std::move(data));
     }
     return true;
 }
@@ -660,16 +731,24 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
     vector<size_t> winner(count);               // the mod which pushes this one out
     for (size_t i = 0; i < count; i++) {
         Mod_Zip zip;
-        state[i] = zip.Open(rules.mods_dir + L"\\" + mods[i]) && zip.Read_Info(infos[i]) && Why_Not(infos[i], rules.patch_version).empty() ? UNCHECKED : BAD;
+        const wstring path = rules.mods_dir + L"\\" + mods[i];
+        std::set<string> omit;
+        state[i] = zip.Open(path) && zip.Read_Info(infos[i]) && Why_Not(infos[i], rules.patch_version).empty() &&
+            Omitted_Files(zip, path, rules.disabled, omit) ? UNCHECKED : BAD;
+        bool any = false;
         for (const auto& entry : zip.entries) {
             const string name = Lower(entry.m_filename);
-            if (state[i] == BAD || entry.m_is_directory || name.compare(0, 6, "files/"))
+            if (state[i] == BAD || entry.m_is_directory || name.compare(0, 6, "files/") || omit.count(name))
                 continue;
+            any = true;
             if (Extension(name) == "png")
                 pictures[i][name] = entry.m_uncomp_size;
             else
                 game_data[i] += entry.m_uncomp_size;
         }
+        // An empty selection still gets validated, but cannot push a rival out.
+        if (!omit.empty() && !any && infos[i].features.empty())
+            state[i] = BAD;
     }
     auto names = [](Json& a, Json& b) {
         const string id = Lower(b.values["id"]);
@@ -752,7 +831,7 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
 
 // mods.ini: one "file name=1" or "file name=0" line per mod, in load order. Mods it does not list are on and load last.
 // If the file is there but cannot be read, no mod is on: one that was switched off must not come back by itself.
-vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
+vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini, Disabled& disabled) {
     vector<wstring> found, enabled;
     WIN32_FIND_DATAW item;
     HANDLE search = FindFirstFileW((mods_dir + L"\\*.p2mod").c_str(), &item);
@@ -784,6 +863,28 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini) {
             line_end = text.size();
         string line = text.substr(pos, line_end - pos);
         pos = line_end + 1;
+        if (!line.compare(0, 5, ";off\t")) {
+            const size_t tab = line.find('\t', 5);
+            if (tab == string::npos || tab == 5 || tab + 1 == line.size()) {
+                Log(true, "Mods: all mods are off, because the component list in mods.ini is damaged");
+                return {};
+            }
+            auto& ids = disabled[Lower(line.substr(5, tab - 5))];
+            size_t start = tab + 1;
+            for (;;) {
+                const size_t comma = line.find(',', start);
+                const string id = line.substr(start, comma - start);
+                if (!Component_Id(id)) {
+                    Log(true, "Mods: all mods are off, because the component list in mods.ini is damaged");
+                    return {};
+                }
+                ids.insert(id);
+                if (comma == string::npos)
+                    break;
+                start = comma + 1;
+            }
+            continue;
+        }
         size_t equals = line.rfind('=');
         // A comment or a [title] is passed over below, as no mod has that name. A mod's name may start with ; or [ too.
         if (equals == string::npos)
@@ -880,14 +981,15 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     map<string, std::pair<string, uint64_t>> pictures; // picture -> the mod it is from, its size
     uint64_t game_data_left = MAX_GAME_DATA, pictures_size = 0;
 
-    const vector<wstring> all = Enabled_Mods(mods_dir, mods_ini);
+    Disabled disabled;
+    const vector<wstring> all = Enabled_Mods(mods_dir, mods_ini, disabled);
     Cache cache;
     if (!cache.Open(cache_dir)) {
         if (!all.empty())
             Log(true, "Mods: all mods are off, because the folder for changed files cannot be used: %s", Narrow(cache_dir).c_str());
         return redirects;
     }
-    const Rules rules{ game_dir, mods_dir, patch_version, allow_unchecked };
+    const Rules rules{ game_dir, mods_dir, patch_version, allow_unchecked, disabled };
     vector<wstring> enabled = all;
     Drop_Rivals(enabled, rules);
     for (const wstring& file_name : enabled) {

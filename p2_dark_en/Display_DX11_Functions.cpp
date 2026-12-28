@@ -1118,118 +1118,12 @@ void Display_Dx_Destroy() {
 }
 
 
-
-//______________________________________________________________________________________________________
-//Finds the refresh rate for the primary video card and monitor using the choosen screen width and height.
-//This function utilizes code taken from a tutorial at http://www.rastertek.com/, http://www.rastertek.com/dx11s2tut03.html
-static bool GetRefreshRate(DXGI_FORMAT format, UINT screenWidth, UINT screenHeight, DXGI_RATIONAL* refreshRate) {
-
-    IDXGIFactory* factory = nullptr;
-    IDXGIAdapter* adapter = nullptr;
-    IDXGIOutput* adapterOutput = nullptr;
-
-    //Create a DirectX graphics interface factory.
-    HRESULT result = CreateDXGIFactory(__uuidof(IDXGIFactory), (void**)&factory);
-    if (FAILED(result))
-        return false;
-
-
-    //Use the factory to create an adapter for the primary graphics interface (video card).
-    result = factory->EnumAdapters(0, &adapter);
-    if (FAILED(result))
-        return false;
-
-    //Enumerate the primary adapter output (monitor).
-    result = adapter->EnumOutputs(0, &adapterOutput);
-    if (FAILED(result))
-        return false;
-
-    UINT numModes = 0;
-    //Get the number of modes that fit the DXGI_FORMAT_R8G8B8A8_UNORM display format for the adapter output (monitor).
-    result = adapterOutput->GetDisplayModeList(format, DXGI_ENUM_MODES_INTERLACED, &numModes, nullptr);
-    if (FAILED(result))
-        return false;
-
-    //Create a list to hold all the possible display modes for this monitor/video card combination.
-    DXGI_MODE_DESC* displayModeList = new DXGI_MODE_DESC[numModes];
-
-
-    // Now fill the display mode list structures.
-    result = adapterOutput->GetDisplayModeList(format, DXGI_ENUM_MODES_INTERLACED, &numModes, displayModeList);
-    if (FAILED(result))
-        return false;
-
-
-    // Now go through all the display modes and find the one that matches the screen width and height.
-    // When a match is found store the numerator and denominator of the refresh rate for that monitor.
-    bool matchFound = false;
-    for (UINT i = 0; i < numModes; i++) {
-        if (displayModeList[i].Width == screenWidth && displayModeList[i].Height == screenHeight) {
-            refreshRate->Numerator = displayModeList[i].RefreshRate.Numerator;
-            refreshRate->Denominator = displayModeList[i].RefreshRate.Denominator;
-            matchFound = true;
-        }
-    }
-
-
-     // Release the display mode list.
-    delete[] displayModeList;
-    displayModeList = nullptr;
-
-    // Release the adapter output.
-    adapterOutput->Release();
-    adapterOutput = nullptr;
-
-    // Release the adapter.
-    adapter->Release();
-    adapter = nullptr;
-
-    // Release the factory.
-    factory->Release();
-    factory = nullptr;
-
-    return matchFound;
-}
-
-
-//__________________________________________________________________
-BOOL Get_Monitor_Refresh_Rate(HWND hwnd, DXGI_RATIONAL* refreshRate) {
-
-    if (!refreshRate)
-        return FALSE;
-    HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO monInfo;
-    ZeroMemory(&monInfo, sizeof(MONITORINFO));
-    monInfo.cbSize = sizeof(MONITORINFO);
-    if (GetMonitorInfoA(hmon, &monInfo)) {
-        UINT scrWidth = monInfo.rcMonitor.right - monInfo.rcMonitor.left;
-        UINT scrHeight = monInfo.rcMonitor.bottom - monInfo.rcMonitor.top;
-        if (!GetRefreshRate(DXGI_FORMAT_B8G8R8A8_UNORM, scrWidth, scrHeight, refreshRate)) {
-            refreshRate->Numerator = 60, refreshRate->Denominator = 1;
-            return FALSE;
-        }
-        return TRUE;
-    }
-    refreshRate->Numerator = 60, refreshRate->Denominator = 1;
-    return FALSE;
-}
-
-
 //_______________________________________________________
 BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
     display_window = hwnd;
 
     HRESULT hr = S_OK;
     
-    //HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    //MONITORINFO monInfo;
-    //ZeroMemory(&monInfo, sizeof(MONITORINFO));
-   // monInfo.cbSize = sizeof(MONITORINFO);
-    //if (!GetMonitorInfoA(hmon, &monInfo))
-    //    Debug_Info_Error("DxSetup - Failed to GetMonitorInfoA.");
-   //UINT scrWidth = monInfo.rcMonitor.right - monInfo.rcMonitor.left;
-    //UINT scrHeight = monInfo.rcMonitor.bottom - monInfo.rcMonitor.top;
-
     //Creates a device that supports BGRA formats (DXGI_FORMAT_B8G8R8A8_UNORM and DXGI_FORMAT_B8G8R8A8_UNORM_SRGB).
     UINT deviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;// | D3D11_CREATE_DEVICE_SINGLETHREADED;
 
@@ -1339,8 +1233,8 @@ BOOL Display_Dx_Setup(HWND hwnd, UINT width, UINT height) {
         sd.BufferDesc.Width = width;
         sd.BufferDesc.Height = height;
         sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        //GetRefreshRate(DXGI_FORMAT_R8G8B8A8_UNORM, scrWidth, scrHeight, &sd.BufferDesc.RefreshRate);
-        Get_Monitor_Refresh_Rate(hwnd, &sd.BufferDesc.RefreshRate);
+        // This swap chain stays windowed. Leave the display timing to DXGI on the current monitor.
+        sd.BufferDesc.RefreshRate = { 0, 1 };
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         sd.OutputWindow = hwnd;

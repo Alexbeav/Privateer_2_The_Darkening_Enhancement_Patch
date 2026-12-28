@@ -262,6 +262,23 @@ namespace P2Launcher
 
         bool IsFolderApart => !string.Equals(game.DataFolder, game.Folder, StringComparison.OrdinalIgnoreCase);
 
+        // The game reads these on the way to its menu. Check the same fallback files that it
+        // will read. A preflight must not create backups, advance slot records or prune copies.
+        internal string StartupProblem()
+        {
+            for (int slot = 0; slot < SlotCount; slot++)
+            {
+                byte[] data = ReadSlot(slot, out string path);
+                if (data != null && (data.SequenceEqual(EmptyGame) ||
+                    (data.Length >= 28 && (Tag(data, 0) != "FORM" || Big(data, 4) + 8 <= data.Length))))
+                    continue;
+                return "Slot " + (slot + 1) + " (" + System.IO.Path.GetFileName(path) + ") " +
+                    (data == null ? "is missing" : "is cut off") +
+                    ". Open Saves to restore a copy, or repair the game files after backing up your saves.";
+            }
+            return "";
+        }
+
         string MarkFile(int slot) => System.IO.Path.Combine(Folder, "slot-" + (slot + 1) + "-has-its-own-file.txt");
 
         /// <summary>The whole text of a mark. The patch has the same, see Mod_Saves.cpp.</summary>
@@ -446,9 +463,17 @@ namespace P2Launcher
             for (int slot = 0; slot < SlotCount; slot++)
             {
                 SlotView view = Views[slot];
-                if (marks[slot] != null || view.Path != OwnFile(slot) ||
+                if (view.Path != OwnFile(slot) ||
                     (view.State != SlotState.Game && !(view.State == SlotState.Empty && IsFolderApart)))
                     continue;
+                if (marks[slot] != null)
+                {
+                    // A second replacement could otherwise lose the game just copied in LoadSlot.
+                    // Let the owner of the turn update its own record. Protect the history meanwhile.
+                    if (view.State == SlotState.Game && marks[slot] != view.Id)
+                        Protect(slot, null);
+                    continue;
+                }
                 try
                 {
                     Directory.CreateDirectory(Folder);
@@ -573,6 +598,21 @@ namespace P2Launcher
             return now;
         }
 
+        // Proton can still list our renamed file for a moment after closing its last handle.
+        // Keep a single retry budget for the whole scan, even with many unreadable files.
+        static byte[] ReadCopy(string path, ref int retries)
+        {
+            for (;;)
+            {
+                try { return ReadFile(path); }
+                catch (IOException) when (retries > 0 && path.EndsWith("-displaced.iff", StringComparison.OrdinalIgnoreCase))
+                {
+                    retries--;
+                    Thread.Sleep(25);
+                }
+            }
+        }
+
         void LoadCopies()
         {
             Copies.Clear();
@@ -580,6 +620,7 @@ namespace P2Launcher
             MoveNotes();
             if (!Directory.Exists(Folder))
                 return;
+            int retries = 4;
             foreach (string path in Directory.GetFiles(Folder, "*.iff"))
             {
                 string name = System.IO.Path.GetFileName(path);
@@ -591,7 +632,7 @@ namespace P2Launcher
                 SavedGame save = null;
                 try
                 {
-                    byte[] data = ReadFile(path);
+                    byte[] data = ReadCopy(path, ref retries);
                     save = Read(data);
                     if (save == null && isDamaged && data != null)
                         save = Entry(path, data);
@@ -956,9 +997,10 @@ namespace P2Launcher
         const int RenameInfo = 3, DispositionInfo = 4;
 
         readonly FileStream file;
+        readonly SafeFileHandle handle;
         readonly string path;
         public readonly string Id;
-        SameFile(FileStream file, string path, string id) { this.file = file; this.path = path; Id = id; }
+        SameFile(FileStream file, SafeFileHandle handle, string path, string id) { this.file = file; this.handle = handle; this.path = path; Id = id; }
 
         /// <summary>Null if the file is gone or holds something else.</summary>
         public static SameFile Hold(string path, string id)
@@ -971,29 +1013,35 @@ namespace P2Launcher
                     return null;
                 throw Problem(error, path);
             }
-            var file = new FileStream(handle, FileAccess.Read);
+            FileStream file = null;
+            bool held = false;
             try
             {
+                file = new FileStream(handle, FileAccess.Read);
                 string found;
                 using (SHA256 hash = SHA256.Create())
                     found = BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "").ToLowerInvariant() + ":" + file.Length;
-                if (found == id)
-                    return new SameFile(file, path, id);
+                if (found != id)
+                    return null;
+                var match = new SameFile(file, handle, path, id);
+                held = true;
+                return match;
             }
-            catch
+            finally
             {
-                file.Dispose();
-                throw;
+                if (!held)
+                {
+                    try { file?.Dispose(); }
+                    finally { handle.Dispose(); }
+                }
             }
-            file.Dispose();
-            return null;
         }
 
         static IOException Problem(int error, string path) => new IOException(System.IO.Path.GetFileName(path) + ": " + new System.ComponentModel.Win32Exception(error).Message);
 
         public bool Delete()
         {
-            if (!SetFileInformationByHandle(file.SafeFileHandle, DispositionInfo, new byte[] { 1 }, 1))
+            if (!SetFileInformationByHandle(handle, DispositionInfo, new byte[] { 1 }, 1))
                 throw Problem(Marshal.GetLastWin32Error(), path);
             return true;
         }
@@ -1005,10 +1053,16 @@ namespace P2Launcher
             byte[] name = Encoding.Unicode.GetBytes(to), info = new byte[2 * IntPtr.Size + 4 + name.Length + 2];
             BitConverter.GetBytes(name.Length).CopyTo(info, 2 * IntPtr.Size);
             name.CopyTo(info, 2 * IntPtr.Size + 4);
-            if (!SetFileInformationByHandle(file.SafeFileHandle, RenameInfo, info, info.Length))
+            if (!SetFileInformationByHandle(handle, RenameInfo, info, info.Length))
                 throw Problem(Marshal.GetLastWin32Error(), path);
         }
 
-        public void Dispose() => file.Dispose();
+        public void Dispose()
+        {
+            // Close the native handle before rescanning even on runtimes that only borrow
+            // a supplied SafeFileHandle for the stream. Disposing that same handle twice is safe.
+            try { file.Dispose(); }
+            finally { handle.Dispose(); }
+        }
     }
 }

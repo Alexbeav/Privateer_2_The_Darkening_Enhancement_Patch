@@ -1,0 +1,35 @@
+Video playback in Privateer 2 Enhancement Patch
+
+The patch DLL uses the header-only libvlcpp bindings by VideoLAN and the
+libvlcpp authors (2014-2018). The bindings and their use are covered by
+the GNU Lesser General Public License, version 2.1 or later. A complete
+copy is in LICENSE-libvlcpp.txt. The patch also calls the separately
+installed 32-bit libVLC. This ZIP supplies no VLC binaries or plugins.
+
+Rebuilding with a replacement library
+
+The patch source revision for this package is in INSTALL.txt. Obtain the
+corresponding source from the same distributor as this ZIP. Keep that
+revision, its build scripts, and these dependencies with the distribution.
+
+1. Place the patch source in a folder named src. Beside it, place the
+   32-bit VLC 3.0.21 SDK under vlc-3.0.21\sdk and the C++ bindings
+   under libvlcpp\vlcpp. The reference binding revision is
+   99541a172deb58278646560f94aeea0706e0294a.
+   https://code.videolan.org/videolan/libvlcpp
+   https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/
+   https://download.videolan.org/pub/videolan/vlc/3.0.21/
+2. Follow the Compiling section of p2_dark_en_readme.md. To relink with
+   changed bindings or a compatible SDK, replace those files and rebuild
+   the p2_dark_en project for Release, Win32 in Visual Studio. Leave the
+   P2_GAME_FOLDER environment variable unset. The command-line alternative
+   for a local test build is to run .\make_release.ps1 -AllowChanges from
+   a checkout of the patch source.
+3. In a separate game copy, back up p2den.dll and replace it with the
+   rebuilt p2_dark_en.dll renamed p2den.dll. The matching 32-bit libVLC
+   runtime and its plugins stay separately replaceable in the game folder.
+   You may modify the library and debug those modifications.
+
+For a reproducible build the release script verifies the binding headers
+against libvlcpp.sha256, using LF line endings. A local build with modified
+headers is marked as a test package.

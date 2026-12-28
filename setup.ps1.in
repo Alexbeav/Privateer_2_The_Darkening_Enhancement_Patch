@@ -1,0 +1,52 @@
+#requires -Version 5.1
+# Privateer 2 Enhancement Patch @NUMBER@. Run this from the unpacked ZIP.
+[CmdletBinding()]
+param([string]$Game, [switch]$Rollback)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+if (-not $PSBoundParameters.ContainsKey('Game')) {
+    $Game = Read-Host 'Folder containing the Windows DARK.EXE'
+}
+$Game = $Game.Trim().Trim('"')
+if (-not $Game) { throw 'No game folder was specified. Nothing was changed.' }
+$target = (Get-Item -LiteralPath $Game).FullName
+if (-not [IO.Directory]::Exists($target)) { throw 'Choose the folder containing DARK.EXE. Nothing was changed.' }
+$source = $PSScriptRoot
+if (-not $Rollback -and [IO.File]::Exists((Join-Path $source 'DARK.EXE'))) {
+    throw 'Run Setup.ps1 from a separate, freshly unpacked folder. Nothing was changed.'
+}
+
+# Inspect the libraries without loading any of them into this process. A
+# compatible replacement libVLC is allowed. Check its architecture here.
+function Assert-P2Runtime([string]$Folder, [IO.Stream]$Program) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $sum = [BitConverter]::ToString($sha.ComputeHash($Program)).Replace('-', '') }
+    finally { $sha.Dispose() }
+    if ($sum -ne '8ea24cf9b6a78d377f9c0300aa077b75f49298dc0d57895c042e149dff3b7b08') {
+        throw "Unrecognised DARK.EXE ($sum). Choose a supported English Windows copy. Nothing was changed."
+    }
+    foreach ($name in 'MSS32.dll', 'libvlc.dll', 'libvlccore.dll', 'plugins\codec\libavcodec_plugin.dll', 'plugins\demux\libmp4_plugin.dll') {
+        $path = Join-Path $Folder $name
+        if (-not [IO.File]::Exists($path)) { throw "$name is missing. Check the original patch and libVLC pack. Nothing was changed." }
+        $file = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+        try {
+            $s = $file.BaseStream
+            if ($s.Length -lt 64 -or $file.ReadUInt16() -ne 0x5a4d) { throw 'Missing executable header.' }
+            $s.Position = 60
+            $pe = $file.ReadUInt32()
+            if ($pe -lt 64 -or $pe + 26 -gt $s.Length) { throw 'Incomplete executable header.' }
+            $s.Position = $pe
+            if ($file.ReadUInt32() -ne 0x4550 -or $file.ReadUInt16() -ne 0x014c) { throw 'Expected an x86 library.' }
+            $s.Position = $pe + 22
+            if (-not ($file.ReadUInt16() -band 0x2000) -or $file.ReadUInt16() -ne 0x010b) { throw 'Expected a 32-bit DLL.' }
+        } catch { throw "$name cannot be used. $_ Nothing was changed." }
+        finally { $file.Dispose() }
+    }
+}
+
+if ($Rollback) {
+@ROLLBACK@
+} else {
+@INSTALL@
+}

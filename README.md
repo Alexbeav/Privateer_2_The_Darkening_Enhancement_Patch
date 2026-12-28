@@ -6,6 +6,15 @@ This patch uses DirectX 11 for rendering and will likely require Windows 10 or g
 
 HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.").
 
+## Trying this fork (build 61)
+
+Use a separate copy of the English Windows game and its movies. Start with Matt Wells' 0.5.1 files and the 32-bit libVLC pack linked below. Unpack the fork ZIP outside the game and run **Setup.ps1** as described in **INSTALL.txt**. Keep the unpacked folder and the backup for rollback. The fork contains no game assets or mods. Heaven Sent 0.1.152 uses a different game executable and patch version. Keep it in its own folder.
+
+- Open **P2Launcher.exe** first. Play checks the local save slots and required libraries before starting. Launching DARK.EXE directly skips that check. Keep an independent backup of your saves.
+- Choose **Video > Enable enhanced graphics** for widescreen, new 3D rendering and 60 fps. **Gameplay > Classic** changes the gameplay switches independently.
+- On **Mods**, enable a pack and use **Choose parts** if available. Press **Apply** and restart the game. Existing packs without a parts list keep their single switch. See [MODS.md](MODS.md) for shared resources and the pack format.
+- Proton support is experimental. The launcher offers inline choices under Wine to avoid menus that open in separate windows.
+
 ## Current list of enhancements:
 - Support for better quality movies via [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.") (no alternative movie packages exist at present). 
 - Windows UAC compliance when the game is installed under "Program Files (x86)".
@@ -33,11 +42,11 @@ These are on by default and each has its own setting in the "[SPACE]" section, 0
 - I'd also like to thank the creators of [radgametools](https://github.com/vogonsorg/radgametools ""), a compilation of Bink, Smacker, miles, etc binaries. From which, after a lot of trial and error I found a version of "MSS32.DLL" with the least amount of sound stutter. This file was originally listed in their project as "6.1d-mss32.DLL".
   
 ## Installation:
-- Click on [Releases](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases) and download the latest "p2_dark_en_x.x.x.zip" where "x" is the version number and [libvlc_min_pack_3.0.21.zip](https://github.com/mattwells77/Wing_Commander_III_Enhancement_Patch/releases/tag/libvlc_min_pack_3.0.21) files.
+- Click on [Releases](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases) and download the upstream 0.5.1 patch and [libvlc_min_pack_3.0.21.zip](https://github.com/mattwells77/Wing_Commander_III_Enhancement_Patch/releases/tag/libvlc_min_pack_3.0.21) files.
 - You may wish to rename or back-up the original "WAIL32.DLL", as this file will be replaced by this patch.
 - Extract the contents of these files to your Privateer 2 Install directory.
-- The zip of this fork ("p2_dark_en_fork_x.x.x.x.zip") goes on top of that. Follow its "INSTALL.txt": it keeps every file that is replaced and says how to go back.
-- Run the "DARK.EXE" to play.
+- Keep the ZIP of this fork separate. Follow its INSTALL.txt to install or roll back.
+- Open P2Launcher.exe and choose Play.
 
 #### CD version notes:
 - The patch is expecting a complete hard drive install. If you intend to play the game from CD's set "NO_CD=0" in the "p2_dark_en.ini".

@@ -1,7 +1,29 @@
 Privateer 2 Enhancement Patch, fork build @NUMBER@
 Source: commit @SOURCE@
 
-For the Windows version whose DARK.EXE loads P2DEN.dll, as the one on Steam does.
+QUICK INSTALL
+Use a separate copy of the supported English Windows game. Close the game and launcher.
+Extract this ZIP into a new empty folder outside the game. Keep it for rollback.
+In PowerShell in that unpacked folder, run the following command and enter the
+folder containing the Windows DARK.EXE when prompted.
+
+    .\Setup.ps1
+
+To go back, run this from the same unpacked folder and select the same game.
+
+    .\Setup.ps1 -Rollback
+
+You may also supply the folder on either command with -Game "C:\Games\Privateer 2\Windows".
+Setup checks the game executable and checks the architecture of the sound and video
+libraries and two essential plugins before installing. It checks every package file,
+keeps the previous files in before-@NUMBER@ beside DARK.EXE, then verifies installation.
+Start P2Launcher.exe only after Setup confirms success. If interrupted after backup,
+use -Rollback before starting the game. Rollback does not require the media libraries.
+
+Setup recognises the English Windows DARK.EXE with SHA-256
+8ea24cf9b6a78d377f9c0300aa077b75f49298dc0d57895c042e149dff3b7b08.
+Keep your game data and installed film packs. See NOTICE-libvlcpp.txt for the video
+library licence and rebuild instructions.
 
 If this is your first installation, install the original patch 0.5.1 first, with its libvlc pack. MSS32.dll and libvlc come with those
 and are not in this zip: https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases
@@ -11,6 +33,11 @@ This zip replaces these files, if they are there:
 All of them are kept, not only p2den.dll. The launcher and the patch belong together, so they go in together and go back together.
 Saved games are not touched. Settings are not touched either, but the game changes them when it runs, so a copy is kept.
 
+
+MANUAL FALLBACK FOR AN ALREADY VERIFIED GAME
+The two blocks below perform the same file and rollback checks. They assume that the
+Windows executable and installed dependencies have already been verified separately.
+Use Setup.ps1 for the game compatibility check.
 
 INSTALL
 1. Close the game and the launcher. Unpack this zip into a new, empty folder, not into the game's folder.
@@ -24,8 +51,8 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
 
 ----- install -----
 & {
-    $new  = 'C:\Downloads\p2_dark_en_fork_@NUMBER@'
-    $game = 'C:\Games\Privateer 2 The Darkening\Windows'
+    $new  = @NEW@
+    $game = @GAME@
 
     $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
     $names = @NAMES@
@@ -34,7 +61,7 @@ If it was cut off, for instance by a loss of power, old and new files can be mix
     if (-not (Test-Path -LiteralPath "$game\DARK.EXE")) { throw "There is no DARK.EXE in $game. Nothing was changed." }
     $hold = Lock-Game $game
     try {
-    if (Test-Path -LiteralPath $keep) { throw "$keep is there already. Go back first, then rename that folder. Nothing was changed." }
+@PREFLIGHT@    if (Test-Path -LiteralPath $keep) { throw "$keep is there already. Go back first, then rename that folder. Nothing was changed." }
     try {
         $list = [IO.File]::ReadAllBytes("$new\SHA256SUMS.txt")
         $sums = Read-List ([Text.Encoding]::ASCII.GetString($list) -split '\r?\n') ($names -ne 'SHA256SUMS.txt'); $files = Read-Files $new $sums
@@ -85,7 +112,7 @@ Keep the folder "before-@NUMBER@" until the game runs again as you want it. Your
 
 ----- go back -----
 & {
-    $game = 'C:\Games\Privateer 2 The Darkening\Windows'
+    $game = @GAME@
 
     $ErrorActionPreference = 'Stop'; $game = $game.TrimEnd('\')
     $names = @NAMES@

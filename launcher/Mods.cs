@@ -33,6 +33,8 @@ namespace P2Launcher
         public long GameData;
         public Dictionary<string, long> Pictures = new Dictionary<string, long>();
         public List<string> Features = new List<string>();
+        public int Parts, Selected;
+        public bool EmptySelection => Parts > 0 && Files.Count == 0 && Features.Count == 0;
     }
 
     /// <summary>The mods folder and mods.ini. The rules follow ModPack.cpp; only the patch itself checks what is in the game files.</summary>
@@ -44,6 +46,10 @@ namespace P2Launcher
         /// <summary>For all mods together.</summary>
         const long MaxGameData = 64L << 20, MaxPictures = 1L << 30;
         const int MaxEntries = 4096, MaxMods = 256, MaxInfo = 64 << 10, MaxPicture = 32 << 20, MaxPreview = 4 << 20, MaxIni = 1 << 20;
+        const int MaxComponentsFile = 1 << 20, MaxComponents = 4096, MaxComponentRows = 16384;
+        readonly Dictionary<string, HashSet<string>> disabled = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        const string Off = ";off\t";
+        string[] loadedIni = Array.Empty<string>();
         /// <summary>mods.ini is there but cannot be read. As in the patch all mods are off then, and it is not written over.</summary>
         public bool IsUnreadable { get; private set; }
         readonly Game game;
@@ -59,28 +65,52 @@ namespace P2Launcher
             public int Compare(string a, string b) => string.CompareOrdinal(Small(a), Small(b));
         }
 
+        string[] ReadIni()
+        {
+            if (File.Exists(game.ModsIni))
+                return new FileInfo(game.ModsIni).Length <= MaxIni ? File.ReadAllLines(game.ModsIni) : throw new IOException("mods.ini is too large.");
+            if (Directory.Exists(game.ModsIni))
+                throw new IOException("mods.ini is a directory.");
+            return Array.Empty<string>();
+        }
+
         /// <param name="readAll">Also open the mods which are off.</param>
         public void Load(bool readAll = false)
         {
             Mods.Clear();
+            disabled.Clear();
+            loadedIni = Array.Empty<string>();
             IsUnreadable = false;
             if (!Directory.Exists(game.ModsFolder))
                 return;
             // Windows also finds "a.p2mod2" for this pattern.
             var found = Directory.GetFiles(game.ModsFolder, "*.p2mod").Where(f => f.EndsWith(".p2mod", StringComparison.OrdinalIgnoreCase)).Select(Path.GetFileName).OrderBy(f => f, new NameOrder()).Take(MaxMods).ToList();
-            string[] lines = new string[0];
             try
             {
-                if (File.Exists(game.ModsIni))
-                    lines = new FileInfo(game.ModsIni).Length <= MaxIni ? File.ReadAllLines(game.ModsIni) : throw new IOException();
-                else if (Directory.Exists(game.ModsIni))
-                    throw new IOException();
+                loadedIni = ReadIni();
+                foreach (string line in loadedIni.Where(l => l.StartsWith(Off, StringComparison.Ordinal)))
+                {
+                    int tab = line.IndexOf('\t', Off.Length);
+                    if (tab <= Off.Length)
+                        throw new IOException();
+                    string key = Small(line.Substring(Off.Length, tab - Off.Length));
+                    if (!disabled.TryGetValue(key, out var ids))
+                        disabled[key] = ids = new HashSet<string>();
+                    foreach (string id in line.Substring(tab + 1).Split(','))
+                    {
+                        if (!PartId(id))
+                            throw new IOException();
+                        ids.Add(id);
+                    }
+                }
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
                 IsUnreadable = true;
+                loadedIni = Array.Empty<string>();
+                disabled.Clear();
             }
-            foreach (string text in lines)
+            foreach (string text in loadedIni)
             {
                 // A comment or a [title] is no mod's name, but a mod's name may start with ; or [ too.
                 int equals = text.LastIndexOf('=');
@@ -179,6 +209,8 @@ namespace P2Launcher
 
         static bool CannotJoin(Mod a, Mod b)
         {
+            if (a.EmptySelection || b.EmptySelection)
+                return false;
             bool names(Mod from, Mod to) => to.Id != "" && from.Conflicts.Contains(to.Id, StringComparer.OrdinalIgnoreCase);
             return (a.Group != "" && a.Group.Equals(b.Group, StringComparison.OrdinalIgnoreCase)) || names(a, b) || names(b, a);
         }
@@ -196,20 +228,28 @@ namespace P2Launcher
         Mod Open(string file, bool isOn, bool readAll)
         {
             string path = Path.Combine(game.ModsFolder, file);
-            Mod mod = isOn || readAll ? Read(path, game) : new Mod { FileName = file, Name = Path.GetFileNameWithoutExtension(file) };
+            Mod mod = isOn || readAll ? ReadSelected(path, file) : new Mod { FileName = file, Name = Path.GetFileNameWithoutExtension(file) };
             mod.IsOn = isOn;
             return mod;
         }
 
+        Mod ReadSelected(string path, string file, bool all = false, Dictionary<string, string> parts = null)
+        {
+            disabled.TryGetValue(Small(file), out var off);
+            return Read(path, game, all, off, parts);
+        }
+
         /// <summary>Says why a mod file cannot be used under "Problem". With "all", every file in it is unpacked and looked at too.</summary>
-        public static Mod Read(string path, Game game, bool all = false)
+        public static Mod Read(string path, Game game, bool all = false) => Read(path, game, all, null, null);
+
+        static Mod Read(string path, Game game, bool all, HashSet<string> off, Dictionary<string, string> parts)
         {
             var mod = new Mod { FileName = Path.GetFileName(path), Name = Path.GetFileNameWithoutExtension(path), IsRead = true };
             try
             {
                 using (FileStream file = OpenZip(path))
                 using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
-                    Read(zip, mod, game, all);
+                    Read(zip, mod, game, all, off, parts);
             }
             catch (InvalidDataException error)
             {
@@ -259,9 +299,10 @@ namespace P2Launcher
             }
         }
 
-        static void Read(ZipArchive zip, Mod mod, Game game, bool all)
+        static void Read(ZipArchive zip, Mod mod, Game game, bool all, HashSet<string> off, Dictionary<string, string> parts)
         {
             Dictionary<string, object> info = null;
+            ZipArchiveEntry components = null;
             var names = new HashSet<string>();
             long unpacked = 0;
             string wrong = "";
@@ -276,6 +317,8 @@ namespace P2Launcher
                     throw Wrong("It unpacks to too much data.");
                 if (name == "mod.json")
                     info = new JavaScriptSerializer { MaxJsonLength = MaxInfo, RecursionLimit = 17 }.DeserializeObject(Encoding.UTF8.GetString(Bytes(entry, MaxInfo)).TrimStart('\uFEFF')) as Dictionary<string, object>;
+                if (name == "components.tsv")
+                    components = entry;
                 if (wrong != "" || name.EndsWith("/"))
                     continue;
                 if (Programs.Contains(Extension(name)))
@@ -322,14 +365,65 @@ namespace P2Launcher
                 mod.Problem = "It needs a feature this patch does not have: " + Short(unknown) + ".";
             else
                 mod.Problem = wrong;
-            if (!all || mod.Problem != "")
+            if (mod.Problem != "")
                 return;
-            foreach (ZipArchiveEntry entry in zip.Entries.Where(e => mod.Files.Contains(Small(e.FullName))))
+            if (all)
+                foreach (ZipArchiveEntry entry in zip.Entries.Where(e => mod.Files.Contains(Small(e.FullName))))
+                {
+                    string name = Small(entry.FullName);
+                    byte[] data = Bytes(entry, MaxUnpacked);
+                    if (Extension(name) == "png" ? !IsPicture(data, 2048) : !IsGameFile(data))
+                        throw Wrong(Short(name) + (Extension(name) == "png" ? " is not a PNG picture of at most 2048 x 2048." : " is not a valid game file."));
+                }
+            if (components != null)
+                SelectFiles(zip, components, mod, off, parts ?? new Dictionary<string, string>());
+        }
+
+        static bool PartId(string id) => id.Length > 0 && id.Length <= 64 &&
+            id.All(c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-');
+
+        // Same rows and rules as Omitted_Files in ModPack.cpp. Nothing here is a path on disk.
+        static void SelectFiles(ZipArchive zip, ZipArchiveEntry manifest, Mod mod, HashSet<string> off, Dictionary<string, string> parts)
+        {
+            string text = new UTF8Encoding(false, true).GetString(Bytes(manifest, MaxComponentsFile));
+            const string error = "Its components.tsv is invalid or names a missing file.";
+            var rows = new HashSet<(string, string)>();
+            var chosen = new Dictionary<string, bool>();
+            for (int start = 0; start < text.Length;)
+            {
+                int end = text.IndexOf('\n', start);
+                if (end < 0)
+                    end = text.Length;
+                string line = text.Substring(start, end - start);
+                start = end + 1;
+                if (line.EndsWith("\r", StringComparison.Ordinal))
+                    line = line.Substring(0, line.Length - 1);
+                string[] fields = line.Split(new[] { '\t' }, 4);
+                if (fields.Length != 3)
+                    throw Wrong(error);
+                string id = fields[0], label = fields[1], name = Small(fields[2]);
+                if (!PartId(id) || label == "" || Encoding.UTF8.GetByteCount(label) > 100 || label != label.Trim(' ') ||
+                    label.Any(c => c < 32 || c == 127) || !mod.Files.Contains(name) || !rows.Add((id, name)) || rows.Count > MaxComponentRows ||
+                    (parts.TryGetValue(id, out string first) && first != label))
+                    throw Wrong(error);
+                parts[id] = label;
+                if (parts.Count > MaxComponents)
+                    throw Wrong(error);
+                chosen[name] = off == null || !off.Contains(id) || (chosen.TryGetValue(name, out bool keep) && keep);
+            }
+            if (parts.Count == 0)
+                throw Wrong(error);
+            mod.Parts = parts.Count;
+            mod.Selected = parts.Keys.Count(id => off == null || !off.Contains(id));
+            foreach (var entry in zip.Entries)
             {
                 string name = Small(entry.FullName);
-                byte[] data = Bytes(entry, MaxUnpacked);
-                if (Extension(name) == "png" ? !IsPicture(data, 2048) : !IsGameFile(data))
-                    throw Wrong(Short(name) + (Extension(name) == "png" ? " is not a PNG picture of at most 2048 x 2048." : " is not a valid game file."));
+                if (chosen.TryGetValue(name, out bool keep) && !keep)
+                {
+                    mod.Files.Remove(name);
+                    if (!mod.Pictures.Remove(name))
+                        mod.GameData -= entry.Length;
+                }
             }
         }
 
@@ -450,14 +544,86 @@ namespace P2Launcher
             Directory.CreateDirectory(folder);
             var text = new List<string> { "; One line per mod: file name=1 is on, =0 is off. Lower in the list wins.", "[mods]" };
             text.AddRange(Mods.Select(m => m.FileName + "=" + (m.IsOn ? "1" : "0")));
+            foreach (Mod mod in Mods)
+                if (disabled.TryGetValue(Small(mod.FileName), out var ids) && ids.Count != 0)
+                    text.Add(Off + mod.FileName + "\t" + string.Join(",", ids.OrderBy(s => s, StringComparer.Ordinal)));
+            byte[] data = new UTF8Encoding(false).GetBytes(string.Join("\r\n", text) + "\r\n");
+            if (data.Length > MaxIni)
+                throw new IOException("Too many settings for mods.ini. The previous choices are unchanged.");
             // Written in full first, so that a crash or a full disk leaves the old list.
-            using (var file = new FileStream(next, FileMode.CreateNew, FileAccess.Write))
+            bool created = false;
+            try
             {
-                byte[] data = new UTF8Encoding(false).GetBytes(string.Join("\r\n", text) + "\r\n");
-                file.Write(data, 0, data.Length);
-                file.Flush(true);
+                using (var file = new FileStream(next, FileMode.CreateNew, FileAccess.Write))
+                {
+                    created = true;
+                    file.Write(data, 0, data.Length);
+                    file.Flush(true);
+                }
+            }
+            catch
+            {
+                if (created)
+                    File.Delete(next);
+                throw;
             }
             PutInPlace(next, game.ModsIni);
+            loadedIni = text.ToArray();
+        }
+
+        /// <summary>Only the open editor needs every label. Its selection is a copy until Apply.</summary>
+        public Dictionary<string, string> Parts(Mod mod, out HashSet<string> off)
+        {
+            var labels = new Dictionary<string, string>();
+            Mod read = ReadSelected(Path.Combine(game.ModsFolder, mod.FileName), mod.FileName, false, labels);
+            if (read.Problem != "" || labels.Count == 0)
+                throw new IOException(read.Problem != "" ? read.Problem : "This pack has changed. Open Mods again.");
+            disabled.TryGetValue(Small(mod.FileName), out var ids);
+            off = ids == null ? new HashSet<string>() : new HashSet<string>(labels.Keys.Where(ids.Contains));
+            return labels;
+        }
+
+        public List<Mod> ApplyParts(Mod mod, Dictionary<string, string> expected, HashSet<string> off)
+        {
+            int at = Mods.IndexOf(mod);
+            var labels = new Dictionary<string, string>();
+            Mod copy = Read(Path.Combine(game.ModsFolder, mod.FileName), game, true, off, labels);
+            if (copy.Problem != "")
+                throw new IOException(copy.Problem);
+            if (at < 0 || labels.Count == 0 || copy.Id != mod.Id || expected.Count != labels.Count ||
+                expected.Any(p => !labels.TryGetValue(p.Key, out string label) || label != p.Value) || off.Any(id => !labels.ContainsKey(id)))
+                throw new IOException("This pack has changed. Open Mods and choose again.");
+            var before = Mods.ToDictionary(m => m, m => new { m.IsOn, m.IsTooMuch });
+            string key = Small(mod.FileName);
+            disabled.TryGetValue(key, out var previous);
+            copy.IsOn = mod.IsOn;
+            Mods[at] = copy;
+            try
+            {
+                var rivals = copy.IsOn ? TryOn(copy) : new List<Mod>();
+                if (rivals == null)
+                    throw new IOException(TooMuchTogether);
+                disabled[key] = new HashSet<string>(off);
+                // This page can stay open while a second launcher changes the list.
+                if (!loadedIni.SequenceEqual(ReadIni()))
+                    throw new IOException("The mod list changed while you were choosing parts. Open Mods and choose again.");
+                Save();
+                return rivals;
+            }
+            catch
+            {
+                Mods[at] = mod;
+                foreach (var was in before)
+                {
+                    was.Key.IsOn = was.Value.IsOn;
+                    was.Key.IsTooMuch = was.Value.IsTooMuch;
+                }
+                if (previous != null)
+                    disabled[key] = previous;
+                else
+                    disabled.Remove(key);
+                throw;
+            }
         }
 
         /// <summary>A name that no other file has, so whatever is written there and deleted again is ours.</summary>
@@ -506,7 +672,7 @@ namespace P2Launcher
                 File.SetAttributes(next, FileAttributes.Normal);
             }
             // The copy is what is checked, as that is what will be used.
-            Mod copy = Read(isThere ? target : next, game, true);
+            Mod copy = ReadSelected(isThere ? target : next, Path.GetFileName(target), true);
             if (copy.Problem != "")
             {
                 if (!isThere)
@@ -539,12 +705,15 @@ namespace P2Launcher
         /// <summary>Switches a mod on if all of it can be used and there is room for it, and its rivals off. Otherwise nothing changes, and "why" says why.</summary>
         public List<Mod> TurnOn(Mod mod, out string why)
         {
-            Mod now = Read(Path.Combine(game.ModsFolder, mod.FileName), game, true);
+            Mod now = ReadSelected(Path.Combine(game.ModsFolder, mod.FileName), mod.FileName, true);
             why = mod.Problem = now.Problem;
             if (why != "")
                 return new List<Mod>();
             mod.GameData = now.GameData;
             mod.Pictures = now.Pictures;
+            mod.Files = now.Files;
+            mod.Parts = now.Parts;
+            mod.Selected = now.Selected;
             var off = TryOn(mod);
             why = off == null ? TooMuchTogether : "";
             return off ?? new List<Mod>();

@@ -38,6 +38,25 @@ If two such mods are on all the same, the lower one in the list is used, unless 
 
 Mods that `mods.ini` does not list are on. If `mods.ini` is there but cannot be read, all mods are off.
 
+## Choose individual ships or other parts
+
+On the launcher's **Mods** page, open **Choose parts** on a pack that offers it. Search by name or ID, switch individual items, then press **Apply**. **All on** and **All off** affect the entire pack, including parts hidden by the search. **Cancel** discards your edits. The pack's main switch turns it off and back on without losing your choices. Restart the game to see the result.
+
+To offer these controls, set `needs_patch` to `0.5.1.61` or later and place a UTF-8 file named `components.tsv` beside `mod.json`. Use no heading or byte order mark. Each line contains the component ID, the label players see and one existing file path in the zip, separated by tabs.
+
+```text
+alpha	Alpha fighter	files/SPACEGEO/alpha_d1.iff
+alpha	Alpha fighter	files/SPACEGEO/alpha_d2.iff
+alpha	Alpha fighter	files/HD/metal.color.png
+beta	Beta freighter	files/SPACEGEO/beta_d1.iff
+beta	Beta freighter	files/HD/metal.color.png
+```
+
+- List every model detail level and every optional surface that belongs to the item. Repeat the same ID and label for each of its files. Use lower-case English letters, digits, underscores and hyphens for the ID, up to 64 characters. Use a single-line label of up to 100 UTF-8 bytes without leading or trailing spaces.
+- For a shared file, add one row for each component that needs it. Here the metal surface stays active while either ship is selected. If an original ship also uses that texture, it can still show the shared surface. To isolate its appearance, give the new model a distinct texture name.
+- Files without a row and built-in features remain active while the pack is on. Switch the whole pack off to disable those too. Earlier packs work unchanged. The loader still validates every file, including disabled ones. A repeated ID/path pair, inconsistent label or missing file invalidates the pack.
+- Parts start on. The launcher records only disabled IDs in `mods.ini`, in a line with `;off`, the archive file name and a comma-separated list of IDs, separated by tabs. Keep file names and IDs stable between updates. The launcher never rewrites the archive.
+
 ## What a mod can change
 
 | In the zip | Changes |
@@ -57,6 +76,7 @@ For your own experiments, `ALLOW_UNCHECKED_FILES=1` under `[MODS]` in `p2_dark_e
 | --- | --- |
 | A mod | 256 MB, also when unpacked, and 4096 files |
 | `mod.json` | 64 KB |
+| `components.tsv` | 1 MiB, 4,096 parts and 16,384 rows |
 | A picture | 2048 x 2048 PNG, 32 MB |
 | `preview.png` | 2048 x 2048 PNG, 4 MB |
 | Game files of all mods together | 64 MB |

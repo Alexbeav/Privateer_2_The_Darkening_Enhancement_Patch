@@ -1337,8 +1337,6 @@ bool Display_Dx_Recover();
 // Another number for each device.
 UINT Display_Dx_Device_Number();
 
-BOOL Get_Monitor_Refresh_Rate(HWND hwnd, DXGI_RATIONAL* refreshRate);
-
 void Reset_DX11_Shader_Defaults();
 
 void Set_Space2D_Surface_SamplerState_From_Config();

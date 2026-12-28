@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -69,10 +70,37 @@ namespace P2Launcher
                 throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
+        // A drawing size and a graphics preset each have several settings that belong together.
+        // Stage a copy beside the original so an unsuccessful edit cannot leave half a selection.
+        internal void WriteSpace(params (string Key, string Value)[] changes)
+        {
+            string next = MainIni + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            byte[] original = File.ReadAllBytes(MainIni);
+            var file = new FileStream(next, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            try
+            {
+                using (file)
+                    file.Write(original, 0, original.Length);
+                foreach (var change in changes)
+                    Write(next, "SPACE", change.Key, change.Value);
+                if (changes.Any(c => Read(next, "SPACE", c.Key, "") != c.Value))
+                    throw new IOException("The new graphics settings could not be saved.");
+                if (!File.ReadAllBytes(MainIni).SequenceEqual(original))
+                    throw new IOException("The settings changed during the edit. Open Video again and try once more.");
+                File.Replace(next, MainIni, null, true);
+            }
+            finally { File.Delete(next); }
+        }
+
+        internal void EnableEnhancedGraphics() => WriteSpace(("WIDE", "1"), ("NEW_3D", "1"), ("SMOOTH", "1"), ("SMOOTH_TO_SCREEN", "0"));
+
+        internal string MissingRuntime() => string.Join(", ", new[] { "WAIL32.dll", "MSS32.dll", "libvlc.dll", "libvlccore.dll" }
+            .Where(name => !File.Exists(Path.Combine(Folder, name))));
+
         /// <summary>Has the patch write its settings file with the defaults, if there is none yet.</summary>
         public void Prepare()
         {
-            if (!IsFound || !HasPatch || File.Exists(MainIni))
+            if (!IsFound || !HasPatch || File.Exists(MainIni) || MissingRuntime() != "")
                 return;
             using (Process process = Start("/build_config"))
                 process.WaitForExit(15000);
@@ -132,7 +160,17 @@ namespace P2Launcher
         public Process Start(string arguments = "")
         {
             using (Turn turn = Turn.Take(3000))
-                return turn == null ? throw new IOException("The saved games are being changed just now. Try again in a moment.") : Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
+            {
+                if (turn == null)
+                    throw new IOException("The saved games are being changed just now. Try again in a moment.");
+                if (arguments == "" || arguments == "/recovery")
+                {
+                    string problem = new SaveList(this).StartupProblem();
+                    if (problem != "")
+                        throw new IOException(problem);
+                }
+                return Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
+            }
         }
     }
 }
