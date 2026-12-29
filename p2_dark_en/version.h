@@ -26,7 +26,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define VERSION_MINOR 5
 #define VERSION_REVISION 1
 // The number of this fork's test build, 0 in the original. Mods can ask for it in "needs_patch".
-#define VERSION_BUILD 62
+#define VERSION_BUILD 63
 
 #define STRINGIZE2(s) #s
 #define STRINGIZE(s) STRINGIZE2(s)

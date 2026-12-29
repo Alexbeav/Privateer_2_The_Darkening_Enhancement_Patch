@@ -13,6 +13,8 @@ namespace P2Launcher
         public string FileName = "", Name = "", Version = "", Author = "", Description = "", Id = "";
         /// <summary>What the author calls it: a type such as UI, Ships or Graphics, and any tags.</summary>
         public string Type = "";
+        public string Website = "";
+        public string[] Previews = Array.Empty<string>();
         public List<string> Tags = new List<string>();
         /// <summary>Only one mod of a group can be on.</summary>
         public string Group = "";
@@ -308,6 +310,10 @@ namespace P2Launcher
             string wrong = "";
             if (zip.Entries.Count > MaxEntries)
                 throw Wrong("It holds too many files.");
+            mod.Previews = zip.Entries.Where(e => e.Length >= 33 && e.Length <= MaxPreview)
+                .Select(e => Small(e.FullName)).Where(IsPreviewName)
+                .OrderBy(n => n == "preview.png" ? 0 : 1)
+                .ThenBy(n => n, StringComparer.Ordinal).Take(12).ToArray();
             foreach (ZipArchiveEntry entry in zip.Entries)
             {
                 string name = Small(entry.FullName);
@@ -346,6 +352,7 @@ namespace P2Launcher
             mod.Author = Short(text("author"));
             mod.Description = Short(text("description"), 600);
             mod.Id = text("id");
+            mod.Website = Website(new[] { text("url"), text("link"), text("homepage") });
             mod.Type = Short(text("type").Trim());
             mod.Group = text("group");
             mod.Tags.AddRange(words("tags").Concat(words("tag")).Select(t => Short(t.Trim())).Where(t => t != "").Distinct(StringComparer.OrdinalIgnoreCase).Take(12));
@@ -517,15 +524,36 @@ namespace P2Launcher
             return data;
         }
 
-        /// <summary>The mod's preview.png, or null. Read when it is shown and not kept.</summary>
-        public byte[] Preview(Mod mod)
+        static bool IsPreviewName(string name) => name == "preview.png" ||
+            (name.Length <= 80 && System.Text.RegularExpressions.Regex.IsMatch(name,
+                @"^(?:previews/|preview-)[a-z0-9][a-z0-9_.-]*\.png\z"));
+
+        static string Website(IEnumerable<string> candidates)
         {
+            foreach (var value in candidates)
+            {
+                if (value.Length > 2048 || !value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    value.Any(c => char.IsControl(c) || c == '\\' || c == '"' || char.IsWhiteSpace(c))) continue;
+                if (Uri.TryCreate(value, UriKind.Absolute, out var url) && url.Scheme == Uri.UriSchemeHttps &&
+                    url.HostNameType == UriHostNameType.Dns && url.UserInfo == "" && !url.IsLoopback &&
+                    url.IsWellFormedOriginalString()) return url.AbsoluteUri;
+            }
+            return "";
+        }
+
+        // Gallery data stays inside the ZIP. Keep one bounded full-size image for the selected mod.
+        public byte[] Preview(Mod mod) => Preview(mod, 0);
+
+        public byte[] Preview(Mod mod, int index)
+        {
+            if (index < 0 || index >= mod.Previews.Length) return null;
             try
             {
                 using (FileStream file = OpenZip(Path.Combine(game.ModsFolder, mod.FileName)))
                 using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
                 {
-                    ZipArchiveEntry entry = zip.Entries.FirstOrDefault(e => Small(e.FullName) == "preview.png");
+                    if (zip.Entries.Count > MaxEntries) return null;
+                    ZipArchiveEntry entry = zip.Entries.FirstOrDefault(e => Small(e.FullName) == mod.Previews[index]);
                     byte[] data = entry == null ? null : Bytes(entry, MaxPreview);
                     return data != null && IsPicture(data, 2048) ? data : null;
                 }
@@ -720,6 +748,40 @@ namespace P2Launcher
         }
 
         /// <summary>What a mod does to the ones above it, and the ones below to it.</summary>
+        // A shared filename, an exclusive group, and a different rendering path
+        // have different effects. Describe only enabled components of each pack.
+        public IEnumerable<string> Interactions(Mod mod)
+        {
+            if (mod.Skipped != "" || mod.EmptySelection) yield break;
+            int at = Mods.IndexOf(mod);
+            for (int i = 0; i < Mods.Count; ++i)
+            {
+                Mod other = Mods[i];
+                if (i == at || other.Skipped != "" || other.EmptySelection || (!mod.IsOn && !other.IsOn)) continue;
+                if (CannotJoin(mod, other))
+                {
+                    yield return (mod.IsOn ? "Alternative to " : "Enabling this switches off ") + other.Name + ".";
+                    continue;
+                }
+                int count = mod.Files.Count(other.Files.Contains);
+                if (count > 0)
+                {
+                    string what = count + (count == 1 ? " shared file" : " shared files");
+                    string result = mod.IsOn && other.IsOn ? " takes priority." : " would take priority if both were on.";
+                    yield return what + " with " + other.Name + ". " + (at > i ? mod.Name : other.Name) + result;
+                }
+                if (!mod.IsOn || !other.IsOn) continue;
+                bool hermes(Mod a, Mod b) => a.Files.Contains("files/spacegeo/her_d1.iff") &&
+                    new[] { "color", "normal", "surface", "glow" }.All(k => b.Files.Contains("files/planets/her." + k + ".png"));
+                if (hermes(mod, other) || hermes(other, mod))
+                {
+                    var provider = hermes(mod, other) ? other : mod;
+                    yield return "Hermes uses the maps from " + provider.Name +
+                        " when enhanced planets are active. The base model is still available for the standard view.";
+                }
+            }
+        }
+
         public string Clashes(Mod mod)
         {
             if (!mod.IsOn || mod.Skipped != "")

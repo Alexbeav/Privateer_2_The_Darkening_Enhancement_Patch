@@ -69,8 +69,10 @@ namespace P2Launcher
                     narrow ? 9 : 14, shortWindow ? 8 : 15);
                 Cover.Height = narrow ? 202 : 262;
                 SetPageMargins();
+                FitModBrowser();
             };
             Cover.SizeChanged += (s, e) => Wordmark.Width = Math.Min(356, Math.Max(240, e.NewSize.Width * .45));
+            Scroll.SizeChanged += (s, e) => FitModBrowser();
             AllowDrop = true;
             Drop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddMods(files); };
             Activated += (s, e) => { if (page == "Mods" || page == "Saves") Show(page); };
@@ -113,6 +115,7 @@ namespace P2Launcher
         {
             double at = name == page ? Scroll.VerticalOffset : 0;
             page = name;
+            PageFrame.MaxWidth = name == "Mods" ? 1380 : 1080;
             foreach (Button tab in Tabs.Children)
             {
                 bool isThis = (string)tab.Content == name;
@@ -123,6 +126,7 @@ namespace P2Launcher
                 AutomationProperties.SetItemStatus(tab, isThis ? "Selected" : "");
             }
             Side.Visibility = Visibility.Collapsed;
+            modPanes = null;
             Page.Children.Clear();
             Cover.Visibility = name == "Play" ? Visibility.Visible : Visibility.Collapsed;
             PlayButton.IsDefault = name == "Play";
@@ -276,10 +280,18 @@ namespace P2Launcher
             };
         }
 
+        Storefront store;
+        Action<ProcessStartInfo> sendToStore = request => Process.Start(request)?.Dispose();
+
         void Launch(object sender, RoutedEventArgs args)
         {
-            if (page == "Play" && Try(() => game.Start().Dispose()))
-                Close();
+            if (page != "Play") return;
+            if (sender == PlayButton && store != null)
+            {
+                if (Try(() => game.StartThrough(() => sendToStore(store.Request())))) Close();
+                return;
+            }
+            if (Try(() => game.Start().Dispose())) Close();
         }
 
         void PlaySection(string title, string link, string destination)
@@ -300,6 +312,13 @@ namespace P2Launcher
         void ShowPlay()
         {
             PlayButton.IsEnabled = game.IsFound && game.HasPatch;
+            store = null;
+            if (PlayButton.IsEnabled) Try(() => store = Storefront.At(game.Folder));
+            PlayButton.Content = store == null ? "Play" : "Play through " + store.Client;
+            PlayButton.Width = store == null ? 174 : store.Store == "Steam" ? 231 : 276;
+            PlayButton.FontSize = store == null ? 19 : 17;
+            PlayButton.ToolTip = store == null ? null : "Choose the Windows version in " + store.Client + ". Client settings determine overlay and playtime tracking.";
+            DirectPlay.Visibility = store == null ? Visibility.Collapsed : Visibility.Visible;
             if (!game.IsFound)
                 Page.Children.Add(Text("DARK.EXE is not here. Put the launcher in the game's Windows folder, next to DARK.EXE.", "Warn", 15, 12));
             else if (!game.HasPatch)
@@ -831,7 +850,10 @@ namespace P2Launcher
                     continue;
                 List<Mod> off = null;
                 if (Try(() => off = mods.Add(file)))
-                    Say("Added " + Path.GetFileName(file) + "." + TurnedOff(off));
+                {
+                    selectedPack = Path.GetFileName(file);
+                    Say("Added " + selectedPack + "." + TurnedOff(off));
+                }
             }
             Show("Mods");
         }
@@ -840,7 +862,7 @@ namespace P2Launcher
 
         void ShowMods()
         {
-            Page.Children.Add(Text("Changes apply the next time the game starts. If two mods change the same thing, the lower one wins.", "Muted", 14, 12));
+            Page.Children.Add(Text("Changes apply on restart. For shared files, the lower mod wins.", "Muted", 14, 12));
             var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
             var add = new Button { Content = "Add a mod", Margin = new Thickness(0, 0, 8, 0) };
             add.Click += (s, e) =>
@@ -858,8 +880,7 @@ namespace P2Launcher
                 Page.Children.Add(Text("All mods are off, because mods.ini cannot be read. It is left as it is. Close what is using it, or delete it to start a new list: " + game.ModsIni, "Warn", 14, 10));
             if (mods.Mods.Count == 0)
                 Page.Children.Add(Text("No mods yet. Drop a .p2mod file on this window to add one.", "Text", 15));
-            foreach (Mod mod in mods.Mods)
-                Page.Children.Add(ModCard(mod));
+            if (mods.Mods.Count != 0) BuildModBrowser();
         }
 
         // A separate view keeps the list wide enough to read even on a small screen. Nothing is
@@ -873,6 +894,7 @@ namespace P2Launcher
             int first = 0;
             double savedScroll = Scroll.VerticalOffset;
             page = "Mod contents";
+            modPanes = null;
             Page.Children.Clear();
             Scroll.ScrollToTop();
             Page.Children.Add(Text(mod.Name, "Text", 23, 4));
@@ -963,100 +985,7 @@ namespace P2Launcher
             redraw();
         }
 
-        FrameworkElement ModCard(Mod mod)
-        {
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            // Read once the page is there, one after another. Only the small picture is kept, and only while the page is shown.
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, (Action)(() =>
-            {
-                if (page != "Mods" || !mods.Mods.Contains(mod))
-                    return;
-                var picture = ReadPicture(mods.Preview(mod));
-                if (picture != null)
-                    grid.Children.Add(new Image { Source = picture, Width = 128, MaxHeight = 80, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Top });
-            }));
-            var words = new StackPanel();
-            words.Children.Add(Text((mod.Name + "  " + mod.Version).Trim(), mod.IsOn ? "Text" : "Muted", 16.5));
-            words.Children.Add(Text((mod.Author == "" ? "" : "by " + mod.Author + ",  ") + mod.FileName, "Muted", 12.5, 3));
-            if (mod.Type != "" || mod.Tags.Count > 0)
-            {
-                var labels = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
-                foreach (string label in new[] { mod.Type }.Where(t => t != "").Concat(mod.Tags))
-                {
-                    bool isType = labels.Children.Count == 0 && mod.Type != "";
-                    labels.Children.Add(new Border
-                    {
-                        Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = Colour(isType && mod.IsOn ? "Text" : "Muted"), MaxWidth = 200, TextTrimming = TextTrimming.CharacterEllipsis },
-                        Background = Colour(isType ? "Button" : "Panel"), BorderBrush = Colour("Edge"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 6, 3)
-                    });
-                }
-                words.Children.Add(labels);
-            }
-            if (mod.Description != "")
-                words.Children.Add(Text(mod.Description, mod.IsOn ? "Text" : "Muted", 13.5));
-            if (mod.Features.Contains("hud"))
-                words.Children.Add(Text("Needs widescreen and new 3D graphics. Both are on the Video page.", "Orange", 13));
-            string clash = mods.Clashes(mod);
-            if (mod.Skipped != "")
-                words.Children.Add(Text("This mod will be skipped. " + mod.Skipped, "Warn", 13));
-            else if (clash != "")
-                words.Children.Add(Text(clash, "Warn", 13));
-            if (mod.Parts > 0 && mod.Problem == "")
-            {
-                var parts = new WrapPanel { Margin = new Thickness(0, 7, 0, 0) };
-                var choose = new Button { Content = "Choose parts", IsEnabled = !mods.IsUnreadable, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 9, 0) };
-                AutomationProperties.SetName(choose, "Choose parts of " + mod.Name);
-                choose.Click += (s, e) => Try(() => ChooseParts(mod));
-                if (returnToPack == mod.FileName)
-                    choose.Loaded += (s, e) => choose.Focus();
-                parts.Children.Add(choose);
-                var count = Text(mod.Selected + " of " + mod.Parts + " selected", "Muted", 13);
-                count.VerticalAlignment = VerticalAlignment.Center;
-                parts.Children.Add(count);
-                words.Children.Add(parts);
-            }
-            Grid.SetColumn(words, 1);
-            grid.Children.Add(words);
-
-            var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
-            int at = mods.Mods.IndexOf(mod);
-            Button arrow(string text, string name, int by, bool isEnabled)
-            {
-                var button = new Button { Content = text, Padding = new Thickness(11, 3, 11, 3), Margin = new Thickness(0, 0, 6, 0), IsEnabled = isEnabled, ToolTip = name };
-                AutomationProperties.SetName(button, name + ": " + mod.Name);
-                button.Click += (s, e) => { if (Try(() => mods.Move(mod, by))) Say("Saved."); Show("Mods"); };
-                return button;
-            }
-            side.Children.Add(arrow("\u2191", "Move up", -1, at > 0));
-            side.Children.Add(arrow("\u2193", "Move down", 1, at < mods.Mods.Count - 1));
-            var box = new CheckBox { IsChecked = mod.IsOn, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-            AutomationProperties.SetName(box, mod.Name);
-            box.Click += (s, e) =>
-            {
-                mod.IsOn = false;
-                string why = "";
-                var off = box.IsChecked == true ? mods.TurnOn(mod, out why) : new List<Mod>();
-                if (box.IsChecked == true && !mod.IsOn)
-                    Say(mod.Name + " stays off. " + why, true);
-                else if (Try(mods.Save))
-                    Say(off.Count > 0 ? mod.Name + " is on." + TurnedOff(off) : "Saved.");
-                else
-                {
-                    mod.IsOn = !mod.IsOn;
-                    off.ForEach(m => m.IsOn = true);
-                }
-                Show("Mods");
-            };
-            side.Children.Add(box);
-            Grid.SetColumn(side, 2);
-            grid.Children.Add(side);
-            return new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour(mod.IsOn ? "Edge" : "Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8) };
-        }
-
-        static BitmapSource ReadPicture(byte[] data)
+        static BitmapSource ReadPicture(byte[] data, int maxSide = 128)
         {
             if (data == null)
                 return null;
@@ -1067,14 +996,15 @@ namespace P2Launcher
                 picture.StreamSource = new MemoryStream(data);
                 // The longer side, so that a very tall picture is not large either. The size was checked before.
                 if (data[16] * 16777216L + data[17] * 65536 + data[18] * 256 + data[19] >= data[20] * 16777216L + data[21] * 65536 + data[22] * 256 + data[23])
-                    picture.DecodePixelWidth = 256;
+                    picture.DecodePixelWidth = maxSide;
                 else
-                    picture.DecodePixelHeight = 256;
+                    picture.DecodePixelHeight = maxSide;
                 picture.CacheOption = BitmapCacheOption.OnLoad;
                 picture.EndInit();
+                picture.Freeze();
                 return picture;
             }
-            catch (Exception error) when (error is NotSupportedException || error is IOException || error is ArgumentException || error is FormatException)
+            catch (Exception error) when (error is NotSupportedException || error is IOException || error is ArgumentException || error is FormatException || error is System.Runtime.InteropServices.COMException || error is InvalidOperationException)
             {
                 return null;
             }

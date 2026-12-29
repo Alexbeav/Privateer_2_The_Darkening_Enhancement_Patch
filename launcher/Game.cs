@@ -157,7 +157,11 @@ namespace P2Launcher
         }
 
         /// <summary>Not while a saved game is put into a slot, by this launcher or another one.</summary>
-        public Process Start(string arguments = "")
+        public Process Start(string arguments = "") => StartChecked(arguments, null);
+
+        internal void StartThrough(Action request) => StartChecked("", request);
+
+        Process StartChecked(string arguments, Action request)
         {
             using (Turn turn = Turn.Take(3000))
             {
@@ -168,6 +172,11 @@ namespace P2Launcher
                     string problem = new SaveList(this).StartupProblem();
                     if (problem != "")
                         throw new IOException(problem);
+                }
+                if (request != null)
+                {
+                    request();
+                    return null;
                 }
                 return Process.Start(new ProcessStartInfo(Exe, arguments) { WorkingDirectory = Folder, UseShellExecute = false });
             }

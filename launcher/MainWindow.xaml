@@ -39,7 +39,7 @@
       </DockPanel>
     </Border>
     <ScrollViewer x:Name="Scroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Focusable="False">
-      <StackPanel MaxWidth="1080" HorizontalAlignment="Stretch">
+      <StackPanel x:Name="PageFrame" MaxWidth="1080" HorizontalAlignment="Stretch">
         <Grid x:Name="Cover" Height="262" ClipToBounds="True" Visibility="Collapsed">
           <Rectangle IsHitTestVisible="False"><Rectangle.Fill>
             <ImageBrush x:Name="Sky" Stretch="UniformToFill" AlignmentX="Right"/>
@@ -61,7 +61,11 @@
                 <TextBlock Text="T H E   D A R K E N I N G" Foreground="#E6EFF6" FontFamily="Bahnschrift, Segoe UI" FontSize="17.5" Margin="3,0,0,0"/>
               </StackPanel>
             </Viewbox>
-            <Button x:Name="PlayButton" Content="Play" Margin="3,27,0,0" Style="{StaticResource FlightButton}" IsDefault="True" Click="Launch" HorizontalAlignment="Left"/>
+            <StackPanel Orientation="Horizontal" Margin="3,22,0,0" HorizontalAlignment="Left">
+              <Button x:Name="PlayButton" Content="Play" Style="{StaticResource FlightButton}" IsDefault="True" Click="Launch"/>
+              <Button x:Name="DirectPlay" Content="Play directly" Click="Launch" Margin="10,0,0,0"
+                      ToolTip="Start DARK.EXE locally without the store client" Visibility="Collapsed"/>
+            </StackPanel>
           </StackPanel>
         </Grid>
         <StackPanel x:Name="Page" Margin="34,26,34,26"/>

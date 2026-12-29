@@ -2,6 +2,14 @@
 
 A mod is a zip file with the ending `.p2mod`. It holds `mod.json`, an optional `preview.png`, and a folder `files` with what it changes. Mods hold data only, no programs.
 
+## Pictures and the mod page
+
+The launcher shows the selected pack on the right. Put a cover named `preview.png` next to `mod.json` and extra images in `previews/01.png`, `previews/02.png` and so on. The cover is optional. Files named `preview-01.png` at the root also work. Use short ASCII names starting with a letter or digit. The launcher takes the cover first, then the remaining paths in alphabetical order, up to 12 in total. Pad numbers with zeroes to keep the order. Square pictures fill the frame. Other shapes fit without cropping. The launcher skips pictures it cannot display.
+
+The optional `url` in `mod.json` should point to the mod's HTTPS page. The launcher also reads `link` and `homepage`. The player can see the host name before opening the link. Pictures are read from the pack, with no network requests.
+
+The details show conflicts between selected parts, which pack takes priority for shared files and which alternatives switch each other off. Different assets can also affect the same scene. For example, enhanced maps can change how Hermes looks even when a separate pack supplies its base model.
+
 ## mod.json
 
 ```json
@@ -78,7 +86,7 @@ For your own experiments, `ALLOW_UNCHECKED_FILES=1` under `[MODS]` in `p2_dark_e
 | `mod.json` | 64 KB |
 | `components.tsv` | 1 MiB, 4,096 parts and 16,384 rows |
 | A picture | 2048 x 2048 PNG, 32 MB |
-| `preview.png` | 2048 x 2048 PNG, 4 MB |
+| Gallery | Up to 12 pictures, each PNG up to 2048 × 2048 and 4 MB |
 | Game files of all mods together | 64 MB |
 | Pictures of all mods together | 1 GB on the disk |
 | Mods | 256 |

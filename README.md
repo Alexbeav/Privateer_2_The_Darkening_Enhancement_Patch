@@ -1,4 +1,8 @@
 # Privateer 2: The Darkening Enhancement Patch
+Build 63 offers a separate enhanced copy by default. For a registered Steam or GOG Windows installation, setup also offers to update that installation in place. Back up your saves first. Choose the Windows version when the store asks. The launcher also offers direct play. The client controls playtime and overlay availability. Store repairs or updates may replace patched files.
+
+The Mods page shows a gallery, author, optional mod page and load order details. See [Making a mod](MODS.md) for the pack format.
+
 This patch was created for the Windows version (Deluxe Edition) of the PC game "Privateer 2: The Darkening".
 This patch seems to work well with the [DOS to Windows Deluxe Edition Patch](https://originalthp.solsector.net/privateer2win95/ ""). Although it has not been fully tested at this time.
 
