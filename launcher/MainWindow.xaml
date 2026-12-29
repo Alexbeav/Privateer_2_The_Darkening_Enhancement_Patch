@@ -1,20 +1,79 @@
 <Window x:Class="P2Launcher.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Privateer 2 Launcher" Width="1080" Height="700" MinWidth="760" MinHeight="480" WindowStartupLocation="CenterScreen"
-        Background="{StaticResource Back}" Foreground="{StaticResource Text}" FontFamily="Bahnschrift, Segoe UI" FontSize="15" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
-  <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <Border Background="#07141B" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
-      <DockPanel Margin="16,22,16,18">
-        <StackPanel DockPanel.Dock="Top" Margin="4,0,0,22">
-          <TextBlock Text="PRIVATEER 2" FontSize="23" FontWeight="SemiBold"/><TextBlock Text="THE DARKENING" FontSize="13" Foreground="{StaticResource Orange}"/>
+        Background="{StaticResource Back}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid x:Name="Shell">
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="NavWidth" Width="194"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Grid.RowSpan="2" Background="#0C1722" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
+      <DockPanel>
+        <Grid x:Name="Crest" DockPanel.Dock="Top" Height="92" IsHitTestVisible="False">
+          <Viewbox MaxWidth="114" MaxHeight="60" Margin="0,6">
+            <Canvas Width="116" Height="58">
+              <Ellipse Width="41" Height="41" Canvas.Left="37.5" Canvas.Top="8.5" Stroke="{StaticResource Orange}" StrokeThickness="1.7"/>
+              <Path Fill="{StaticResource Orange}" Data="M0,18 L33,18 32,23 9,23 Z M12,27 H32 L33,32 H20 Z M25,36 H33 L36,41 H32 Z
+                M116,18 L83,18 84,23 107,23 Z M104,27 H84 L83,32 H96 Z M91,36 H83 L80,41 H84 Z"/>
+              <Path Fill="#FFE1A8" Data="M58,0 L62,25 74,29 62,32 58,58 54,32 42,29 54,25 Z"/>
+              <Path Fill="#0C1722" Data="M58,23 L61,29 58,34 55,29 Z"/>
+            </Canvas>
+          </Viewbox>
+        </Grid>
+        <StackPanel x:Name="Edition" DockPanel.Dock="Bottom" Margin="22,10,14,15">
+          <TextBlock Text="Enhancement Patch" FontSize="13" Foreground="{StaticResource Muted}"/>
+          <DockPanel Margin="0,3,0,0">
+            <Button x:Name="GitHubButton" DockPanel.Dock="Right" FontSize="13" Padding="5,4"
+                    Foreground="{StaticResource Accent}" Background="Transparent" Click="OpenRepository"
+                    AutomationProperties.Name="Open the patch repository on GitHub"
+                    ToolTip="Open this fork on GitHub in your browser">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="GitHub"/>
+                <Path Margin="5,0,0,0" VerticalAlignment="Center" Data="M1,9 L9,1 M2,1 H9 V8"
+                      Stroke="{StaticResource Accent}" StrokeThickness="1.4" StrokeLineJoin="Round"/>
+              </StackPanel>
+            </Button>
+            <TextBlock x:Name="VersionText" FontSize="13" VerticalAlignment="Center" FontFamily="Consolas, Courier New" Foreground="{StaticResource Accent}"/>
+          </DockPanel>
         </StackPanel>
-        <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-        <StackPanel x:Name="Tabs"/>
+        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="Tabs" Margin="0,6,0,0"/>
+        </ScrollViewer>
       </DockPanel>
     </Border>
-    <ScrollViewer x:Name="Scroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Page" Margin="34,26,34,26" MaxWidth="820" HorizontalAlignment="Stretch"/></ScrollViewer>
-    <Border x:Name="Side" Grid.Column="2" Width="250" Visibility="Collapsed" Background="#07141B" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
-      <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="SideContent" Margin="20,30,20,20"/></ScrollViewer>
+    <ScrollViewer x:Name="Scroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel MaxWidth="1080" HorizontalAlignment="Stretch">
+        <Grid x:Name="Cover" Height="262" ClipToBounds="True" Visibility="Collapsed">
+          <Rectangle IsHitTestVisible="False"><Rectangle.Fill>
+            <ImageBrush x:Name="Sky" Stretch="UniformToFill" AlignmentX="Right"/>
+          </Rectangle.Fill></Rectangle>
+          <Rectangle IsHitTestVisible="False">
+            <Rectangle.Fill>
+              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                <GradientStop Color="#B809131E"/><GradientStop Color="#8F06101B" Offset="0.35"/><GradientStop Color="#0006101B" Offset=".65"/>
+              </LinearGradientBrush>
+            </Rectangle.Fill>
+          </Rectangle>
+          <Rectangle Height="56" VerticalAlignment="Bottom" IsHitTestVisible="False">
+            <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00080F18"/><GradientStop Color="#080F18" Offset="1"/></LinearGradientBrush></Rectangle.Fill>
+          </Rectangle>
+          <StackPanel Margin="33,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+            <Viewbox x:Name="Wordmark" Width="356" HorizontalAlignment="Left">
+              <StackPanel>
+                <TextBlock FontFamily="Georgia, Cambria, Times New Roman" Foreground="#FFF1DA" FontSize="51">PRIVATEER<Run Foreground="{StaticResource Orange}" FontSize="56">&#x2009;2</Run></TextBlock>
+                <TextBlock Text="T H E   D A R K E N I N G" Foreground="#E6EFF6" FontFamily="Bahnschrift, Segoe UI" FontSize="17.5" Margin="3,0,0,0"/>
+              </StackPanel>
+            </Viewbox>
+            <Button x:Name="PlayButton" Content="Play" Margin="3,27,0,0" Style="{StaticResource FlightButton}" IsDefault="True" Click="Launch" HorizontalAlignment="Left"/>
+          </StackPanel>
+        </Grid>
+        <StackPanel x:Name="Page" Margin="34,26,34,26"/>
+      </StackPanel>
+    </ScrollViewer>
+    <Border x:Name="Side" Grid.Column="2" Width="244" Visibility="Collapsed" Background="#0C1722" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="SideContent" Margin="15,28,15,20"/></ScrollViewer>
+    </Border>
+    <Border x:Name="Notice" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Visibility="Collapsed" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+      <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto" Focusable="False">
+        <TextBlock x:Name="Status" Margin="24,10" Foreground="{StaticResource Muted}" FontSize="14" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      </ScrollViewer>
     </Border>
   </Grid>
 </Window>

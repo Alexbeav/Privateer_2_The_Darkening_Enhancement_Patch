@@ -6,13 +6,14 @@ This patch uses DirectX 11 for rendering and will likely require Windows 10 or g
 
 HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.").
 
-## Trying this fork (build 61)
+## Trying this fork (build 62)
 
 Use a separate copy of the English Windows game and its movies. Start with Matt Wells' 0.5.1 files and the 32-bit libVLC pack linked below. Unpack the fork ZIP outside the game and run **Setup.ps1** as described in **INSTALL.txt**. Keep the unpacked folder and the backup for rollback. The fork contains no game assets or mods. Heaven Sent 0.1.152 uses a different game executable and patch version. Keep it in its own folder.
 
 - Open **P2Launcher.exe** first. Play checks the local save slots and required libraries before starting. Launching DARK.EXE directly skips that check. Keep an independent backup of your saves.
 - Choose **Video > Enable enhanced graphics** for widescreen, new 3D rendering and 60 fps. **Gameplay > Classic** changes the gameplay switches independently.
 - On **Mods**, enable a pack and use **Choose parts** if available. Press **Apply** and restart the game. Existing packs without a parts list keep their single switch. See [MODS.md](MODS.md) for shared resources and the pack format.
+- The Play page shows the current display and active mods. The **GitHub** button next to the version opens [this fork](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch) in your default browser. The launcher makes no automatic update checks.
 - Proton support is experimental. The launcher offers inline choices under Wine to avoid menus that open in separate windows.
 
 ## Current list of enhancements:

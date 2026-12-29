@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -15,6 +16,16 @@ namespace P2Launcher
     public partial class MainWindow : Window
     {
         static readonly string[] pages = { "Play", "Saves", "Video", "Gameplay", "Controls", "Mods", "Help" };
+        // Draw the same navigation symbols even if a Windows icon font is missing.
+        static readonly string[] symbols = {
+            "M5,3 L16,10 5,17 Z",
+            "M3,2 H13 L17,6 V18 H3 Z M6,2 V8 H13 V2 M6,18 V12 H14 V18",
+            "M2,3 H18 V14 H2 Z M10,14 V17 M6,17 H14",
+            "M2,5 H7 M11,5 H18 M2,15 H11 M15,15 H18 M7,3 H11 V7 H7 Z M11,13 H15 V17 H11 Z",
+            "M6,5 Q3,5 2,10 L1,15 Q1,19 5,16 L7,13 H13 L15,16 Q19,19 19,15 L18,10 Q17,5 14,5 Z M4,9 H8 M6,7 V11 M13,10 H13.4 M15,8 H15.4",
+            "M1,6 L10,1 19,6 10,11 Z M2,10 L10,14.5 18,10 M2,14 L10,18.5 18,14",
+            "M18,10 A8,8 0 1 1 2,10 A8,8 0 1 1 18,10 M7.5,7 C8,4 13,4.5 12.5,7.5 C12,9.5 10,9 10,11.3 M10,14 V14.4"
+        };
         readonly Game game;
         readonly ModList mods;
         readonly SaveList saves;
@@ -37,12 +48,29 @@ namespace P2Launcher
             mods = new ModList(game);
             saves = new SaveList(game);
             ask = question => MessageBox.Show(this, question, Title, MessageBoxButton.YesNo) == MessageBoxResult.Yes;
-            foreach (string name in pages)
+            var assembly = typeof(MainWindow).Assembly;
+            VersionText.Text = "v" + (assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version.ToString());
+            for (int i = 0; i < pages.Length; ++i)
             {
-                var tab = new Button { Content = name, HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8), FontSize = 16 };
+                string name = pages[i];
+                var tab = new Button { Content = name, Style = (Style)FindResource("SectionTab"), Tag = Geometry.Parse(symbols[i]) };
+                AutomationProperties.SetName(tab, name);
                 tab.Click += (s, e) => Show(name);
                 Tabs.Children.Add(tab);
             }
+            Shell.SizeChanged += (s, e) =>
+            {
+                bool narrow = e.NewSize.Width < 925, shortWindow = e.NewSize.Height < 515;
+                NavWidth.Width = new GridLength(narrow ? 166 : 194);
+                Side.Width = narrow ? 220 : 244;
+                Crest.Height = shortWindow ? 54 : 92;
+                Edition.Margin = new Thickness(narrow ? 12 : 22, shortWindow ? 3 : 10,
+                    narrow ? 9 : 14, shortWindow ? 8 : 15);
+                Cover.Height = narrow ? 202 : 262;
+                SetPageMargins();
+            };
+            Cover.SizeChanged += (s, e) => Wordmark.Width = Math.Min(356, Math.Max(240, e.NewSize.Width * .45));
             AllowDrop = true;
             Drop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddMods(files); };
             Activated += (s, e) => { if (page == "Mods" || page == "Saves") Show(page); };
@@ -52,7 +80,7 @@ namespace P2Launcher
 
         Brush Colour(string name) => (Brush)FindResource(name);
 
-        /// <summary>Runs something that may fail on a locked file, and says so in the corner.</summary>
+        /// <summary>Runs something that may fail on a locked file, and shows a status message.</summary>
         bool Try(Action action)
         {
             try
@@ -70,8 +98,15 @@ namespace P2Launcher
 
         void Say(string text, bool isProblem = false)
         {
+            Notice.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
             Status.Text = text;
             Status.Foreground = Colour(isProblem ? "Warn" : "Muted");
+        }
+
+        void SetPageMargins()
+        {
+            double gutter = Shell.ActualWidth < 925 ? 17 : 32;
+            Page.Margin = new Thickness(gutter, page == "Play" ? 6 : 24, gutter, 18);
         }
 
         void Show(string name)
@@ -81,12 +116,21 @@ namespace P2Launcher
             foreach (Button tab in Tabs.Children)
             {
                 bool isThis = (string)tab.Content == name;
-                tab.Background = Colour(isThis ? "Button" : "Panel");
-                tab.BorderBrush = Colour(isThis ? "Edge" : "Line");
+                tab.Background = isThis ? Colour("Button") : Brushes.Transparent;
+                tab.BorderBrush = isThis ? Colour("Accent") : Brushes.Transparent;
+                tab.Foreground = Colour(isThis ? "Accent" : "Muted");
+                tab.FontWeight = isThis ? FontWeights.SemiBold : FontWeights.Normal;
+                AutomationProperties.SetItemStatus(tab, isThis ? "Selected" : "");
             }
             Side.Visibility = Visibility.Collapsed;
             Page.Children.Clear();
-            Page.Children.Add(new TextBlock { Text = name == "Play" ? "Ready to fly" : name, FontSize = 28, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 14) });
+            Cover.Visibility = name == "Play" ? Visibility.Visible : Visibility.Collapsed;
+            PlayButton.IsDefault = name == "Play";
+            SetPageMargins();
+            if (name == "Play")
+                Sky.ImageSource = Eclipse.Sky;
+            else
+                Page.Children.Add(new TextBlock { Text = name, FontSize = 28, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 14) });
             switch (name)
             {
                 case "Play": ShowPlay(); break;
@@ -103,7 +147,7 @@ namespace P2Launcher
         TextBlock Text(string text, string colour = "Muted", double size = 14, double below = 0) =>
             new TextBlock { Text = text, Foreground = Colour(colour), FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, below) };
 
-        void Heading(string text) => Page.Children.Add(new TextBlock { Text = text, Foreground = Colour("Orange"), FontSize = 15, Margin = new Thickness(2, 16, 0, 8) });
+        void Heading(string text) => Page.Children.Add(new TextBlock { Text = text, Foreground = Colour("Orange"), FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 16, 0, 8) });
 
         /// <summary>One setting: name and explanation on the left, the switch or list on the right.</summary>
         void Row(string name, string about, FrameworkElement control)
@@ -122,7 +166,7 @@ namespace P2Launcher
             grid.Children.Add(words);
             Grid.SetColumn(control, 1);
             grid.Children.Add(control);
-            Page.Children.Add(new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 11, 16, 11), Margin = new Thickness(0, 0, 0, 7) });
+            Page.Children.Add(new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(16, 11, 16, 11), Margin = new Thickness(0, 0, 0, 7) });
         }
 
         void Switch(string name, string about, string section, string key, bool otherwise, bool isUserFile = false, string on = "1", string off = "0")
@@ -232,45 +276,102 @@ namespace P2Launcher
             };
         }
 
+        void Launch(object sender, RoutedEventArgs args)
+        {
+            if (page == "Play" && Try(() => game.Start().Dispose()))
+                Close();
+        }
+
+        void PlaySection(string title, string link, string destination)
+        {
+            var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 9) };
+            var go = new Button { Content = link, Style = (Style)FindResource("PageLink") };
+            go.Click += (s, e) =>
+            {
+                Show(destination);
+                Tabs.Children.OfType<Button>().First(tab => (string)tab.Content == destination).Focus();
+            };
+            DockPanel.SetDock(go, Dock.Right);
+            bar.Children.Add(go);
+            bar.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+            Page.Children.Add(bar);
+        }
+
         void ShowPlay()
         {
-            bool isReady = game.IsFound && game.HasPatch;
-            var play = new Button { Content = "Play", FontSize = 26, FontWeight = FontWeights.SemiBold, Padding = new Thickness(64, 12, 64, 12), Background = Colour("Button"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 22), IsEnabled = isReady, IsDefault = true };
-            play.Click += (s, e) =>
-            {
-                if (Try(() => game.Start().Dispose()))
-                    Close();
-            };
-            Page.Children.Add(play);
+            PlayButton.IsEnabled = game.IsFound && game.HasPatch;
             if (!game.IsFound)
                 Page.Children.Add(Text("DARK.EXE is not here. Put the launcher in the game's Windows folder, next to DARK.EXE.", "Warn", 15, 12));
             else if (!game.HasPatch)
                 Page.Children.Add(Text("The enhancement patch, p2den.dll, is missing from this folder.", "Warn", 15, 12));
-            if (!isReady)
+            if (!PlayButton.IsEnabled)
                 return;
             string missing = game.MissingRuntime(), problem = "";
             if (missing != "")
                 Page.Children.Add(Text("Missing beside DARK.EXE — " + missing + ". Check the original patch 0.5.1 and its libvlc pack before starting.", "Warn", 15, 12));
             if (Try(() => problem = saves.StartupProblem()) && problem != "")
                 Page.Children.Add(Text(problem, "Warn", 15, 12));
+
             bool on(string key) => Game.Read(game.MainIni, "SPACE", key, "0") == "1";
-            Heading("Your set-up");
-            Page.Children.Add(Text("Space view:  " + (on("WIDE") ? "widescreen, " + SpaceSize().Width + " x " + SpaceSize().Height : "original 4:3") +
-                (!on("SMOOTH") ? ", 30 fps" : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? ", frames as fast as the screen" : ", 60 fps") + (on("NEW_3D") ? ", new 3D graphics" : ", original 3D graphics"), "Text", 15, 6));
+            PlaySection("Flight display", "Video settings", "Video");
+            var facts = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1 };
+            void Fact(string name, string value)
+            {
+                var cell = new StackPanel();
+                cell.Children.Add(Text(name, "Muted", 13, 3));
+                cell.Children.Add(Text(value, "Text", 18));
+                facts.Children.Add(new Border { Child = cell, BorderBrush = Colour("Line"),
+                    BorderThickness = new Thickness(facts.Children.Count == 0 ? 0 : 1, 0, 0, 0), Padding = new Thickness(17, 0, 8, 0) });
+            }
+            var size = SpaceSize();
+            Fact("Space view", on("WIDE") ? size.Width + " × " + size.Height : "Original 4:3");
+            Fact("Frame target", !on("SMOOTH") ? "30 fps" : Game.Read(game.MainIni, "SPACE", "SMOOTH_TO_SCREEN", "1") == "1" ? "Refresh rate" : "60 fps");
+            Fact("Renderer", on("NEW_3D") ? "Enhanced 3D" : "Original 3D");
+            Page.Children.Add(new Border { Child = facts, Background = Colour("Panel"), BorderBrush = Colour("Line"),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(0, 13, 0, 13), Margin = new Thickness(0, 0, 0, 18) });
+
             Try(() => mods.Load());
+            var active = mods.Mods.Where(m => m.IsOn && m.Skipped == "").Select(m => m.Name).ToList();
+            PlaySection("Active mods  ·  " + active.Count, "Manage mods", "Mods");
             if (mods.IsUnreadable)
                 Page.Children.Add(Text("All mods are off: mods.ini cannot be read.", "Warn", 14, 4));
-            var active = mods.Mods.Where(m => m.IsOn && m.Skipped == "").Select(m => m.Name).ToList();
-            Page.Children.Add(Text("Mods:  " + (active.Count == 0 ? "none switched on" : string.Join(", ", active)), "Text", 15, 6));
+            else if (active.Count == 0)
+                Page.Children.Add(Text("No mods active. Open Mods to add a pack or switch one on.", "Muted", 14, 6));
+            else
+            {
+                var packs = new WrapPanel();
+                foreach (string name in active)
+                {
+                    var pack = new DockPanel { Margin = new Thickness(0, 0, 19, 7) };
+                    pack.Children.Add(new System.Windows.Shapes.Ellipse { Width = 5, Height = 5, Fill = Colour("Accent"), Margin = new Thickness(0, 1, 8, 0) });
+                    pack.Children.Add(Text(name, "Text", 14));
+                    packs.Children.Add(pack);
+                }
+                Page.Children.Add(packs);
+            }
             if (!on("NEW_3D") && mods.Mods.Any(m => m.IsOn && m.Skipped == "" && m.Features.Contains("hud")))
                 Page.Children.Add(Text("Your flight display mod needs New 3D graphics. Enable it on the Video page.", "Warn", 14, 6));
-            Page.Children.Add(Text("Choose enhanced graphics on Video. For the original gameplay rules, choose Classic on Gameplay.", "Muted", 14, 6));
             foreach (Mod mod in mods.Mods.Where(m => m.IsOn && m.Skipped != ""))
                 Page.Children.Add(Text(mod.Name + " will be skipped. " + mod.Skipped, "Warn", 14, 4));
-            Heading("In the game");
-            Page.Children.Add(Text("Alt+O in space: options     Alt+J: controllers     Alt+Enter: window or full screen", "Muted", 14));
-        }
+            Page.Children.Add(Text("For the original gameplay rules, choose Classic on the Gameplay page.", "Muted", 13));
 
+            var shortcuts = new WrapPanel();
+            void Shortcut(string keys, string action)
+            {
+                var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 22, 6) };
+                pair.Children.Add(new Border { Child = Text(keys, "Text", 12), Margin = new Thickness(0, 0, 9, 0), Padding = new Thickness(7, 3, 7, 3),
+                    BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), BorderBrush = Colour("Line"), Background = Colour("Panel") });
+                var caption = Text(action, "Muted", 13);
+                caption.VerticalAlignment = VerticalAlignment.Center;
+                pair.Children.Add(caption);
+                shortcuts.Children.Add(pair);
+            }
+            Shortcut("Alt + O", "Flight options");
+            Shortcut("Alt + J", "Controllers");
+            Shortcut("Alt + Enter", "Toggle full screen");
+            Page.Children.Add(new Border { Child = shortcuts, BorderBrush = Colour("Line"), BorderThickness = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(0, 20, 0, 0), Padding = new Thickness(0, 16, 0, 0) });
+        }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct DEVMODE
         {
@@ -507,7 +608,7 @@ namespace P2Launcher
         void ShowSaves()
         {
             if (!Try(saves.Load))
-                Page.Children.Add(Text("Not all saved games can be read. What is wrong is shown in the corner.", "Warn", 14, 10));
+                Page.Children.Add(Text("Not all saved games can be read. See the message below.", "Warn", 14, 10));
             Page.Children.Add(Text("Every game you save is copied here on its own. Choose one to see it, or to put it back into a slot of the game.", "Muted", 14, 4));
             if (Game.Read(game.MainIni, "MAIN", "KEEP_SAVES", "1") == "0")
                 Page.Children.Add(Text("KEEP_SAVES is off in p2_dark_en.ini, so copies are only made while this page is open.", "Warn", 14, 4));
@@ -544,6 +645,18 @@ namespace P2Launcher
                 Grid.SetColumn(word, i);
                 grid.Children.Add(word);
             }
+            // Give the date its own line when the details pane takes up half the page.
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.SizeChanged += (s, e) =>
+            {
+                bool small = e.NewSize.Width < 460;
+                Grid.SetColumnSpan(grid.Children[0], small ? 2 : 1);
+                Grid.SetColumn(grid.Children[1], small ? 2 : 1);
+                Grid.SetColumn(grid.Children[2], small ? 0 : 2);
+                Grid.SetColumnSpan(grid.Children[2], small ? 3 : 1);
+                Grid.SetRow(grid.Children[2], small ? 1 : 0);
+            };
             bool isChosen = save.Path == chosenSave;
             var row = new Button { Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 5, 8, 6), Margin = new Thickness(0, 0, 0, 4), Background = Colour(isChosen ? "Button" : "Panel"), BorderBrush = Colour(isChosen ? "Edge" : "Line"), Tag = save.Path };
             AutomationProperties.SetName(row, (save.Slot >= 0 ? "Slot " + (save.Slot + 1) : "Copy") + ": " + save.Name + ", " + save.Place + ", " + Date(save.Time));
@@ -609,7 +722,7 @@ namespace P2Launcher
             {
                 // First an empty slot, then the oldest game. One without its file or with an unknown one is only for whoever chooses it.
                 var order = Enumerable.Range(0, SaveList.SlotCount).OrderBy(s => saves.SlotStates[s] == SlotState.Missing ? DateTime.MaxValue : saves.Slots[s] != null ? saves.Slots[s].Time : saves.SlotFaults[s] == "" ? DateTime.MinValue : DateTime.MaxValue).ToList();
-                var slots = new ComboBox { ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.SlotStates[s] == SlotState.Missing ? "file missing" : saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
+                var slots = new ComboBox { MinWidth = 0, ItemsSource = Enumerable.Range(0, SaveList.SlotCount).Select(s => "Slot " + (s + 1) + ": " + (saves.SlotStates[s] == SlotState.Missing ? "file missing" : saves.Slots[s]?.Name ?? (saves.SlotFaults[s] == "" ? "empty" : "damaged"))).ToList(), SelectedIndex = order[0], Margin = new Thickness(0, 8, 0, 0) };
                 AutomationProperties.SetName(slots, "Slot to put it in");
                 SideContent.Children.Add(slots);
                 // What the player sees now. The page may be read again while the question is open.
@@ -682,8 +795,22 @@ namespace P2Launcher
             Page.Children.Add(new Border { Margin = new Thickness(0, 10, 0, 0), Child = Text("Make it right after the problem. The logs of the last four starts are kept.", "Muted", 13) });
         }
 
-        /// <summary>Shows a file in the player's own program for it.</summary>
-        Action<string> open = path => Process.Start(path)?.Dispose();
+        // Let Windows use the player's default browser or file viewer.
+        Action<string> open = path => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+
+        void OpenRepository(object sender, RoutedEventArgs e)
+        {
+            const string repository = "https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch";
+            try
+            {
+                open(repository);
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException ||
+                                          error is IOException || error is UnauthorizedAccessException)
+            {
+                Say("Could not open a browser. Visit " + repository, true);
+            }
+        }
 
         static string TurnedOff(List<Mod> off)
         {
@@ -708,6 +835,8 @@ namespace P2Launcher
             }
             Show("Mods");
         }
+
+        string returnToPack;
 
         void ShowMods()
         {
@@ -760,7 +889,9 @@ namespace P2Launcher
             }
             void back()
             {
-                Show("Mods");
+                returnToPack = mod.FileName;
+                try { Show("Mods"); }
+                finally { returnToPack = null; }
                 Scroll.ScrollToVerticalOffset(savedScroll);
             }
             var count = Text("", "Orange", 14, 8);
@@ -825,6 +956,7 @@ namespace P2Launcher
             };
             Page.Children.Add(bar);
             Page.Children.Add(Text("Filter by name or ID. All on and All off affect the whole pack.", "Muted", 13, 4));
+            search.Loaded += (s, e) => search.Focus();
             Page.Children.Add(search);
             Page.Children.Add(count);
             Page.Children.Add(rows);
@@ -858,7 +990,7 @@ namespace P2Launcher
                     labels.Children.Add(new Border
                     {
                         Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = Colour(isType && mod.IsOn ? "Text" : "Muted"), MaxWidth = 200, TextTrimming = TextTrimming.CharacterEllipsis },
-                        Background = Colour(isType ? "Button" : "Panel"), BorderBrush = Colour("Edge"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 6, 3)
+                        Background = Colour(isType ? "Button" : "Panel"), BorderBrush = Colour("Edge"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 6, 3)
                     });
                 }
                 words.Children.Add(labels);
@@ -878,6 +1010,8 @@ namespace P2Launcher
                 var choose = new Button { Content = "Choose parts", IsEnabled = !mods.IsUnreadable, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 9, 0) };
                 AutomationProperties.SetName(choose, "Choose parts of " + mod.Name);
                 choose.Click += (s, e) => Try(() => ChooseParts(mod));
+                if (returnToPack == mod.FileName)
+                    choose.Loaded += (s, e) => choose.Focus();
                 parts.Children.Add(choose);
                 var count = Text(mod.Selected + " of " + mod.Parts + " selected", "Muted", 13);
                 count.VerticalAlignment = VerticalAlignment.Center;
@@ -919,7 +1053,7 @@ namespace P2Launcher
             side.Children.Add(box);
             Grid.SetColumn(side, 2);
             grid.Children.Add(side);
-            return new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour(mod.IsOn ? "Edge" : "Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8) };
+            return new Border { Child = grid, Background = Colour("Panel"), BorderBrush = Colour(mod.IsOn ? "Edge" : "Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8) };
         }
 
         static BitmapSource ReadPicture(byte[] data)
