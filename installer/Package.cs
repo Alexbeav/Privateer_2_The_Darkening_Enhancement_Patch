@@ -15,7 +15,7 @@ namespace P2Setup
     // before extracting it. Its Setup.ps1 owns all changes to the chosen game.
     public static class Package
     {
-        public const string Expected = "b6a67cf1e4eb0d790b0ae71f11f280b6fb2c038aea5cbce60503bcde5f37eded";
+        public const string Expected = "0d1707254660f262cab5573d85a8b4de332c26e939df75904e999bf9ac0efb2b";
         public static string Version => typeof(Package).Assembly.GetName().Version.ToString();
         public static string Backup => "before-" + Version;
         internal static string Sha(Stream stream)
