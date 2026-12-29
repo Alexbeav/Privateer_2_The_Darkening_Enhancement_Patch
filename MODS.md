@@ -106,3 +106,11 @@ With new 3D graphics, weapon-effects controls the enhanced bolts, impacts and mi
 Visible-weapons controls fitted guns and mounted missiles. Include the gun and pylon models for fitted guns.
 When installed, switch the pack on and enable the desired options on Video. Without these packs the existing Video settings still apply.
 Set needs_patch to 0.5.1.64 for these options and component alternatives.
+
+### Directional afterburner
+
+For a pack with the `strafe` feature, set `"boost": 1` inside `settings` and `needs_patch` to `0.5.1.65`. Omit the setting or use 0 for the original forward afterburner.
+
+Hold a strafe direction and press the afterburner (Tab by default). The extra thrust follows the chosen direction while the normal throttle controls forward travel. Two directions share one burst. Release the direction to boost forward again, or release the burner to keep sliding normally. A controller button or hat uses the same bindings as keyboard flight.
+
+The game still handles fuel, damage, afterburner upgrades and forward inertia. The sideways speed is limited by the ship's drift limit. Boost reaches full lateral thrust in a quarter of the configured `build_up` time from rest.

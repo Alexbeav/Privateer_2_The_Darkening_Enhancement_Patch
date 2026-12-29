@@ -15,6 +15,7 @@
 #include "Mod_Strafe.h"
 
 #define SPACE_PLAYER 0x2785C            // number of the player's ship
+#define SPACE_THROTTLE 0x27970          // keyboard or controller fraction set by Mod_Controller
 #define SHIP_SIZE 0x3A0
 #define SHIP_TYPE 0x11E8                // int16
 #define SHIP_MODEL 0x1210               // the model's axes are at +0x2C: right, up, back
@@ -61,6 +62,7 @@ P2_ACTIONS Strafe_Between(P2_ACTIONS first, P2_ACTIONS second) {
 
 struct STRAFE_SETTINGS {
     bool is_on = false;
+    bool boost = false;
     float strength = 0.5f;      // part of the ship's top speed
     float build_up = 0.4f;      // seconds to full strength
     int keys[4]{};              // up, right, down, left
@@ -93,13 +95,14 @@ static STRAFE_SETTINGS Read_Settings() {
         return value >= low && value <= high ? value : otherwise;
     };
     settings.is_on = true;
+    settings.boost = text("boost", "0") == "1";
     settings.strength = number("strength", 0.5f, 0.05f, 1.0f);
     settings.build_up = number("build_up", 0.4f, 0.0f, 5.0f);
     settings.keys[0] = Read_Key(text("key_up", "PageUp"));
     settings.keys[1] = Read_Key(text("key_right", "End"));
     settings.keys[2] = Read_Key(text("key_down", "PageDown"));
     settings.keys[3] = Read_Key(text("key_left", "Home"));
-    Debug_Info("Strafe: on, strength %.2f, build-up %.2f s", settings.strength, settings.build_up);
+    Debug_Info("Strafe: on, strength %.2f, build-up %.2f s, directional boost %s", settings.strength, settings.build_up, settings.boost ? "on" : "off");
     return settings;
 }
 
@@ -115,7 +118,7 @@ static void __cdecl Strafe_Step(BYTE* space, int ship_number) {
     if (!settings.is_on)
         return;
 
-    static float side = 0, up = 0;      // -1 to 1
+    static float side = 0, up = 0;      // multiples of ordinary strafe speed
     static float added[3]{};            // what the ship's drift has from here
     BYTE* ship = space + ship_number * SHIP_SIZE;
     float* wanted = (float*)(ship + SHIP_DRIFT_WANTED);
@@ -145,15 +148,49 @@ static void __cdecl Strafe_Step(BYTE* space, int ship_number) {
             to_up /= length;
         }
     }
-    const float most = settings.build_up * f_cycle_Hz_Space > 1 ? 1 / (settings.build_up * f_cycle_Hz_Space) : 1;
-    auto approach = [most](float& now, float to) { now += max(-most, min(most, to - now)); };
-    approach(side, to_side);
-    approach(up, to_up);
-    if (!side && !up && !added[0] && !added[1] && !added[2])
+    if (!to_side && !to_up && !side && !up && !added[0] && !added[1] && !added[2])
         return;
 
     const int type = *(short*)(ship + SHIP_TYPE) * TYPE_SIZE;
-    const float speed = min(settings.strength * *(float*)(TYPE_SPEED + type), *(float*)(TYPE_DRIFT_LIMIT + type));
+    const float top = *(float*)(TYPE_SPEED + type);
+    const float limit = *(float*)(TYPE_DRIFT_LIMIT + type);
+    const float speed = min(settings.strength * top, limit);
+    const float most = settings.build_up * f_cycle_Hz_Space > 1 ? 1 / (settings.build_up * f_cycle_Hz_Space) : 1;
+
+    // DARK decides when the burner fires, charges fuel and sets the requested speed
+    // for the next movement step, including upgrades and damage. While it fires,
+    // the game skips its normal throttle assignment. Restore that assignment here
+    // only when there is a strafe direction, then use the extra thrust sideways.
+    float gain = 1;
+    float& requested = *(float*)(ship + SPACE_PC_SHIP_STRUCT_FT_OFFSET);
+    if (settings.boost && (to_side || to_up) && *(short*)(ship + SPACE_PC_SHIP_STRUCT_AFTERBURNER_OFFSET)
+        && requested > top && speed > 0) {
+        const float throttle = *(float*)(space + SPACE_THROTTLE);
+        if (throttle >= 0 && throttle <= 1) {
+            gain = min(settings.strength * requested, limit) / speed;
+            requested = top * throttle;
+        }
+    }
+
+    // Steer the whole thrust vector together on entry, reversal and release.
+    // Four times the usual response gives a 0.1 s dodge with the stock pack.
+    const float magnitude = sqrtf(side * side + up * up);
+    if (settings.boost && (gain > 1 || magnitude > 1.00001f)) {
+        const float dx = to_side * gain - side, dy = to_up * gain - up;
+        const float distance = sqrtf(dx * dx + dy * dy);
+        const float step = min(1.0f, most * 4) * max(gain, magnitude);
+        const float part = distance > step ? step / distance : 1;
+        side += dx * part;
+        up += dy * part;
+    }
+    else {
+        auto approach = [most](float& now, float to) { now += max(-most, min(most, to - now)); };
+        approach(side, to_side);
+        approach(up, to_up);
+    }
+    if (!side && !up && !added[0] && !added[1] && !added[2])
+        return;
+
     const float* axes = (const float*)(*(BYTE**)(ship + SHIP_MODEL) + 0x2C);
     for (int i = 0; i < 3; i++) {
         const float now = (axes[i] * side + axes[3 + i] * up) * speed;
