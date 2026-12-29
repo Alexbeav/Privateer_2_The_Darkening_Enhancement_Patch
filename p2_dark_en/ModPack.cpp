@@ -1,4 +1,4 @@
-// Mod files (.p2mod): a zip holding mod.json and files\. Mods hold data only.
+// Mod files (.p2mod): a zip holding mod.json and files\. Mod expressions are evaluated internally, never executed by the OS.
 //   files/NAME.EXT          replaces a game file
 //   files/ARCHIVE/name.iff  replaces or adds one file inside ARCHIVE.IFF or ARCHIVE.BIG
 //   files/PLANETS/NAME.KIND.png  the same four kinds for a planet of the space view, laid out as longitude x latitude
@@ -15,6 +15,7 @@
 #include <vector>
 #include "GameDataCheck.h"
 #include "ModPack.h"
+#include "P2Script.h"
 #include "miniz/miniz.h"
 
 using std::map;
@@ -338,7 +339,7 @@ struct Replacement {
     string mod;
 };
 
-const std::set<string> known_features{ "navmap-3d", "strafe", "hud", "weapon-effects", "visible-weapons" };
+const std::set<string> known_features{ "navmap-3d", "strafe", "flight-script", "cockpit", "hud", "weapon-effects", "visible-weapons" };
 
 const char MODELS[] = "spacegeo.iff", TEXTURES[] = "spacetex.iff";
 
@@ -438,8 +439,16 @@ const char* Resolve_Name(const string& entry, const wstring& game_dir, string& k
         return nullptr;
     }
     string member = path.substr(slash + 1);
-    if (!Is_Plain_Name(file) || !Is_Plain_Name(member) || member.size() > MAX_MEMBER_NAME || Extension(member) != (file == "hd" || file == "planets" ? "png" : "iff"))
+    if (!Is_Plain_Name(file) || !Is_Plain_Name(member) || member.size() > MAX_MEMBER_NAME || Extension(member) != (file == "hd" || file == "planets" || file == "cockpit" ? "png" : "iff"))
         return "has a name that is not allowed";
+    if (file == "cockpit") {
+        const auto id = member.substr(0, member.size() - 4);
+        if (id != "default" && (id.empty() || id.size() > 3 || id[0] == '0' ||
+            id.find_first_not_of("0123456789") != string::npos || atoi(id.c_str()) >= 0x8F))
+            return "needs default.png or a ship type from 1 to 142";
+        key = MODPACK_COCKPIT + member;
+        return nullptr;
+    }
     if (file == "spacetex" && member.size() - 4 > MAX_TEXTURE_BASE)
         return "has a name longer than 11 letters, the game's limit for textures";
     if (file == "hd" || file == "planets") {
@@ -656,6 +665,16 @@ bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, str
     }
     mod.features = info.features;
     mod.settings = info.settings;
+    // Reserved fields can only come from independently bounded, compiled entries.
+    mod.settings.erase(".flight");
+    mod.settings.erase(".cockpit");
+    auto has = [&](const char* key) { return std::find(mod.features.begin(), mod.features.end(), key) != mod.features.end(); };
+    const bool flight = has("flight-script"), cockpit = has("cockpit");
+    bool has_frame = false;
+    if (flight && has("strafe")) {
+        error = "choose flight-script or legacy strafe";
+        return false;
+    }
     mod.name = Shown(info.values["name"]);
     if (!info.values["version"].empty())
         mod.name += " " + Shown(info.values["version"]);
@@ -669,8 +688,33 @@ bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, str
             error = "it contains a program or script: " + shown;
             return false;
         }
+        if (Extension(name) == "p2s") {
+            const bool control = name == "flight.p2s";
+            const string field = control ? ".flight" : ".cockpit";
+            Bytes data;
+            if (!(control ? flight : cockpit && name == "cockpit.p2s") || mod.settings.count(field)
+                || zip.entries[i].m_uncomp_size > P2Script::MaxBytes || !zip.Extract(i, data)) {
+                error = "invalid, undeclared or oversized script: " + shown;
+                return false;
+            }
+            const string source(data.begin(), data.end());
+            P2Script::Program program;
+            if (!program.compile(source, control ? P2Script::Event::Flight : P2Script::Event::Cockpit, error)) {
+                error = shown + ", " + error;
+                return false;
+            }
+            mod.settings[field] = source;
+            continue;
+        }
         if (name.compare(0, 6, "files/"))
             continue;
+        if (!name.compare(0, 14, "files/cockpit/")) {
+            if (!cockpit) {
+                error = "cockpit pictures need the cockpit feature";
+                return false;
+            }
+            has_frame = true;
+        }
         string key;
         if (const char* reason = Resolve_Name(name, rules.game_dir, key)) {
             error = shown + " " + reason;
@@ -702,6 +746,10 @@ bool Load_Mod_File(const wstring& path, const Rules& rules, Loaded_Mod& mod, str
         // Even a disabled entry must pass the same checks as a selected one.
         if (!omit.count(name))
             mod.files.emplace(key, std::move(data));
+    }
+    if ((flight && !mod.settings.count(".flight")) || (cockpit && !has_frame)) {
+        error = flight && !mod.settings.count(".flight") ? "missing flight.p2s" : "missing cockpit picture";
+        return false;
     }
     return true;
 }
@@ -1066,8 +1114,12 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
         game_data_left -= game_data;
         pictures_size = new_pictures;
         if (features)
-            for (const string& feature : mod.features)
+            for (const string& feature : mod.features) {
                 (*features)[feature] = mod.settings;
+                // Old and new flight programs compete for the same control channel.
+                if (feature == "strafe")
+                    (*features)["flight-script"] = mod.settings;
+            }
         Log(false, "Mods: loaded %s (%s), %u file(s)", mod.name.c_str(), shown.c_str(), (unsigned)mod.files.size());
 
         vector<string> names;

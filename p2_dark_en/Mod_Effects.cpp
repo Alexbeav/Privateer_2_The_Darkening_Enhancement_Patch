@@ -1773,12 +1773,14 @@ static int Threat(const BYTE* space, int index) {
 }
 
 
+// The forward view has its own camera, usually in the slot before the player.
+// Check the view mode here. Marker_Place validates the actual camera and uses its matrix.
 // Five bars below the player's target and every ship which is after the player.
 //____________________________________________________________
 static void Threat_Marks(const BYTE* space, int width, void(__cdecl* draw_line)(LONG x1, LONG y1, LONG x2, LONG y2, LONG colour)) {
 
     const int player = Read<int>(space, SPACE_PLAYER);
-    if (!threat_mark_on || player < 0 || player >= SHIP_COUNT || Read<int>(space, SPACE_NO_MARKERS) || Read<int>(space, SPACE_VIEW_SHIP) != player)
+    if (!threat_mark_on || player < 0 || player >= SHIP_COUNT || Read<int>(space, SPACE_NO_MARKERS))
         return;
     const BYTE* records = space + SHIP_RECORD;
     const int target = Read<short>(records + player * SHIP_SIZE, REC_TARGET);
@@ -1809,7 +1811,7 @@ void Effects_After_Markers(const BYTE* space, int width, void(__cdecl* draw_line
     Threat_Marks(space, width, draw_line);
     const int player = Read<int>(space, SPACE_PLAYER);
     const BYTE* target = Player_Target((BYTE*)space);
-    if (!range_mark_on || !target || Read<int>(space, SPACE_NO_MARKERS) || Read<int>(space, SPACE_VIEW_SHIP) != player || !Max_Hull(Read<WORD>(target, REC_TYPE)))
+    if (!range_mark_on || !target || Read<int>(space, SPACE_NO_MARKERS) || !Max_Hull(Read<WORD>(target, REC_TYPE)))
         return;
     const VEC* from = Read<const VEC*>(space + SHIP_RECORD + player * SHIP_SIZE, REC_POSITION);
     const BYTE* actor = Read<const BYTE*>(target, REC_ACTOR);

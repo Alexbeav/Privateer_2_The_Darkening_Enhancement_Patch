@@ -1,5 +1,7 @@
 # Privateer 2: The Darkening Enhancement Patch
-Build 63 offers a separate enhanced copy by default. For a registered Steam or GOG Windows installation, setup also offers to update that installation in place. Back up your saves first. Choose the Windows version when the store asks. The launcher also offers direct play. The client controls playtime and overlay availability. Store repairs or updates may replace patched files.
+Version 1.1 (build 66) restores the gun-range ring and threat bars in forward flight. Each has a switch under **Gameplay → Combat**. The optional scripted Strafing and Patrol Cockpit packs demonstrate the [mod scripting API](MODS.md#mod-scripting-api-1).
+
+Setup offers a separate enhanced copy by default. For a registered Steam or GOG Windows installation, setup also offers to update that installation in place. Back up your saves first. Choose the Windows version when the store asks. The launcher also offers direct play. The client controls playtime and overlay availability. Store repairs or updates may replace patched files.
 
 The Mods page shows a gallery, author, optional mod page and load order details. See [Making a mod](MODS.md) for the pack format.
 
@@ -10,7 +12,7 @@ This patch uses DirectX 11 for rendering and will likely require Windows 10 or g
 
 HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.").
 
-## Trying this fork (build 62)
+## Trying this fork
 
 Use a separate copy of the English Windows game and its movies. Start with Matt Wells' 0.5.1 files and the 32-bit libVLC pack linked below. Unpack the fork ZIP outside the game and run **Setup.ps1** as described in **INSTALL.txt**. Keep the unpacked folder and the backup for rollback. The fork contains no game assets or mods. Heaven Sent 0.1.152 uses a different game executable and patch version. Keep it in its own folder.
 

@@ -1,6 +1,6 @@
 # Making a mod
 
-A mod is a zip file with the ending `.p2mod`. It holds `mod.json`, an optional `preview.png`, and a folder `files` with what it changes. Mods hold data only, no programs.
+A mod is a zip file with the ending `.p2mod`. It holds `mod.json`, an optional `preview.png`, and a folder `files` with what it changes. Mods can also contain bounded flight and cockpit expressions. Native programs and system scripts are prohibited.
 
 ## Pictures and the mod page
 
@@ -39,7 +39,7 @@ The details show conflicts between selected parts, which pack takes priority for
 | `tags` | Any number of words such as `Vanilla+`. A single word may also go under `tag`. |
 | `group` | Only one mod of a group can be on. The launcher turns the others off and says so. |
 | `conflicts` | Ids of mods this one cannot be on with. It is enough if one of the two names the other. |
-| `features` | Built-in features, including `navmap-3d`, `strafe`, `hud`, `weapon-effects` and `visible-weapons`. |
+| `features` | Features include `navmap-3d`, `flight-script`, `cockpit`, `strafe`, `hud`, `weapon-effects` and `visible-weapons`. |
 | `default` | Use "off" to leave a newly discovered mod off. An explicit choice takes priority. |
 | `defer_part` and `defer_to` | A pack can yield one component to an active, valid standalone mod by ID. The patch and launcher omit the part temporarily in either load order. Standalone providers cannot themselves defer a component. |
 | `settings` | Values for those features. |
@@ -114,3 +114,58 @@ For a pack with the `strafe` feature, set `"boost": 1` inside `settings` and `ne
 Hold a strafe direction and press the afterburner (Tab by default). The extra thrust follows the chosen direction while the normal throttle controls forward travel. Two directions share one burst. Release the direction to boost forward again, or release the burner to keep sliding normally. A controller button or hat uses the same bindings as keyboard flight.
 
 The game still handles fuel, damage, afterburner upgrades and forward inertia. The sideways speed is limited by the ship's drift limit. Boost reaches full lateral thrust in a quarter of the configured `build_up` time from rest.
+
+## Mod scripting API 1
+
+Patch 1.1 uses file version `0.5.1.66`. Keep `format` at 1. Set `needs_patch` to `0.5.1.66` for the two features below. Include the scripts in the ZIP next to `mod.json`. The loader reads them directly. You can change their behaviour and artwork without recompiling the patch. Restart the game to reload a pack.
+
+### Flight control
+
+Use `"features": ["flight-script"]` with `flight.p2s`. A minimal program for instant horizontal movement at one quarter of normal top speed follows.
+
+```text
+flight 1
+out_x = x * top * 0.25
+out_y = 0
+redirect = 0
+```
+
+[Strafing](examples/Strafing/flight.p2s) implements diagonal normalization, acceleration, directional afterburner and release. It sets `"boost": 1` in the manifest settings. The legacy `strafe` feature still accepts older packs. Only one program controls the player's lateral motion. Use group `flight-control` for alternatives. With multiple active programs the last one in load order wins.
+
+The event runs once per player movement step during directional input or while residual scripted drift remains. It stops during automatic flight. Inputs are read-only.
+
+| Input | Meaning |
+| --- | --- |
+| x, y | Sum of active directional bindings. Right and up are positive. Opposites cancel. |
+| last_x, last_y | Previously applied lateral velocity in ship axes, excluding collision drift. |
+| hz | Flight updates per second. |
+| ship, top, limit | Numeric ship type, top speed and maximum lateral speed in game units per update. |
+| demand, throttle | Engine speed request and ordinary throttle fraction. |
+| burning | 1 when the game supplies extra thrust, throttle is valid and a direction is held. |
+| strength, ramp, boost | Settings `strength` (0.05–1, default 0.5), `build_up` (0–5 seconds, default 0.4) and `boost` (0 or 1, default 0). |
+
+Assign all three outputs. `out_x` and `out_y` are velocities, with the same axes and units as the inputs. A positive `redirect` asks to restore ordinary forward throttle while the actual burner is firing and a direction is held. The host enforces the ship's drift limit and engine holds. DARK.EXE remains in charge of fuel, damage and upgrades. Arithmetic failure clears scripted velocity and disables the program for the session.
+
+Bindings use `key_up`, `key_right`, `key_down` and `key_left`. Defaults are PageUp, End, PageDown and Home. Letters, digits, Insert and Delete also work. Controller bindings follow the launcher.
+
+### Cockpits
+
+Use `"features": ["cockpit"]` and group `cockpit`. Include `files/cockpit/default.png` for all ships or a decimal type such as `files/cockpit/25.png` for a specific ship. The ship-specific frame wins. Without a match or default there is no frame. Use a transparent PNG of up to 2048 × 2048, at most 32 MiB. The frame fills the viewport, so leave a clear centre and room for the original instruments. Test the aspect ratios you intend to support. The cockpit works in the forward widescreen view with New 3D graphics. The sharp HUD pack is optional.
+
+A static frame needs no code. For two live gauges include [cockpit.p2s](examples/Patrol%20Cockpit/cockpit.p2s). Both outputs are fractions with 20 visible segments. Below 20% they turn red. At 1920 × 1080 leave slots at x 23–36 and 1884–1897 and y 414–659. These positions scale with the window.
+
+```text
+cockpit 1
+left = shield
+right = fuel
+```
+
+The event receives `ship`, `fuel` (afterburner reserve), `heat`, `jump` (cooldown progress), `shield` and `armour` (weakest facing) and `locked` (guns on target). It cannot steer the ship. A bad calculation suppresses both gauges for that frame.
+
+### Expression language
+
+Use ASCII, with the version header first and one assignment per line. Comments start with #. Names use lowercase letters, digits and underscores, up to 32 characters, starting with a letter or underscore. Assign each name once, before use. Decimals need digits on both sides of the point. Operators in precedence order are parentheses, unary minus, multiplication and division, addition and subtraction, then a single `>` comparison (1 or 0). Functions are `min(a,b)`, `max(a,b)`, `abs(a)`, `sqrt(a)` and `choose(condition,yes,no)`. Both branches are evaluated. Protect denominators even in the unselected branch.
+
+A script has at most 8192 bytes, 64 names and 384 operations including inputs, with nesting at most 16. The host rejects unknown versions, duplicate assignments, invalid expressions and missing outputs. The launcher checks the file names, size, encoding and header. The game checks every expression before accepting the pack. Check `p2_dark_en.log` if a pack is skipped. Numbers must stay finite and within ±100 million. Literals are limited to one million.
+
+Programs have no loops, dynamic evaluation, system calls, files, network or direct memory access. The only persistent inputs are the previous flight velocities. New host events or capabilities still require a patch update.

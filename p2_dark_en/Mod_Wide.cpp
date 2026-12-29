@@ -170,7 +170,8 @@ static void Find_Surfaces() {
     std::vector<std::string> names;
     std::vector<SPACE3D_SURFACE> surfaces;
     for (const auto& picture : Get_Mod_Pictures()) {
-        if (!picture.first.compare(0, strlen(MODPACK_PLANET), MODPACK_PLANET))
+        if (!picture.first.compare(0, strlen(MODPACK_PLANET), MODPACK_PLANET) ||
+            !picture.first.compare(0, strlen(MODPACK_COCKPIT), MODPACK_COCKPIT))
             continue;
         const size_t dot = picture.first.find('.');
         const std::string name = picture.first.substr(0, dot);
@@ -782,7 +783,8 @@ static bool Wide_Activate() {
             wide_active = true;
             static bool has_asked = false;
             if (EFFECTS_BUILD >= 43 && !has_asked) {
-                Hud_Set_Mod(Get_Mod_Feature("hud"));
+                const auto* cockpit = Get_Mod_Feature("cockpit");
+                Hud_Set_Mod(Get_Mod_Feature("hud"), cockpit, cockpit ? Get_Mod_Pictures() : std::map<std::string, std::wstring>{});
                 has_asked = true;
             }
             Hud_Set_Picture(p_p2_main_image_buffer->buff, (int)((hud_left * GUI_WIDTH + hud_width - 1) / hud_width));

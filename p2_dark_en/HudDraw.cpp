@@ -6,6 +6,12 @@
 #include <algorithm>
 #include <cmath>
 #include "HudDraw.h"
+#include "ModPack.h"
+#include "P2Script.h"
+#include <wrl/client.h>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 using std::string;
 using std::vector;
@@ -34,6 +40,10 @@ template <class T> void Release(T*& p) {
 
 struct SHARP {
     HUD_GET_PICTURE get_picture;
+    std::map<int, wstring> cockpits;
+    P2Script::Program instruments;
+    ID2D1Bitmap* canopy = nullptr;
+    int active_ship = 0;
     bool is_minimal = false;
     D2D1_COLOR_F colours[COLOUR_COUNT]{};
     ID2D1Factory* factory = nullptr;
@@ -761,9 +771,74 @@ void Navigation(const HUD_FRAME& frame) {
     text(frame.jumps < 0 ? "No way" : std::to_string(frame.jumps), 56, 35, 40, 2, C_WARN, 1);
 }
 
+// Load only the picture for the active ship, once per device or ship change.
+// Use the PNG decoder explicitly. The mod loader checks the header before caching.
+void Load_Cockpit(const wstring& path) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    UINT width = 0, height = 0;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->CreateStream(&stream)) &&
+        SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_READ)) &&
+        SUCCEEDED(CoCreateInstance(CLSID_WICPngDecoder, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder))) &&
+        SUCCEEDED(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&width, &height)) &&
+        width && height && width <= 2048 && height <= 2048 &&
+        SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+        SUCCEEDED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+            nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        H.rt->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &H.canopy);
+    }
+}
+
+void Draw_Cockpit(const HUD_FRAME& frame) {
+    if (frame.ship < 1 || H.cockpits.empty())
+        return;
+    if (frame.ship != H.active_ship) {
+        Release(H.canopy);
+        H.active_ship = frame.ship;
+        auto found = H.cockpits.find(frame.ship);
+        if (found == H.cockpits.end()) found = H.cockpits.find(0);
+        if (found == H.cockpits.end()) return;
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(co) || co == RPC_E_CHANGED_MODE)
+            Load_Cockpit(found->second);
+        if (SUCCEEDED(co)) CoUninitialize();
+    }
+    if (!H.canopy) return;
+    const auto size = H.rt->GetSize();
+    const float w = size.width, h = size.height;
+    H.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    H.rt->DrawBitmap(H.canopy, D2D1::RectF(0, 0, w, h));
+    P2Script::Inputs input;
+    input.ship = (float)frame.ship;
+    input.fuel = frame.burner;
+    input.heat = frame.heat;
+    input.jump = frame.jump;
+    input.shield = *std::min_element(frame.own.shield, frame.own.shield + 4);
+    input.armour = *std::min_element(frame.own.armour, frame.own.armour + 4);
+    input.locked = frame.is_on_target ? 1.f : 0.f;
+    P2Script::Outputs meters;
+    if (!H.instruments.run(input, meters)) return;
+    for (int side = 0; side != 2; ++side) {
+        const float value = side ? meters.y : meters.x;
+        const float x = w * (side ? .981f : .012f);
+        for (int i = 0; i != 20; ++i) {
+            const float bottom = h * (.61f - .0115f * i);
+            auto ink = i >= value * 20 ? 0x213340u : value < .20f ? 0xFF684Fu : side ? 0xFFB046u : 0x47DCDDu;
+            H.rt->FillRectangle(D2D1::RectF(x, bottom - h * .008f, x + w * .007f, bottom), Paint(D2D1::ColorF(ink)));
+        }
+    }
+}
+
 bool Draw(const HUD_FRAME& frame) {
     H.rt->BeginDraw();
     H.rt->Clear(D2D1_COLOR_F{});
+    Draw_Cockpit(frame);
     D2D1_POINT_2F arrow[3]{};
     int arrow_lines = 0;
     for (const HUD_ITEM& item : frame.items) {
@@ -822,6 +897,8 @@ bool Draw(const HUD_FRAME& frame) {
 }
 
 void Release_Target() {
+    Release(H.canopy);
+    H.active_ship = 0;
     for (auto& bitmap : H.bitmaps)
         Release(bitmap.second);
     H.bitmaps.clear();
@@ -949,8 +1026,27 @@ void HudDraw_Release_Target() {
 }
 
 //____________________________________________________________
+bool HudDraw_Cockpits(const std::map<string, wstring>& pictures, const std::map<string, string>& settings) {
+    const string prefix = MODPACK_COCKPIT;
+    for (const auto& entry : pictures) {
+        if (entry.first.compare(0, prefix.size(), prefix)) continue;
+        const auto id = entry.first.substr(prefix.size());
+        if (id == "default.png")
+            H.cockpits[0] = entry.second;
+        else if (atoi(id.c_str()) > 0)
+            H.cockpits[atoi(id.c_str())] = entry.second;
+    }
+    auto script = settings.find(".cockpit");
+    string error;
+    if (script != settings.end())
+        H.instruments.compile(script->second, P2Script::Event::Cockpit, error);
+    return !H.cockpits.empty();
+}
+
 void HudDraw_Release() {
     Release_Target();
+    H.cockpits.clear();
+    H.instruments = {};
     for (auto& font : H.fonts)
         Release(font);
     Release(H.round);

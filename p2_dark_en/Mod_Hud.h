@@ -40,7 +40,8 @@ void Hud_Set_Picture(BYTE* pixels, int side);
 // A new update of a flight.
 void Hud_New_Update();
 // The settings of a mod which draws the display with sharp lines, or nullptr. Works with the new 3D graphics only.
-void Hud_Set_Mod(const std::map<std::string, std::string>* settings);
+void Hud_Set_Mod(const std::map<std::string, std::string>* settings, const std::map<std::string, std::string>* cockpit = nullptr,
+    const std::map<std::string, std::wstring>& pictures = {});
 // Draws it over a finished picture. The game's picture starts at "left" and has pixels of size "unit".
 void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit);
 // The picture to show, 640 + 2 * side units wide. "side" becomes 0 when nothing is outside the game's picture.

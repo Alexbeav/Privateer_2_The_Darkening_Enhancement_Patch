@@ -45,7 +45,7 @@ namespace P2Launcher
     /// <summary>The mods folder and mods.ini. The rules follow ModPack.cpp; only the patch itself checks what is in the game files.</summary>
     public class ModList
     {
-        static readonly string[] KnownFeatures = { "navmap-3d", "strafe", "hud", "weapon-effects", "visible-weapons" };
+        static readonly string[] KnownFeatures = { "navmap-3d", "strafe", "flight-script", "cockpit", "hud", "weapon-effects", "visible-weapons" };
         static readonly string[] Programs = { "exe", "dll", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "lnk", "hta", "pif", "cpl", "sys" };
         const long MaxFile = 256L << 20, MaxUnpacked = 256L << 20;
         /// <summary>For all mods together.</summary>
@@ -372,6 +372,18 @@ namespace P2Launcher
                     continue;
                 if (Programs.Contains(Extension(name)))
                     wrong = "It contains a program or script: " + Short(name) + ".";
+                else if (Extension(name) == "p2s")
+                {
+                    if ((name != "flight.p2s" && name != "cockpit.p2s") || entry.Length > 8192)
+                        wrong = "Unexpected script name or size. Use flight.p2s or cockpit.p2s up to 8 KiB.";
+                    else
+                    {
+                        byte[] script = Bytes(entry, 8192);
+                        string header = Encoding.ASCII.GetString(script).Split('\n')[0].TrimEnd('\r');
+                        if (header != name.Split('.')[0] + " 1" || script.Any(b => b > 126 || b < 32 && b != 9 && b != 10 && b != 13))
+                            wrong = "Expected an ASCII script with API version 1 in " + name + ".";
+                    }
+                }
                 else if (name.StartsWith("files/"))
                 {
                     mod.Files.Add(name);
@@ -405,6 +417,16 @@ namespace P2Launcher
             mod.Conflicts.AddRange(words("conflicts"));
             if (info.TryGetValue("features", out object features) && features is object[] list)
                 mod.Features.AddRange(list.OfType<string>());
+            bool flight = mod.Features.Contains("flight-script"), cockpit = mod.Features.Contains("cockpit");
+            if (wrong == "")
+            {
+                if (flight != names.Contains("flight.p2s") || flight && mod.Features.Contains("strafe"))
+                    wrong = "Use flight-script with flight.p2s or the older strafe feature on its own.";
+                else if (cockpit != mod.Files.Any(f => f.StartsWith("files/cockpit/")) || !cockpit && names.Contains("cockpit.p2s"))
+                    wrong = "A cockpit needs the cockpit feature and at least one frame in files/cockpit/.";
+            }
+            if (flight) mod.Tags.Add("Flight script");
+            if (cockpit) mod.Tags.Add("Cockpit");
             string unknown = mod.Features.FirstOrDefault(f => !KnownFeatures.Contains(f));
             if (text("name") == "")
                 mod.Problem = "Its mod.json has no name.";
@@ -524,9 +546,16 @@ namespace P2Launcher
                     return "does not match any game file.";
                 return any || file == "spacegeo.iff" || file == "spacetex.iff" ? "" : "is a kind of game file this patch cannot check, so it is not used.";
             }
-            bool isPicture = file == "hd" || file == "planets";
+            bool isPicture = file == "hd" || file == "planets" || file == "cockpit";
             if (!IsPlain(file) || !IsPlain(member) || member.Length > 31 || Extension(member) != (isPicture ? "png" : "iff"))
                 return "has a name that is not allowed.";
+            if (file == "cockpit")
+            {
+                string id = member.Substring(0, member.Length - 4);
+                if (id != "default" && (id == "" || id.Length > 3 || id[0] == '0' || id.Any(ch => ch < '0' || ch > '9') || int.Parse(id) >= 143))
+                    return "needs default.png or a ship type from 1 to 142.";
+                return size > MaxPicture ? "is larger than a picture may be." : "";
+            }
             int dot = member.IndexOf('.');
             if (isPicture && !new[] { ".color.png", ".normal.png", ".surface.png", ".glow.png" }.Contains(member.Substring(dot)))
                 return "should end in .color.png, .normal.png, .surface.png or .glow.png.";

@@ -1,4 +1,4 @@
-// Lets the player's ship slide sideways, up and down. It is off unless a mod has the feature "strafe".
+// Lets the player's ship slide sideways, up and down. A flight program supplies the control law.
 //
 // Every ship in the game has a drift besides its forward speed: three numbers along the axes of space, added to its
 // position each step. The game uses it for collisions and wrecks, and moves it slowly towards a second set of three, the
@@ -13,6 +13,8 @@
 #include "modifications.h"
 #include "ModPack.h"
 #include "Mod_Strafe.h"
+#include "P2Script.h"
+#include "LegacyFlight.h"
 
 #define SPACE_PLAYER 0x2785C            // number of the player's ship
 #define SPACE_THROTTLE 0x27970          // keyboard or controller fraction set by Mod_Controller
@@ -61,6 +63,7 @@ P2_ACTIONS Strafe_Between(P2_ACTIONS first, P2_ACTIONS second) {
 
 
 struct STRAFE_SETTINGS {
+    P2Script::Program program;
     bool is_on = false;
     bool boost = false;
     float strength = 0.5f;      // part of the ship's top speed
@@ -83,7 +86,9 @@ static int Read_Key(const std::string& name) {
 //________________________________________________
 static STRAFE_SETTINGS Read_Settings() {
     STRAFE_SETTINGS settings;
-    const MODPACK_SETTINGS* mod = Get_Mod_Feature("strafe");
+    const MODPACK_SETTINGS* mod = Get_Mod_Feature("flight-script");
+    if (!mod)
+        mod = Get_Mod_Feature("strafe");
     if (!mod)
         return settings;
     auto text = [&](const char* name, const char* otherwise) {
@@ -94,6 +99,13 @@ static STRAFE_SETTINGS Read_Settings() {
         const float value = (float)atof(text(name, std::to_string(otherwise).c_str()).c_str());
         return value >= low && value <= high ? value : otherwise;
     };
+    const auto source = mod->find(".flight");
+    std::string error;
+    if (!settings.program.compile(source == mod->end() ? legacy_flight : source->second, P2Script::Event::Flight, error)) {
+        Debug_Info_Error("Flight script: %s", error.c_str());
+        return settings;
+    }
+    Debug_Info("Flight script: %s", source == mod->end() ? "legacy strafe" : "flight.p2s");
     settings.is_on = true;
     settings.boost = text("boost", "0") == "1";
     settings.strength = number("strength", 0.5f, 0.05f, 1.0f);
@@ -114,11 +126,17 @@ static void __cdecl Strafe_Step(BYTE* space, int ship_number) {
         return;
     const bool can_strafe = has_control;
     has_control = false;
-    static const STRAFE_SETTINGS settings = Read_Settings();
+    static const STRAFE_SETTINGS settings = [] {
+        try { return Read_Settings(); }
+        catch (const std::exception&) {
+            Debug_Info_Error("Insufficient memory for the flight script");
+            return STRAFE_SETTINGS{};
+        }
+    }();
     if (!settings.is_on)
         return;
 
-    static float side = 0, up = 0;      // multiples of ordinary strafe speed
+    static float side = 0, up = 0;      // velocity in ship coordinates
     static float added[3]{};            // what the ship's drift has from here
     BYTE* ship = space + ship_number * SHIP_SIZE;
     float* wanted = (float*)(ship + SHIP_DRIFT_WANTED);
@@ -142,58 +160,60 @@ static void __cdecl Strafe_Step(BYTE* space, int ship_number) {
                 to_side += directions[i][0];
                 to_up += directions[i][1];
             }
-        const float length = sqrtf(to_side * to_side + to_up * to_up);
-        if (length > 1) {
-            to_side /= length;
-            to_up /= length;
-        }
     }
     if (!to_side && !to_up && !side && !up && !added[0] && !added[1] && !added[2])
         return;
 
-    const int type = *(short*)(ship + SHIP_TYPE) * TYPE_SIZE;
+    const short model = *(short*)(ship + SHIP_TYPE);
+    if (model <= 0 || model >= 0x8F || !*(BYTE**)(ship + SHIP_MODEL))
+        return;
+    const int type = model * TYPE_SIZE;
     const float top = *(float*)(TYPE_SPEED + type);
     const float limit = *(float*)(TYPE_DRIFT_LIMIT + type);
-    const float speed = min(settings.strength * top, limit);
-    const float most = settings.build_up * f_cycle_Hz_Space > 1 ? 1 / (settings.build_up * f_cycle_Hz_Space) : 1;
-
-    // DARK decides when the burner fires, charges fuel and sets the requested speed
-    // for the next movement step, including upgrades and damage. While it fires,
-    // the game skips its normal throttle assignment. Restore that assignment here
-    // only when there is a strafe direction, then use the extra thrust sideways.
-    float gain = 1;
     float& requested = *(float*)(ship + SPACE_PC_SHIP_STRUCT_FT_OFFSET);
-    if (settings.boost && (to_side || to_up) && *(short*)(ship + SPACE_PC_SHIP_STRUCT_AFTERBURNER_OFFSET)
-        && requested > top && speed > 0) {
-        const float throttle = *(float*)(space + SPACE_THROTTLE);
-        if (throttle >= 0 && throttle <= 1) {
-            gain = min(settings.strength * requested, limit) / speed;
-            requested = top * throttle;
-        }
+    const float throttle = *(float*)(space + SPACE_THROTTLE);
+    const bool burning = *(short*)(ship + SPACE_PC_SHIP_STRUCT_AFTERBURNER_OFFSET) && requested > top
+        && throttle >= 0 && throttle <= 1 && (to_side || to_up);
+    P2Script::Inputs input;
+    input.ship = (float)model;
+    input.x = to_side;
+    input.y = to_up;
+    input.last_x = side;
+    input.last_y = up;
+    input.hz = f_cycle_Hz_Space;
+    input.top = top;
+    input.limit = limit;
+    input.throttle = throttle;
+    input.demand = requested;
+    input.burning = burning ? 1.f : 0.f;
+    input.strength = settings.strength;
+    input.ramp = settings.build_up;
+    input.boost = settings.boost ? 1.f : 0.f;
+    P2Script::Outputs command;
+    static bool fault = false;
+    if (!fault && (!(limit > 0 && top > 0) || !settings.program.run(input, command))) {
+        Debug_Info_Error("Flight script: invalid arithmetic or input, disabling it for this session");
+        fault = true;
     }
 
-    // Steer the whole thrust vector together on entry, reversal and release.
-    // Four times the usual response gives a 0.1 s dodge with the stock pack.
-    const float magnitude = sqrtf(side * side + up * up);
-    if (settings.boost && (gain > 1 || magnitude > 1.00001f)) {
-        const float dx = to_side * gain - side, dy = to_up * gain - up;
-        const float distance = sqrtf(dx * dx + dy * dy);
-        const float step = min(1.0f, most * 4) * max(gain, magnitude);
-        const float part = distance > step ? step / distance : 1;
-        side += dx * part;
-        up += dy * part;
-    }
-    else {
-        auto approach = [most](float& now, float to) { now += max(-most, min(most, to - now)); };
-        approach(side, to_side);
-        approach(up, to_up);
-    }
+    // Only the game can start the burner or spend its fuel. A script can divert
+    // existing thrust, never demand a higher forward speed or bypass an engine hold.
+    const float magnitude = hypotf(command.x, command.y);
+    const float previous = hypotf(side, up);
+    const float cap = min(limit, max(previous, burning && command.redirect > 0 ? requested : top));
+    const float fraction = magnitude > cap && magnitude > 0 ? cap / magnitude : 1;
+    side = command.x * fraction;
+    up = command.y * fraction;
+    if (fault || (ship[SHIP_HOLD] & 10))
+        side = up = 0;
+    else if (burning && command.redirect > 0)
+        requested = top * throttle;
     if (!side && !up && !added[0] && !added[1] && !added[2])
         return;
 
     const float* axes = (const float*)(*(BYTE**)(ship + SHIP_MODEL) + 0x2C);
     for (int i = 0; i < 3; i++) {
-        const float now = (axes[i] * side + axes[3 + i] * up) * speed;
+        const float now = axes[i] * side + axes[3 + i] * up;
         drift[i] += now - added[i];
         wanted[i] = added[i] = now;
     }

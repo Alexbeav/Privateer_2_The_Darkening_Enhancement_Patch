@@ -49,8 +49,10 @@ namespace P2Launcher
             saves = new SaveList(game);
             ask = question => MessageBox.Show(this, question, Title, MessageBoxButton.YesNo) == MessageBoxResult.Yes;
             var assembly = typeof(MainWindow).Assembly;
-            VersionText.Text = "v" + (assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-                ?? assembly.GetName().Version.ToString());
+            var fileVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version.ToString();
+            VersionText.Text = fileVersion == "0.5.1.66" ? "v1.1" : "v" + fileVersion;
+            VersionText.ToolTip = fileVersion;
             for (int i = 0; i < pages.Length; ++i)
             {
                 string name = pages[i];
@@ -545,7 +547,7 @@ namespace P2Launcher
             Switch("New sky", "Sharp stars, the Milky Way, and coloured clouds in six regions of the map. Needs the new 3D graphics.", "SPACE", "NEW_SKY", true);
             Switch("New sun", "A sharp sun with soft glare and lens rings. Needs the new sky.", "SPACE", "NEW_SUN", true);
             Switch("New weapon effects", "Laser bolts, hit flashes, missile flames and smoke. Needs new 3D graphics. If installed, enable Remastered Weapon Effects.", "SPACE", "NEW_WEAPONS", true);
-            Switch("New planets", "Planets with clouds, air and city lights. Needs the new 3D graphics and the Detailed planets mod.", "SPACE", "NEW_PLANETS", true);
+            Switch("New planets", "Planets with clouds, air and city lights. Needs the new 3D graphics and Remastered Locations or the original Detailed planets mod.", "SPACE", "NEW_PLANETS", true);
             Switch("New explosions and jumps", "Fire that cools into smoke, a shockwave and burning pieces. Light where a ship jumps away, and inside jump gates. Needs the new 3D graphics.", "SPACE", "NEW_EXPLOSIONS", true);
             Switch("Guns on ships", "Shows each fitted gun. Needs new 3D graphics and Visible Ship Weapons or the original Ship guns pack.", "SPACE", "SHOW_GUNS", true);
             Switch("Missiles on ships", "Missiles disappear as they fire. Needs new 3D graphics. If installed, enable Visible Ship Weapons.", "SPACE", "SHOW_MISSILES", true);

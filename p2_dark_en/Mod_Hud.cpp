@@ -42,6 +42,8 @@ static bool is_changed = false;         // something is not where the game puts 
 static bool is_taking = false;
 static bool is_noting = false;          // what is drawn goes into "items"
 static std::vector<HUD_ITEM> items;
+static bool has_cockpit = false;
+static void Cockpit_Frame(const BYTE* space);
 static bool is_sharp = false;           // a mod draws the display with sharp lines
 static HUD_FRAME frame;                 // what it draws
 static int current_part = -1;           // -1: what was in the picture before the HUD
@@ -196,6 +198,8 @@ static void __cdecl Hud_Cut(int next) {
 static void __cdecl Hud_Begin() {
     Read_Layout();
     is_noting = picture && is_sharp && Wide_3D_Is_Working();
+    if (has_cockpit && picture && Wide_3D_Is_Working())
+        Cockpit_Frame((const BYTE*)HUD_SPACE);
     items.clear();
     if (!is_noting)
         frame.items.clear();    // the game's own is in the picture, so none goes over it
@@ -302,6 +306,24 @@ static std::vector<HUD_WEAPON> Read_Weapons(DWORD list, DWORD armed, int selecte
 
 // The things the game draws pixel by pixel, from its numbers.
 //____________________________________________________________
+static void Cockpit_Frame(const BYTE* space) {
+    frame.ship = 0;
+    const int player = Read<int>(space, 0x2785C);
+    if (player < 0 || player >= SHIPS || Read<int>(space, 0x278D0) || Read<int>(space, 0x117C))
+        return;
+    const int type = Read<WORD>(space + player * SHIP_BYTES, 0x11E8);
+    if (type <= 0 || type >= 0x8F) return;
+    frame.ship = type;
+    if (is_sharp) return; // Fill_Frame will collect the instruments along with the rest of the HUD.
+    frame.own = Read_Shields(space, player);
+    frame.burner = Read<int>(space, 0x278BC) / 2560.0f;
+    frame.heat = Read<int>(space, 0x278B4) / 15000.0f;
+    frame.jump = max(0.0f, 1 - Read<int>(space, 0x278E8) / 480.0f);
+    frame.is_on_target = *(const int*)0x52D2A0 && *(const BYTE*)0x522DFC;
+    frame.has_one_weapons_panel = frame.has_nav_panel = false;
+    frame.number++;
+}
+
 static void Fill_Frame(const BYTE* space) {
 
     const int player = Read<int>(space, 0x2785C);
@@ -364,17 +386,19 @@ static bool Get_Shape(int number, HUD_PIXELS& to) {
 
 
 //____________________________________________________________
-void Hud_Set_Mod(const std::map<std::string, std::string>* settings) {
+void Hud_Set_Mod(const std::map<std::string, std::string>* settings, const std::map<std::string, std::string>* cockpit,
+    const std::map<std::string, std::wstring>& pictures) {
     is_sharp = settings != nullptr;
-    if (settings)
-        HudDraw_Begin(*settings, Get_Shape);
+    if (settings || cockpit)
+        HudDraw_Begin(settings ? *settings : MODPACK_SETTINGS{}, Get_Shape);
+    has_cockpit = cockpit && HudDraw_Cockpits(pictures, *cockpit);
 }
 
 
 //____________________________________________________________
 void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
 
-    if (!is_sharp || frame.items.empty() || ++shown > MOST_SHOWN)
+    if ((is_sharp ? frame.items.empty() : !has_cockpit || !frame.ship) || ++shown > MOST_SHOWN)
         return;
     BYTE palette[768];
     Palette_Get_RGB(palette);
@@ -382,7 +406,7 @@ void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
         if (Display_Dx_Is_Lost())
             return;         // it is set up again when the picture is shown
         Debug_Info_Error("Flight display: sharp drawing failed, using the original");
-        is_sharp = false;
+        is_sharp = has_cockpit = false;
         frame.items.clear();
     }
 }
@@ -434,6 +458,7 @@ void Hud_New_Update() {
         std::fill(wide_picture.begin(), wide_picture.end(), (BYTE)0);
     uses_sides = false;
     shown = 0;
+    frame.ship = 0;
     frame.items.clear();
 }
 
@@ -442,6 +467,7 @@ void Hud_New_Update() {
 void Hud_Set_Picture(BYTE* pixels, int side) {
     picture = pixels;
     side_units = pixels ? max(side, 0) : 0;
+    frame.ship = 0;
     frame.items.clear();
     if (!pixels)
         HudDraw_Release_Target();

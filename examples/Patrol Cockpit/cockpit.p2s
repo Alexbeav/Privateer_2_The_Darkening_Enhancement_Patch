@@ -1,0 +1,4 @@
+cockpit 1
+# Monitor the weakest shield facing and remaining afterburner reserve.
+left = shield
+right = fuel

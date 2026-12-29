@@ -46,6 +46,7 @@ struct HUD_FRAME {
     int jumps = 0;                      // left, -1 when there is no way
     int range = 0;                      // of the radar, 0 to 3
     bool is_round_radar = false;
+    int ship = 0;                        // cockpit only in the forward flight view
     bool is_on_target = false;          // the guns would hit
 };
 
@@ -61,6 +62,7 @@ typedef std::function<bool(int number, HUD_PIXELS& picture)> HUD_GET_PICTURE;
 void HudDraw_Begin(const std::map<std::string, std::string>& settings, HUD_GET_PICTURE get_picture);
 // "left" and "unit" are where the game's picture starts and how large its pixels are. "palette" is 256 times red, green, blue.
 bool HudDraw_Show(ID3D11Texture2D* target, const HUD_FRAME& frame, float left, float unit, const BYTE* palette);
+bool HudDraw_Cockpits(const std::map<std::string, std::wstring>& pictures, const std::map<std::string, std::string>& settings);
 void HudDraw_Release();
 // Lets go of the picture last drawn to.
 void HudDraw_Release_Target();

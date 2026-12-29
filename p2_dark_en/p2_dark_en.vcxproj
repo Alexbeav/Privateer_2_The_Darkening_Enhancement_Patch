@@ -158,6 +158,8 @@
     <ClInclude Include="libvlc_Common.h" />
     <ClInclude Include="memwrite.h" />
     <ClInclude Include="ModPack.h" />
+    <ClInclude Include="P2Script.h" />
+    <ClInclude Include="LegacyFlight.h" />
     <ClInclude Include="Mod_NavMap.h" />
     <ClInclude Include="Mod_Strafe.h" />
     <ClInclude Include="Mod_Hud.h" />
