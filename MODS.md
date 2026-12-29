@@ -39,12 +39,14 @@ The details show conflicts between selected parts, which pack takes priority for
 | `tags` | Any number of words such as `Vanilla+`. A single word may also go under `tag`. |
 | `group` | Only one mod of a group can be on. The launcher turns the others off and says so. |
 | `conflicts` | Ids of mods this one cannot be on with. It is enough if one of the two names the other. |
-| `features` | Parts of the patch which the mod turns on: `navmap-3d`, `strafe`, `hud`. |
+| `features` | Built-in features, including `navmap-3d`, `strafe`, `hud`, `weapon-effects` and `visible-weapons`. |
+| `default` | Use "off" to leave a newly discovered mod off. An explicit choice takes priority. |
+| `defer_part` and `defer_to` | A pack can yield one component to an active, valid standalone mod by ID. The patch and launcher omit the part temporarily in either load order. Standalone providers cannot themselves defer a component. |
 | `settings` | Values for those features. |
 
 If two such mods are on all the same, the lower one in the list is used, unless something is wrong with it. Mods which only change the same game file can be on together, and there the lower one wins too, whether it holds a whole archive or single files of it.
 
-Mods that `mods.ini` does not list are on. If `mods.ini` is there but cannot be read, all mods are off.
+Mods that `mods.ini` does not list are on unless the manifest specifies "default": "off" (build 64 or later). If `mods.ini` is there but cannot be read, all mods are off.
 
 ## Choose individual ships or other parts
 
@@ -94,3 +96,13 @@ For your own experiments, `ALLOW_UNCHECKED_FILES=1` under `[MODS]` in `p2_dark_e
 ## The flight display
 
 The feature `hud` draws the flight display with sharp lines and text. It needs the new 3D graphics. `style` is `classic` or `minimal`. The colours are `colour_` and one of `panel`, `edge`, `gold`, `gold_edge`, `header`, `text`, `line`, `shield`, `armour`, `good`, `warn`, `bad`, written as `#RRGGBB`. Use the group `flight-display` for a mod like this. Such a display also has one panel for guns and missiles and a navigation panel; the player switches these in the launcher.
+
+### Component alternatives and weapon options in build 64
+
+For example, a ship collection can declare "defer_part": "ml06" and "defer_to": "freij-red" in mod.json.
+Keep the collection and its alternative out of the same exclusive group. Turning off or removing the alternative restores the user's earlier selection, including a manual deselection. The list and the parts editor identify the temporarily disabled part.
+
+With new 3D graphics, weapon-effects controls the enhanced bolts, impacts and missile trails.
+Visible-weapons controls fitted guns and mounted missiles. Include the gun and pylon models for fitted guns.
+When installed, switch the pack on and enable the desired options on Video. Without these packs the existing Video settings still apply.
+Set needs_patch to 0.5.1.64 for these options and component alternatives.

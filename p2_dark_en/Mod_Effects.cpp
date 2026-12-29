@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "Mod_Effects.h"
+#include <atomic>
 #include "Mod_Guns.h"
 #include "Mod_Smooth.h"
 #include "Mod_Wide.h"
@@ -90,6 +91,9 @@ static bool range_mark_on = true;
 static bool threat_mark_on = true;
 static bool engines_on = true;
 static bool weapons_on = true;
+static std::atomic<bool> weapon_pack_on{ true };
+void Effects_Set_Weapon_Pack(bool on) { weapon_pack_on.store(on, std::memory_order_relaxed); }
+static bool Weapons_On() { return weapons_on && weapon_pack_on.load(std::memory_order_relaxed); }
 static bool dust_on = true;
 static bool blasts_on = true;
 
@@ -870,7 +874,7 @@ void Effects_Scene_End(bool in_between) {
 //____________________________________________________________
 bool Effects_Draw_Shot(const BYTE* actor) {
 
-    if (!weapons_on || !actor || !Space3D_Is_Main())
+    if (!Weapons_On() || !actor || !Space3D_Is_Main())
         return false;
     for (int i = 0; i < SHOT_COUNT; i++)
         if (shots[i].actor == actor) {
@@ -921,7 +925,7 @@ static void Update_Engines(const BYTE* record, const SHIP_STATE& ship, ENGINE_ST
 
     const BYTE* actor = Read<const BYTE*>(record, REC_ACTOR);
     const bool is_missile = Is_Missile(ship.type);
-    state.engines = actor && Max_Hull(ship.type) && (weapons_on || !is_missile) ? Find_Engines(Actor_Model(record)) : nullptr;
+    state.engines = actor && Max_Hull(ship.type) && (Weapons_On() || !is_missile) ? Find_Engines(Actor_Model(record)) : nullptr;
     if (!state.engines || starts_anew)
         state.pose_count = 0;
     if (!state.engines)
@@ -1063,9 +1067,9 @@ static void __cdecl Effects_Draw_Object(const BYTE* actor) {
     if (Wide_3D_Is_On()) {
         // First, to share the ship's shadow.
         Guns_Draw(current_space, index);
-        if (engines_on || (weapons_on && Is_Missile(type)))
+        if (engines_on || (Weapons_On() && Is_Missile(type)))
             Draw_Engines(index, actor);
-        if (weapons_on)
+        if (Weapons_On())
             Draw_Flashes(index);
         if (!smoke_camera.is_new)
             Find_Camera(actor);
@@ -1145,7 +1149,7 @@ static int Side_Of(VEC point) {
 static BOOL __cdecl Shot_Hit(BYTE* space, int index, const VEC* point) {
 
     // On the ship the camera is in nothing is drawn, so the game shows its own.
-    const bool new_flash = weapons_on && Wide_3D_Is_On() && index != Read<int>(space, SPACE_VIEW_SHIP);
+    const bool new_flash = Weapons_On() && Wide_3D_Is_On() && index != Read<int>(space, SPACE_VIEW_SHIP);
     if ((!damage_on && !new_flash) || index < 0 || index >= SHIP_COUNT)
         return FALSE;
     const BYTE* record = space + SHIP_RECORD + index * SHIP_SIZE;
@@ -1431,7 +1435,7 @@ void Effects_Update(BYTE* space) {
             ship.movement = {};
     }
 
-    if (engines_on || weapons_on) {
+    if (engines_on || Weapons_On()) {
         const int player = Read<int>(space, SPACE_PLAYER);
         for (int i = 0; i < SHIP_COUNT; i++)
             if (engines_on || Is_Missile(ships[i].type))
@@ -1445,7 +1449,7 @@ void Effects_Update(BYTE* space) {
     Update_Dust(space, shift);
     Update_Blasts(shift);
     Update_Jumps(space, shift, jumped);
-    if (weapons_on) {
+    if (Weapons_On()) {
         for (size_t i = 0; i < flashes.size();) {
             HIT_FLASH& flash = flashes[i];
             if (++flash.age >= flash.life || !ships[flash.ship].type || jumped[flash.ship]) {
@@ -1485,7 +1489,7 @@ void Effects_Update(BYTE* space) {
         if (ship.type == TYPE_EXPLOSION || ship.type == TYPE_WARP) {
             if (is_new[i])
                 Start_Explosion(i, ship, previous_types[i], previous_movement[i]);
-            if (is_new[i] && weapons_on && Wide_3D_Is_On() && !blasts_on && Is_Missile(previous_types[i]))
+            if (is_new[i] && Weapons_On() && Wide_3D_Is_On() && !blasts_on && Is_Missile(previous_types[i]))
                 Add_Flash(i, {}, {}, 4.0f, 27, SPACE3D_FLASH_WARHEAD, 1);
             ship.radius = 0.0f;
             continue;
@@ -1651,7 +1655,7 @@ static void __cdecl Ship_Moved(BYTE* space, int ship) {
         }
         const BYTE* model = Read<const BYTE*>(actor, ACTOR_MODEL);
         float half = model ? Read<float>(model, MODEL_RADIUS) : 0.0f;
-        if (weapons_on && kind < BOLT_KINDS && BOLTS[kind].half > half)
+        if (Weapons_On() && kind < BOLT_KINDS && BOLTS[kind].half > half)
             half = BOLTS[kind].half;
         *place = gun + *velocity * ((half + SHOT_GAP) / Length(*velocity));
     }

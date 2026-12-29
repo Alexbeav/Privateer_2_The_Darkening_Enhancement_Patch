@@ -32,6 +32,8 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "configTools.h"
 #include "dark.h"
 #include "ModPack.h"
+#include "Mod_Effects.h"
+#include "Mod_Guns.h"
 #include "version.h"
 
 UINT midi_device_id = 0;
@@ -265,6 +267,15 @@ static const wchar_t* Get_Mod_File(const char* file_name) {
         const uint64_t version = ((VERSION_MAJOR * 1000ull + VERSION_MINOR) * 1000 + VERSION_REVISION) * 1000 + VERSION_BUILD;
         try {
             mod_files = ModPack_Build(game, mods, data + L"\\mods.ini", data + cache, version, Log_Mods, &mod_features, ConfigReadInt(L"MODS", L"ALLOW_UNCHECKED_FILES", 0) == 1);
+            auto permits = [](const char* name) {
+                const auto pack = mod_features.find(name);
+                if (pack == mod_features.end())
+                    return true;
+                const auto setting = pack->second.find("enabled");
+                return setting == pack->second.end() || setting->second != "0";
+            };
+            Effects_Set_Weapon_Pack(permits("weapon-effects"));
+            Guns_Set_Visible_Pack(permits("visible-weapons"));
         }
         catch (const std::exception& error) {
             Debug_Info_Error("Mods: loading failed, using the original files: %s", error.what());

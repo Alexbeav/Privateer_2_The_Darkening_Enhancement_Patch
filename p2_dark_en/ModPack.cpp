@@ -338,7 +338,7 @@ struct Replacement {
     string mod;
 };
 
-const std::set<string> known_features{ "navmap-3d", "strafe", "hud" };
+const std::set<string> known_features{ "navmap-3d", "strafe", "hud", "weapon-effects", "visible-weapons" };
 
 const char MODELS[] = "spacegeo.iff", TEXTURES[] = "spacetex.iff";
 
@@ -721,7 +721,7 @@ bool Load_Mod(const wstring& path, const Rules& rules, Loaded_Mod& mod, string& 
 // Mods of the same "group", and those which name each other under "conflicts", cannot be on together. The lower one stays,
 // but only if it is really used: one that is broken, or for which there is no room left, pushes nobody out.
 // The launcher has the same rule, in ModList.Settle.
-void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
+void Drop_Rivals(vector<wstring>& mods, const Rules& rules, Disabled& effective) {
     const size_t count = mods.size(), NOBODY = SIZE_MAX;
     enum : char { BAD, UNCHECKED, GOOD };
     vector<Json> infos(count);
@@ -768,10 +768,20 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
     };
     auto takes_part = [&](size_t i) { return state[i] != BAD && !too_much[i] && winner[i] == NOBODY; };
 
+    // A pack may yield one part to a standalone alternative, in either load order.
+    // Only the yielding pack opts in. A rejected or empty alternative cannot hide a part.
+    std::set<string> alternatives;
+    for (size_t i = 0; i < count; ++i)
+        if (state[i] != BAD && Component_Id(infos[i].values["defer_part"]) && !infos[i].values["defer_to"].empty())
+            alternatives.insert(Lower(infos[i].values["defer_to"]));
+    auto alternative = [&](size_t i) {
+        return infos[i].values["defer_part"].empty() && alternatives.count(Lower(infos[i].values["id"]));
+    };
+
     // The first winner for which there is no room, or NOBODY. The room is given out in load order, as ModPack_Build does it.
     auto find_too_much = [&]() {
         uint64_t data = 0, picture_data = 0;
-        bool has_winner = false;
+        bool has_winner = !alternatives.empty();
         for (size_t i = 0; i < count; i++) {
             has_winner |= winner[i] != NOBODY;
             if (takes_part(i)) {
@@ -793,7 +803,7 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
                 new_pictures += picture.second - (old == used.end() ? 0 : old->second);
             }
             if (data + game_data[i] > MAX_GAME_DATA || new_pictures > MAX_PICTURES) {
-                if (std::find(winner.begin(), winner.end(), i) != winner.end())
+                if (alternative(i) || std::find(winner.begin(), winner.end(), i) != winner.end())
                     return i;
                 continue;
             }
@@ -817,6 +827,18 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
             break;
         too_much[loser] = true;
     }
+    for (size_t i = 0; i < count; ++i) {
+        const string& part = infos[i].values["defer_part"];
+        const string id = Lower(infos[i].values["defer_to"]);
+        if (!takes_part(i) || !Component_Id(part) || id.empty())
+            continue;
+        for (size_t k = 0; k < count; ++k)
+            if (takes_part(k) && alternative(k) && Lower(infos[k].values["id"]) == id && is_good(k)) {
+                effective[Lower(Narrow(mods[i]))].insert(part);
+                Log(false, "Mods: %s part %s disabled by %s", Narrow(mods[i]).c_str(), part.c_str(), Narrow(mods[k]).c_str());
+                break;
+            }
+    }
     for (size_t i = 0; i < count; i++)
         if (too_much[i])
             Log(true, "Mods: skipped %s because all mods together change too much", Narrow(mods[i]).c_str());
@@ -829,9 +851,10 @@ void Drop_Rivals(vector<wstring>& mods, const Rules& rules) {
     mods = left;
 }
 
-// mods.ini: one "file name=1" or "file name=0" line per mod, in load order. Mods it does not list are on and load last.
+// mods.ini: one "file name=1" or "file name=0" line per mod, in load order. New mods load last unless the author requests a first start switched off.
 // If the file is there but cannot be read, no mod is on: one that was switched off must not come back by itself.
-vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini, Disabled& disabled) {
+vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini, Disabled& disabled,
+    uint64_t patch_version, MODPACK_FEATURES* features) {
     vector<wstring> found, enabled;
     WIN32_FIND_DATAW item;
     HANDLE search = FindFirstFileW((mods_dir + L"\\*.p2mod").c_str(), &item);
@@ -854,6 +877,18 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini, D
         Log(true, "Mods: all mods are off, because mods.ini cannot be read");
         return enabled;
     }
+    // Before packaged switches existed, these two effects followed the Video page.
+    // Keep that behaviour without the pack. An installed, disabled pack can veto it.
+    std::set<string> switched_off;
+    auto manifest = [&](const wstring& name, Json& info) {
+        Mod_Zip zip;
+        return zip.Open(mods_dir + L"\\" + name) && zip.Read_Info(info) && Why_Not(info, patch_version).empty();
+    };
+    auto remember_off = [&](const Json& info) {
+        for (const string& feature : info.features)
+            if (feature == "weapon-effects" || feature == "visible-weapons")
+                switched_off.insert(feature);
+    };
     string text(ini.begin(), ini.end());
     if (!text.compare(0, 3, "\xEF\xBB\xBF"))
         text.erase(0, 3);
@@ -896,11 +931,25 @@ vector<wstring> Enabled_Mods(const wstring& mods_dir, const wstring& mods_ini, D
             continue;
         if (atoi(line.c_str() + equals + 1))
             enabled.push_back(*match);
-        else
+        else {
+            Json info;
+            if (features && manifest(*match, info))
+                remember_off(info);
             Log(false, "Mods: %s is switched off", Narrow(*match).c_str());
+        }
         found.erase(match);
     }
-    enabled.insert(enabled.end(), found.begin(), found.end());
+    for (const auto& file : found) {
+        Json info;
+        if (manifest(file, info) && info.values["default"] == "off") {
+            remember_off(info);
+            Log(false, "Mods: %s is off by default", Narrow(file).c_str());
+        } else
+            enabled.push_back(file);
+    }
+    if (features)
+        for (const string& feature : switched_off)
+            (*features)[feature] = { { "enabled", "0" } }; // an active provider replaces this below
     return enabled;
 }
 
@@ -982,7 +1031,7 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     uint64_t game_data_left = MAX_GAME_DATA, pictures_size = 0;
 
     Disabled disabled;
-    const vector<wstring> all = Enabled_Mods(mods_dir, mods_ini, disabled);
+    const vector<wstring> all = Enabled_Mods(mods_dir, mods_ini, disabled, patch_version, features);
     Cache cache;
     if (!cache.Open(cache_dir)) {
         if (!all.empty())
@@ -991,7 +1040,7 @@ map<string, wstring> ModPack_Build(const wstring& game_dir, const wstring& mods_
     }
     const Rules rules{ game_dir, mods_dir, patch_version, allow_unchecked, disabled };
     vector<wstring> enabled = all;
-    Drop_Rivals(enabled, rules);
+    Drop_Rivals(enabled, rules, disabled);
     for (const wstring& file_name : enabled) {
         Loaded_Mod mod;
         string error;

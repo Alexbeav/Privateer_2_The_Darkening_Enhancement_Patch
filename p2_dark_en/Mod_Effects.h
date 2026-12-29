@@ -5,6 +5,7 @@ enum AIM_ASSIST { AIM_OFF, AIM_SMALL, AIM_MEDIUM, AIM_LARGE, AIM_LEVELS };
 
 // Explosions in the wide view, damage shown on ships, and help with aiming.
 void Modifications_Effects();
+void Effects_Set_Weapon_Pack(bool on);
 // Once per game update, after everything has moved and before anything is drawn.
 void Effects_Update(BYTE* space);
 

@@ -116,6 +116,7 @@ namespace P2Launcher
                 mod.EmptySelection ? "No parts selected" : mod.Parts > 0 ? mod.Selected + " / " + mod.Parts + " parts" :
                 mods.Clashes(mod) != "" ? "Shared files" : mod.Type != "" ? mod.Type : "On";
             words.Children.Add(Text((at + 1).ToString("00") + "    " + state, mod.Skipped != "" ? "Warn" : "Muted", 12));
+            if (mod.IsOn && mod.PartWarning != "") words.Children.Add(Text(mod.PartWarning, "Warn", 12));
             left.Children.Add(words);
             var pick = new Button { Content = left, Padding = new Thickness(4, 0, 4, 0), Background = Brushes.Transparent, BorderBrush = Brushes.Transparent,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center };
@@ -271,6 +272,7 @@ namespace P2Launcher
             }
             body.Children.Add(actions);
             if (mod.Website != "") body.Children.Add(Text(new Uri(mod.Website).IdnHost, "Muted", 12, 4));
+            if (mod.PartWarning != "") body.Children.Add(Text(mod.PartWarning + " Switch off " + mod.BlockedBy + " to restore your choice.", "Warn", 13, 5));
             if (mod.Skipped != "") body.Children.Add(Text("Skipped. " + mod.Skipped, "Warn", 13, 5));
             if (mod.Features.Contains("hud")) body.Children.Add(Text("Requires widescreen and new 3D graphics on the Video page.", "Orange", 13, 5));
             foreach (string note in mods.Interactions(mod)) body.Children.Add(Text(note, "Warn", 13, 5));

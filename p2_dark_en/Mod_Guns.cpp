@@ -18,6 +18,7 @@
 #include "memwrite.h"
 #include "modifications.h"
 #include "Mod_Guns.h"
+#include <atomic>
 #include "Mod_Wide.h"
 #include "ModPack.h"
 #include "Space3D.h"
@@ -58,6 +59,8 @@ static const char* const names[2][GUN_KINDS + 1]{
     { "gun0_d2.iff", "gun1_d2.iff", "gun2_d2.iff", "gun3_d2.iff", "gun4_d2.iff", "gun5_d2.iff", "gun6_d2.iff", "gunp_d2.iff" },
 };
 
+static std::atomic<bool> visible_pack_on{ true };
+void Guns_Set_Visible_Pack(bool on) { visible_pack_on.store(on, std::memory_order_relaxed); }
 static bool guns_on = true;
 static bool missiles_on = true;
 static void* p_load_first_models = (void*)0x44940C;
@@ -94,6 +97,8 @@ static bool Has_Files() {
 //____________________________________________________________
 static void __cdecl Load_Guns(BYTE* space) {
     models_from = nullptr;
+    if (!visible_pack_on.load(std::memory_order_relaxed))
+        return;
     if (!Has_Files()) {
         Debug_Info("Guns: no mod has models for them");
         return;
@@ -199,7 +204,7 @@ static void Draw_Missiles(const BYTE* space, const BYTE* record, WORD type, int 
 //____________________________________________________________
 void Guns_Draw(const BYTE* space, int ship) {
 
-    if (!space || (!guns_on && !missiles_on) || ship < 0 || ship >= SHIP_COUNT || !Wide_3D_Is_On())
+    if (!space || !visible_pack_on.load(std::memory_order_relaxed) || (!guns_on && !missiles_on) || ship < 0 || ship >= SHIP_COUNT || !Wide_3D_Is_On())
         return;
     const BYTE* record = space + ship * SHIP_SIZE;
     const WORD type = *(const WORD*)(record + SHIP_TYPE);

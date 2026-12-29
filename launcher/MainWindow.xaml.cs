@@ -544,11 +544,11 @@ namespace P2Launcher
             Switch("Detailed ship surfaces", "Bumps, metal, glass and lights on ships that a mod has these for. Needs modern lighting.", "SPACE", "SURFACE_MAPS", true);
             Switch("New sky", "Sharp stars, the Milky Way, and coloured clouds in six regions of the map. Needs the new 3D graphics.", "SPACE", "NEW_SKY", true);
             Switch("New sun", "A sharp sun with soft glare and lens rings. Needs the new sky.", "SPACE", "NEW_SUN", true);
-            Switch("New weapon effects", "Laser bolts, hit flashes, missile flames and smoke. Needs the new 3D graphics.", "SPACE", "NEW_WEAPONS", true);
+            Switch("New weapon effects", "Laser bolts, hit flashes, missile flames and smoke. Needs new 3D graphics. If installed, enable Remastered Weapon Effects.", "SPACE", "NEW_WEAPONS", true);
             Switch("New planets", "Planets with clouds, air and city lights. Needs the new 3D graphics and the Detailed planets mod.", "SPACE", "NEW_PLANETS", true);
             Switch("New explosions and jumps", "Fire that cools into smoke, a shockwave and burning pieces. Light where a ship jumps away, and inside jump gates. Needs the new 3D graphics.", "SPACE", "NEW_EXPLOSIONS", true);
-            Switch("Guns on ships", "Shows the guns each ship carries, yours included. Needs the new 3D graphics and the Ship guns mod.", "SPACE", "SHOW_GUNS", true);
-            Switch("Missiles on ships", "Shows the missiles each ship still has, yours included. Each is gone once fired. Needs the new 3D graphics.", "SPACE", "SHOW_MISSILES", true);
+            Switch("Guns on ships", "Shows each fitted gun. Needs new 3D graphics and Visible Ship Weapons or the original Ship guns pack.", "SPACE", "SHOW_GUNS", true);
+            Switch("Missiles on ships", "Missiles disappear as they fire. Needs new 3D graphics. If installed, enable Visible Ship Weapons.", "SPACE", "SHOW_MISSILES", true);
             Switch("New dust", "Soft streaks that show your speed. Needs the new 3D graphics.", "SPACE", "NEW_DUST", true);
             Switch("Engine glow and trails", "Every ship's engines glow with its speed and leave a short trail. Replaces the old afterburner flames. Needs the new 3D graphics.", "SPACE", "ENGINE_GLOW", true);
             Switch("Show damage on ships", "Hits on bare hull throw sparks. A failing side smokes, then burns.", "SPACE", "DAMAGE_EFFECTS", true);
@@ -888,7 +888,9 @@ namespace P2Launcher
         void ChooseParts(Mod mod)
         {
             var labels = mods.Parts(mod, out var off);
-            var order = labels.Keys.OrderBy(id => labels[id], StringComparer.CurrentCultureIgnoreCase).ThenBy(id => id).ToList();
+            string blocked = mod.BlockedPart;
+            int selectedCount() => labels.Count - off.Count - (blocked != "" && !off.Contains(blocked) ? 1 : 0);
+            var order = labels.Keys.OrderBy(id => id == blocked ? 0 : 1).ThenBy(id => labels[id], StringComparer.CurrentCultureIgnoreCase).ThenBy(id => id).ToList();
             var selection = order;
             const int pageSize = 16;
             int first = 0;
@@ -924,20 +926,20 @@ namespace P2Launcher
                 Background = Colour("Panel"), BorderBrush = Colour("Edge"), Foreground = Colour("Text"), CaretBrush = Colour("Text")
             };
             AutomationProperties.SetName(search, "Filter parts");
-            void updateCount() => count.Text = (order.Count - off.Count) + " of " + order.Count + " selected" +
+            void updateCount() => count.Text = selectedCount() + " of " + order.Count + " selected" +
                 (selection.Count == 0 ? "   ·   No matches" : "   ·   Showing " + (first + 1) + "–" + Math.Min(selection.Count, first + pageSize) + " of " + selection.Count);
             action("Apply", () =>
             {
                 List<Mod> rivals = null;
                 if (!Try(() => rivals = mods.ApplyParts(mod, labels, off)))
                     return;
-                Say("Saved " + (order.Count - off.Count) + " of " + order.Count + " parts." + TurnedOff(rivals));
+                Say("Saved " + selectedCount() + " of " + order.Count + " parts." + TurnedOff(rivals));
                 back();
             }).Background = Colour("Button");
             action("Cancel", back);
             Button previous = null, next = null;
-            action("All on", () => { off.Clear(); redraw(); });
-            action("All off", () => { off.UnionWith(order); redraw(); });
+            action("All on", () => { off.RemoveWhere(id => id != blocked); redraw(); });
+            action("All off", () => { off.UnionWith(order.Where(id => id != blocked)); redraw(); });
             previous = action("Previous", () => { first -= pageSize; redraw(); });
             next = action("Next", () => { first += pageSize; redraw(); });
             // Limit live WPF controls even if a large pack has thousands of labels.
@@ -949,7 +951,7 @@ namespace P2Launcher
                 foreach (string id in selection.Skip(first).Take(pageSize))
                 {
                     var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                    var box = new CheckBox { IsChecked = !off.Contains(id), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+                    var box = new CheckBox { IsEnabled = id != blocked, IsChecked = id != blocked && !off.Contains(id), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
                     AutomationProperties.SetName(box, labels[id] + " (" + id + ")");
                     box.Click += (s, e) =>
                     {
@@ -960,7 +962,7 @@ namespace P2Launcher
                         updateCount();
                     };
                     row.Children.Add(box);
-                    var label = Text(labels[id], "Text", 15);
+                    var label = id == blocked ? Text(mod.PartWarning, "Warn", 15) : Text(labels[id], "Text", 15);
                     label.VerticalAlignment = VerticalAlignment.Center;
                     label.ToolTip = id;
                     row.Children.Add(label);
@@ -977,7 +979,8 @@ namespace P2Launcher
                 redraw();
             };
             Page.Children.Add(bar);
-            Page.Children.Add(Text("Filter by name or ID. All on and All off affect the whole pack.", "Muted", 13, 4));
+            Page.Children.Add(Text(blocked == "" ? "Filter by name or ID. All on and All off affect the whole pack." :
+                "Switch off " + mod.BlockedBy + " to restore your choice. All on and All off skip the disabled part.", "Muted", 13, 4));
             search.Loaded += (s, e) => search.Focus();
             Page.Children.Add(search);
             Page.Children.Add(count);

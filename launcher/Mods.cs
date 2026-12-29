@@ -26,7 +26,10 @@ namespace P2Launcher
         public bool IsTooMuch;
         /// <summary>Why the patch will not use this mod as things are now, or empty.</summary>
         public string Skipped => Problem != "" ? Problem : IsOn && IsTooMuch ? "All mods together change too much. Switch off another large one." : "";
-        public bool IsOn = true;
+        public bool IsOn = true, StartsOff;
+        public string DeferredPart = "", DeferTo = "", BlockedBy = "", BlockedLabel = "";
+        public string BlockedPart => BlockedBy == "" ? "" : DeferredPart;
+        public string PartWarning => BlockedBy == "" ? "" : BlockedLabel + " disabled by " + BlockedBy + ".";
         /// <summary>False for a mod which is off, until the list is shown: only its name is known.</summary>
         public bool IsRead;
         /// <summary>Lower case, starting with "files/".</summary>
@@ -42,7 +45,7 @@ namespace P2Launcher
     /// <summary>The mods folder and mods.ini. The rules follow ModPack.cpp; only the patch itself checks what is in the game files.</summary>
     public class ModList
     {
-        static readonly string[] KnownFeatures = { "navmap-3d", "strafe", "hud" };
+        static readonly string[] KnownFeatures = { "navmap-3d", "strafe", "hud", "weapon-effects", "visible-weapons" };
         static readonly string[] Programs = { "exe", "dll", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "lnk", "hta", "pif", "cpl", "sys" };
         const long MaxFile = 256L << 20, MaxUnpacked = 256L << 20;
         /// <summary>For all mods together.</summary>
@@ -125,8 +128,48 @@ namespace P2Launcher
                 found.Remove(match);
                 Mods.Add(Open(match, IsNumberOn(text.Substring(equals + 1)), readAll));
             }
-            Mods.AddRange(found.Select(f => Open(f, !IsUnreadable, readAll)));
+            foreach (string file in found)
+            {
+                var added = Open(file, !IsUnreadable, readAll);
+                if (added.StartsOff) added.IsOn = false;
+                Mods.Add(added);
+            }
             Settle();
+            ResolveOverrides();
+        }
+
+        // Derive the effective list without saving a temporary override in mods.ini.
+        // A standalone alternative can be above or below the pack it replaces a part of.
+        void ResolveOverrides()
+        {
+            var checkedPacks = new HashSet<Mod>();
+            foreach (Mod mod in Mods)
+            {
+                if (mod.DeferredPart == "" || mod.DeferTo == "" || mod.Parts == 0 || mod.Skipped != "") continue;
+                foreach (Mod other in Mods)
+                {
+                    if (!other.IsOn || other.Skipped != "" || other.EmptySelection || other.DeferredPart != "" ||
+                        !mod.DeferTo.Equals(other.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (checkedPacks.Add(other))
+                    {
+                        other.Problem = ReadSelected(Path.Combine(game.ModsFolder, other.FileName), other.FileName, true).Problem;
+                        if (other.Problem != "") continue;
+                    }
+                    var labels = new Dictionary<string, string>();
+                    disabled.TryGetValue(Small(mod.FileName), out var manual);
+                    var off = manual == null ? new HashSet<string>() : new HashSet<string>(manual);
+                    off.Add(mod.DeferredPart);
+                    var active = Read(Path.Combine(game.ModsFolder, mod.FileName), game, false, off, labels);
+                    if (active.Problem != "" || !labels.TryGetValue(mod.DeferredPart, out var label)) break;
+                    mod.BlockedBy = other.Name;
+                    mod.BlockedLabel = label;
+                    mod.Selected = active.Selected;
+                    mod.Files = active.Files;
+                    mod.Pictures = active.Pictures;
+                    mod.GameData = active.GameData;
+                    break;
+                }
+            }
         }
 
         /// <summary>Which mods are used, as Drop_Rivals and ModPack_Build in the patch have it. Of two rivals the lower one stays, but only
@@ -352,6 +395,9 @@ namespace P2Launcher
             mod.Author = Short(text("author"));
             mod.Description = Short(text("description"), 600);
             mod.Id = text("id");
+            mod.StartsOff = text("default") == "off";
+            mod.DeferTo = text("defer_to");
+            mod.DeferredPart = text("defer_part");
             mod.Website = Website(new[] { text("url"), text("link"), text("homepage") });
             mod.Type = Short(text("type").Trim());
             mod.Group = text("group");
@@ -712,7 +758,7 @@ namespace P2Launcher
             var wereOn = Mods.Where(m => m.IsOn).Select(m => m.FileName).ToList();
             int at = Mods.FindIndex(m => m.FileName.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
             copy.FileName = Path.GetFileName(target);
-            copy.IsOn = at < 0 || Mods[at].IsOn;
+            copy.IsOn = at < 0 ? !copy.StartsOff : Mods[at].IsOn;
             if (at < 0)
                 Mods.Add(copy);
             else
@@ -758,6 +804,20 @@ namespace P2Launcher
             {
                 Mod other = Mods[i];
                 if (i == at || other.Skipped != "" || other.EmptySelection || (!mod.IsOn && !other.IsOn)) continue;
+                if (mod.DeferTo != "" && mod.DeferTo.Equals(other.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (mod.BlockedBy == "" && mod.IsOn)
+                        yield return "Enabling " + other.Name + " replaces just one part of this pack.";
+                    continue;
+                }
+                if (other.DeferTo != "" && other.DeferTo.Equals(mod.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (other.IsOn && other.BlockedBy != "")
+                        yield return other.BlockedLabel + " is disabled in " + other.Name + ". Switch this mod off to restore your selection.";
+                    else if (other.IsOn && !mod.IsOn)
+                        yield return "Enabling this replaces just one part of " + other.Name + ".";
+                    continue;
+                }
                 if (CannotJoin(mod, other))
                 {
                     yield return (mod.IsOn ? "Alternative to " : "Enabling this switches off ") + other.Name + ".";
