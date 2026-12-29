@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Version>0.5.1.62</Version>
+    <AssemblyName>Privateer2-Setup-$(Version)</AssemblyName>
+    <RootNamespace>P2Setup</RootNamespace>
+    <AssemblyTitle>Privateer 2 Enhancement Patch Setup</AssemblyTitle>
+    <ApplicationManifest>../launcher/app.manifest</ApplicationManifest>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DebugType>none</DebugType>
+    <LangVersion>9</LangVersion>
+    <Prefer32Bit>false</Prefer32Bit>
+    <PatchZip Condition="'$(PatchZip)'==''">$(MSBuildProjectDirectory)/../../release/p2_dark_en_fork_$(Version).zip</PatchZip>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Windows.Forms" />
+    <Compile Include="../launcher/Eclipse.cs" Link="Eclipse.cs" />
+    <EmbeddedResource Include="$(PatchZip)" LogicalName="Privateer2.Release.zip" Link="Release.zip" />
+  </ItemGroup>
+</Project>
