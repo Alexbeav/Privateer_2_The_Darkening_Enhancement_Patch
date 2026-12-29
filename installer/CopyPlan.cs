@@ -22,6 +22,15 @@ namespace P2Setup
         public static string Size(long bytes) => bytes >= 1L << 30 ? $"{bytes / 1073741824d:N2} GiB" : $"{bytes / 1048576d:N1} MiB";
 
         readonly Copy source;
+        public string Client { get; }
+        public bool Integrated => Client != null;
+        static string RegisteredClient(Copy selected)
+        {
+            var match = Storefront.At(selected.Folder);
+            if (match == null || match.Store != selected.Store)
+                throw new IOException("The store no longer identifies this game folder. Scan again.");
+            return match.Client;
+        }
         const string InvalidFolder = "Use a new or empty local folder for the playable copy.";
         static readonly StringComparison IgnoreCase = StringComparison.OrdinalIgnoreCase;
 
@@ -63,12 +72,15 @@ namespace P2Setup
             return target;
         }
 
-        public CopyPlan(Copy selected, string input)
+        public CopyPlan(Copy selected, string input) : this(selected, input, false) { }
+
+        internal CopyPlan(Copy selected, string input, bool integrated)
         {
             if (selected == null || !selected.CanInstall || selected.Inventory == null)
                 throw new InvalidOperationException("Check the original game first.");
             source = selected;
-            Destination = CheckTarget(source, input);
+            Client = integrated ? RegisteredClient(selected) : null;
+            Destination = integrated ? source.Folder : CheckTarget(source, input);
             string root = Path.GetPathRoot(Destination);
             if (!GetDiskFreeSpace(root, out uint sectors, out uint bytes, out _, out _))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -77,7 +89,7 @@ namespace P2Setup
             // Old DLLs move into the rollback folder. Player settings are duplicated there.
             long total = Package.FileSizes.Value.Sum(Disk);
             string staging = Path.Combine(Path.GetDirectoryName(Destination), "P2-" + new string('0', 16));
-            string longer = staging.Length > Destination.Length ? staging : Destination;
+            string longer = !integrated && staging.Length > Destination.Length ? staging : Destination;
             foreach (var item in source.Inventory.Files)
             {
                 if (Path.Combine(longer, item.Key).Length >= 245 ||
@@ -85,10 +97,48 @@ namespace P2Setup
                      Path.Combine(longer, Package.Backup + "-unfinished-00000000", @"settings\game folder", item.Key).Length >= 248))
                     throw new IOException("Choose a shorter location to fit " + item.Key + ".");
                 long size = Disk(item.Value.Length);
-                total += size;
+                if (!integrated || item.Key.Equals("p2den.dll", IgnoreCase) || item.Key.Equals("WAIL32.dll", IgnoreCase)) total += size;
                 if (item.Key.StartsWith("controllers\\", IgnoreCase) ||
                     item.Key.StartsWith("p2_dark_en", IgnoreCase) && !item.Key.EndsWith(".md", IgnoreCase))
                     total += size;
+            }
+            if (integrated)
+            {
+                // In-place setup also keeps the previous patch/launcher and roaming input settings.
+                foreach (string name in Package.FileNames.Value)
+                {
+                    var existing = new FileInfo(Path.Combine(Destination, name));
+                    if (existing.Exists && !source.Inventory.Files.ContainsKey(name))
+                        total += Disk(existing.Length);
+                }
+                string roaming = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "p2_dark_en");
+                foreach (string folder in new[] { roaming, Destination })
+                {
+                    if (!Directory.Exists(folder)) continue;
+                    SourceFiles.CheckParents(folder);
+                    if (folder == roaming)
+                        foreach (string name in new[] { "p2_dark_en.ini", "p2_dark_en_keys.dat", "p2_dark_en_ingame.ini" })
+                        {
+                            var f = new FileInfo(Path.Combine(folder, name));
+                            if (f.Exists) { SourceFiles.Plain(f.FullName); total += Disk(f.Length); }
+                        }
+                    string profiles = Path.Combine(folder, "controllers");
+                    if (!Directory.Exists(profiles)) continue;
+                    var pending = new Stack<string>();
+                    pending.Push(profiles);
+                    while (pending.Count > 0)
+                    {
+                        string dir = pending.Pop();
+                        SourceFiles.Plain(dir);
+                        foreach (string f in Directory.EnumerateFiles(dir))
+                        {
+                            SourceFiles.Plain(f);
+                            if (folder == roaming || !source.Inventory.Files.ContainsKey(f.Substring(folder.Length + 1)))
+                                total += Disk(new FileInfo(f).Length);
+                        }
+                        foreach (string sub in Directory.EnumerateDirectories(dir)) pending.Push(sub);
+                    }
+                }
             }
             Required = checked(total + 64 * unit + 1024 * 1024);
             Free = new DriveInfo(root).AvailableFreeSpace;
@@ -105,9 +155,14 @@ namespace P2Setup
             if (!current.CanInstall) throw new IOException(current.Message);
             if (!current.Folder.Equals(source.Folder, IgnoreCase) || !current.Inventory.SameAs(source.Inventory))
                 throw new IOException("The original files changed after review. Check the game again.");
-            var fresh = new CopyPlan(current, Destination);
+            var fresh = new CopyPlan(current, Destination, Integrated);
+            if (Integrated && fresh.Client != Client)
+                throw new IOException("The registered store changed after review. Scan again.");
             if (!fresh.Fits) throw new IOException("Insufficient disk space. " + fresh.Space);
             cancel.ThrowIfCancellationRequested();
+
+            if (Integrated)
+                return Package.Apply(Destination, false, true);
 
             string parent = Path.GetDirectoryName(Destination);
             Directory.CreateDirectory(parent);

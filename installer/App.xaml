@@ -7,6 +7,33 @@
     <Style TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border x:Name="field" CornerRadius="5" BorderThickness="1" BorderBrush="#2D4556" Background="#111F2D" Padding="11,6">
+            <StackPanel Orientation="Horizontal">
+              <Grid Width="15" Height="15" Margin="0,0,9,0">
+                <Ellipse x:Name="ring" Stroke="{StaticResource Faint}" StrokeThickness="1.5"/>
+                <Ellipse x:Name="dot" Fill="{StaticResource Cyan}" Width="8" Height="8" Visibility="Hidden"/>
+              </Grid>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="ring" Property="Stroke" Value="{StaticResource Cyan}"/>
+              <Setter TargetName="dot" Property="Visibility" Value="Visible"/>
+              <Setter TargetName="field" Property="Background" Value="#143641"/>
+              <Setter TargetName="field" Property="BorderBrush" Value="{StaticResource Cyan}"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="#D4EEF2"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="White"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="field" Property="Opacity" Value=".5"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
     <Style TargetType="Button">
       <Setter Property="Background" Value="#152939"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>

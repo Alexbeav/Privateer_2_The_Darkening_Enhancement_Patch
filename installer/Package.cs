@@ -15,7 +15,7 @@ namespace P2Setup
     // before extracting it. Its Setup.ps1 owns all changes to the chosen game.
     public static class Package
     {
-        public const string Expected = "649343c1924c7d3f69bd570606f2d7cc398d57dd5225304f1e1c7e2e13584f42";
+        public const string Expected = "b6a67cf1e4eb0d790b0ae71f11f280b6fb2c038aea5cbce60503bcde5f37eded";
         public static string Version => typeof(Package).Assembly.GetName().Version.ToString();
         public static string Backup => "before-" + Version;
         internal static string Sha(Stream stream)
@@ -24,6 +24,13 @@ namespace P2Setup
                 return BitConverter.ToString(h.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
+        internal static readonly Lazy<string[]> FileNames = new Lazy<string[]>(() =>
+        {
+            using (var stream = typeof(Package).Assembly.GetManifestResourceStream("Privateer2.Release.zip"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                return zip.Entries.Select(e => e.FullName).ToArray();
+        });
+
         internal static readonly Lazy<long[]> FileSizes = new Lazy<long[]>(() =>
         {
             using (var stream = typeof(Package).Assembly.GetManifestResourceStream("Privateer2.Release.zip"))
@@ -31,12 +38,14 @@ namespace P2Setup
                 return zip.Entries.Select(e => e.Length).ToArray();
         });
 
-        internal static string Apply(string directory, bool restore)
+        internal static string Apply(string directory, bool restore, bool integrated = false)
         {
             Copy actual = Discovery.Check(directory);
             if (!string.Equals(actual.Folder, directory, StringComparison.OrdinalIgnoreCase) ||
                 !(restore ? actual.CanRestore : actual.CanInstall))
                 throw new InvalidOperationException("The selected installation has changed. Check it again. " + actual.Message);
+            if (integrated && actual.Registration == null)
+                throw new InvalidOperationException("The selected game is no longer registered with the store.");
             string staging = Path.Combine(Path.GetTempPath(), "Privateer2-" + Guid.NewGuid().ToString("N"));
             var created = new List<string>();
             string output;
@@ -74,7 +83,7 @@ namespace P2Setup
                         StandardErrorEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage)
                     };
                     // On a fresh copy all settings are local. Never import an unrelated roaming profile.
-                    if (!restore) start.EnvironmentVariables["APPDATA"] = staging;
+                    if (!restore && !integrated) start.EnvironmentVariables["APPDATA"] = staging;
                     using (var process = Process.Start(start))
                     {
                         Task<string> text = process.StandardOutput.ReadToEndAsync();

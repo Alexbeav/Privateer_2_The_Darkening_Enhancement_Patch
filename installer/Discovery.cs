@@ -1,12 +1,10 @@
-using Microsoft.Win32;
+using P2Launcher;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security;
-using System.Text;
-using System.Text.RegularExpressions;
 
 namespace P2Setup
 {
@@ -21,6 +19,7 @@ namespace P2Setup
         public bool Supported { get; internal set; }
         public bool CanRestore { get; internal set; }
         public bool CanInstall { get; internal set; }
+        internal Storefront Registration { get; set; }
         internal SourceFiles Inventory { get; set; }
         public long CopyBytes => Inventory?.Bytes ?? 0;
         public int Movies => Inventory?.MovieCount ?? 0;
@@ -30,24 +29,12 @@ namespace P2Setup
 
     public static class Discovery
     {
-        const string SteamId = "3067130";
-        const string GogId = "1649380437";
         const string ExeHash = "8ea24cf9b6a78d377f9c0300aa077b75f49298dc0d57895c042e149dff3b7b08";
         const string DosHash = "3049cbc29ff5edc4171ad9bd45d93e5849b3951c3e0646cfc999171a0facf386";
         static bool Unavailable(Exception e) => e is IOException || e is UnauthorizedAccessException ||
             e is SecurityException || e is System.ComponentModel.Win32Exception || e is ArgumentException || e is NotSupportedException;
 
-        internal static string Local(string raw)
-        {
-            string path = (raw ?? "").Trim().Trim('"').Replace('/', '\\');
-            if (path.Length < 3 || !Regex.IsMatch(path, @"^[A-Za-z]:\\") || path.IndexOf('"') >= 0 || path.IndexOf(':', 2) >= 0)
-                throw new ArgumentException("Choose a local folder on a drive, or the Windows DARK.EXE.");
-            string full = Path.GetFullPath(path);
-            DriveType drive = new DriveInfo(full.Substring(0, 3)).DriveType;
-            if (drive != DriveType.Fixed && drive != DriveType.Removable)
-                throw new ArgumentException("Choose a local installation. This drive is unavailable or not local.");
-            return full.Length == 3 ? full : full.TrimEnd('\\');
-        }
+        internal static string Local(string raw) => Storefront.Local(raw);
 
         internal static bool Library(string file)
         {
@@ -112,6 +99,8 @@ namespace P2Setup
                     return c;
                 }
                 c.Inventory = new SourceFiles(folder);
+                c.Registration = Storefront.At(folder);
+                if (c.Registration != null) c.Store = c.Registration.Store;
                 c.CanInstall = true;
                 c.Message = "Checked game data, media libraries, " + c.Movies + " movie files and all ten slots.";
             }
@@ -123,119 +112,12 @@ namespace P2Setup
             return c;
         }
 
-        // Accept current VDF path entries and legacy numeric library entries.
-        static IEnumerable<string> Values(string file, string keys)
-        {
-            var values = new List<string>();
-            try
-            {
-                if (!File.Exists(file) || new FileInfo(file).Length > 4 * 1024 * 1024) return values;
-                var re = new Regex("^\\s*\"(?:" + keys + ")\"\\s*\"([^\"\\r\\n]+)\"\\s*(?://.*)?$",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-                foreach (string line in File.ReadLines(file, Encoding.UTF8))
-                {
-                    var m = re.Match(line);
-                    if (m.Success) values.Add(m.Groups[1].Value.Replace(@"\\", @"\"));
-                }
-            }
-            catch (Exception e) when (Unavailable(e)) { }
-            return values;
-        }
+        static List<Copy> Inspect(IEnumerable<Storefront> entries) =>
+            entries.Select(s => Check(s.Folder, s.Store)).ToList();
 
-        public static List<Copy> Find(IEnumerable<string> steamRoots, IEnumerable<string> gogRoots, IEnumerable<string> steamGames)
-        {
-            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var results = new List<Copy>();
-            void Add(string store, string path)
-            {
-                if (string.IsNullOrWhiteSpace(path)) return;
-                try { path = Local(path); } catch (Exception e) when (Unavailable(e)) { return; }
-                var copy = Check(path, store);
-                if (!set.Contains(copy.Folder) && Directory.Exists(copy.Folder) &&
-                    (File.Exists(Path.Combine(copy.Folder, "DARK.EXE")) || File.Exists(Path.Combine(copy.Folder, @"DOS\DARK.EXE"))))
-                {
-                    set.Add(copy.Folder);
-                    results.Add(copy);
-                }
-            }
-            var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void LibraryRoot(string raw)
-            {
-                try { libraries.Add(Local(raw)); } catch (Exception e) when (Unavailable(e)) { }
-            }
-            foreach (string root in steamRoots.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    string path = Local(root);
-                    LibraryRoot(path);
-                    foreach (string v in Values(Path.Combine(path, @"steamapps\libraryfolders.vdf"), @"path|[0-9]+"))
-                        if (v.Length >= 3 && v[1] == ':') LibraryRoot(v);
-                }
-                catch (Exception e) when (Unavailable(e)) { }
-            }
-            foreach (string library in libraries)
-            {
-                string apps = Path.Combine(library, "steamapps");
-                string manifest = Path.Combine(apps, "appmanifest_" + SteamId + ".acf");
-                if (!Values(manifest, "appid").Contains(SteamId)) continue;
-                foreach (string name in Values(manifest, "installdir"))
-                {
-                    if (name.Length > 0 && name != "." && name != ".." && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-                        Add("Steam", Path.Combine(apps, "common", name));
-                }
-            }
-            foreach (string game in steamGames) Add("Steam", game);
-            foreach (string game in gogRoots) Add("GOG", game);
-            return results;
-        }
+        public static List<Copy> Find(IEnumerable<string> steamRoots, IEnumerable<string> gogRoots, IEnumerable<string> steamGames) =>
+            Inspect(Storefront.Find(steamRoots, gogRoots, steamGames));
 
-        public static List<Copy> Scan()
-        {
-            var steam = new List<string>();
-            var gog = new List<string>();
-            var direct = new List<string>();
-            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
-            foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
-            {
-                try
-                {
-                    using (var reg = RegistryKey.OpenBaseKey(hive, view))
-                    {
-                        void Read(string path, Action<RegistryKey> action)
-                        {
-                            try { using (var k = reg.OpenSubKey(path)) if (k != null) action(k); }
-                            catch (Exception e) when (Unavailable(e)) { }
-                        }
-                        Read(@"Software\Valve\Steam", k =>
-                        {
-                            foreach (string name in new[] { "SteamPath", "InstallPath" })
-                                if (k.GetValue(name) is string s) steam.Add(s);
-                        });
-                        Read(@"Software\GOG.com\Games\" + GogId, k =>
-                        {
-                            if (k.GetValue("path") is string s) gog.Add(s);
-                        });
-                        string uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
-                        Read(uninstall + GogId + "_is1", k => { if (k.GetValue("InstallLocation") is string s) gog.Add(s); });
-                        Read(uninstall + "Steam App " + SteamId, k => { if (k.GetValue("InstallLocation") is string s) direct.Add(s); });
-                        // Earlier GOG releases can use a different product number.
-                        string games = @"Software\GOG.com\Games\";
-                        Read(games, k =>
-                        {
-                            foreach (string sub in k.GetSubKeyNames())
-                                if (sub != GogId) Read(games + sub, app =>
-                                {
-                                    if (app.GetValue("gameName") is string n && Regex.IsMatch(n, @"\bPrivateer\s+(2|II)\b", RegexOptions.IgnoreCase)
-                                        && app.GetValue("path") is string s) gog.Add(s);
-                                });
-                        });
-                    }
-                }
-                catch (Exception e) when (Unavailable(e)) { }
-            }
-            steam.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"));
-            return Find(steam, gog, direct);
-        }
+        public static List<Copy> Scan() => Inspect(Storefront.Installed());
     }
 }
