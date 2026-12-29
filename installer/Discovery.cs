@@ -21,6 +21,9 @@ namespace P2Setup
         public bool Supported { get; internal set; }
         public bool CanRestore { get; internal set; }
         public bool CanInstall { get; internal set; }
+        internal SourceFiles Inventory { get; set; }
+        public long CopyBytes => Inventory?.Bytes ?? 0;
+        public int Movies => Inventory?.MovieCount ?? 0;
         public string Heading => Store + (string.IsNullOrEmpty(Version) ? "" : "    ·    " + Version);
         public string Badge => CanRestore ? "Backup found" : CanInstall ? "Compatible" : "Check files";
     }
@@ -31,13 +34,10 @@ namespace P2Setup
         const string GogId = "1649380437";
         const string ExeHash = "8ea24cf9b6a78d377f9c0300aa077b75f49298dc0d57895c042e149dff3b7b08";
         const string DosHash = "3049cbc29ff5edc4171ad9bd45d93e5849b3951c3e0646cfc999171a0facf386";
-        static readonly string[] Runtimes = { "MSS32.dll", "libvlc.dll", "libvlccore.dll",
-            @"plugins\codec\libavcodec_plugin.dll", @"plugins\demux\libmp4_plugin.dll" };
-
         static bool Unavailable(Exception e) => e is IOException || e is UnauthorizedAccessException ||
             e is SecurityException || e is System.ComponentModel.Win32Exception || e is ArgumentException || e is NotSupportedException;
 
-        static string Local(string raw)
+        internal static string Local(string raw)
         {
             string path = (raw ?? "").Trim().Trim('"').Replace('/', '\\');
             if (path.Length < 3 || !Regex.IsMatch(path, @"^[A-Za-z]:\\") || path.IndexOf('"') >= 0 || path.IndexOf(':', 2) >= 0)
@@ -49,7 +49,7 @@ namespace P2Setup
             return full.Length == 3 ? full : full.TrimEnd('\\');
         }
 
-        static bool Library(string file)
+        internal static bool Library(string file)
         {
             using (var b = new BinaryReader(File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             {
@@ -111,15 +111,9 @@ namespace P2Setup
                     c.Message = "A file occupies the backup location. Keep it elsewhere before installing.";
                     return c;
                 }
-                foreach (string name in Runtimes)
-                {
-                    string path = Path.Combine(folder, name);
-                    if (File.Exists(path) && Library(path)) continue;
-                    c.Message = "Missing or incompatible " + name + ". Repair the game or install the upstream 0.5.1 files for your edition.";
-                    return c;
-                }
+                c.Inventory = new SourceFiles(folder);
                 c.CanInstall = true;
-                c.Message = "Windows game and 32-bit media libraries found. Close the game and launcher before installing.";
+                c.Message = "Checked game data, media libraries, " + c.Movies + " movie files and all ten slots.";
             }
             catch (Exception ex) when (Unavailable(ex))
             {

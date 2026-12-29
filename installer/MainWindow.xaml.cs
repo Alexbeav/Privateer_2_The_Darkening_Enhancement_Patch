@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,13 +14,17 @@ namespace P2Setup
     public partial class MainWindow : Window
     {
         Copy chosen;
+        CopyPlan plan;
+        CancellationTokenSource copying;
+        string suggested;
+        bool CanProceed => chosen?.CanRestore == true || plan?.Fits == true;
         List<Copy> copies = new List<Copy>();
         bool filling, busy, review, finished;
 
         public MainWindow()
         {
             InitializeComponent();
-            Product.Text = "Enhancement Patch    /    Setup    ·    " + Package.Version;
+            Product.Text = "Enhancement Patch    /    Setup    ·    " + Package.Version + "    /    r2";
             Sky.ImageSource = P2Launcher.Eclipse.Sky;
             Height = Math.Min(Height, SystemParameters.WorkArea.Height - 10);
             Width = Math.Min(Width, SystemParameters.WorkArea.Width - 10);
@@ -38,7 +43,7 @@ namespace P2Setup
             busy = value;
             SelectPage.IsEnabled = !value;
             Previous.IsEnabled = !(value && review);
-            Proceed.IsEnabled = !value && chosen != null && (chosen.CanInstall || chosen.CanRestore);
+            Proceed.IsEnabled = !value && (finished || CanProceed);
             Progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
             Progress.IsIndeterminate = value;
         }
@@ -56,18 +61,67 @@ namespace P2Setup
             Games.SelectedItem = entry;
             Location.Text = entry?.Folder ?? "";
             Location.CaretIndex = Location.Text.Length;
+            bool restore = entry?.CanRestore == true;
+            DestinationPanel.Visibility = restore ? Visibility.Collapsed : Visibility.Visible;
+            if (string.IsNullOrWhiteSpace(Destination.Text) || Destination.Text == suggested)
+            {
+                string edition = entry?.Store == "GOG" || entry?.Store == "Steam" ? entry.Store : "Enhanced";
+                suggested = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "Games", "Privateer 2 - " + edition);
+                Destination.Text = suggested;
+            }
             filling = false;
             Proceed.Content = entry?.CanRestore == true ? "Review rollback" : "Review installation";
-            Proceed.IsEnabled = !busy && (entry?.CanInstall == true || entry?.CanRestore == true);
-            if (entry == null)
-                Message(copies.Count == 0 ? "No registered copy found. Browse to your game folder or paste its path." :
-                    "Select the copy you want to use, or enter another folder.");
+            UpdateDestination();
+        }
+
+        void UpdateDestination()
+        {
+            plan = null;
+            Space.Text = "Choose a source to calculate disk space.";
+            Space.Foreground = (Brush)FindResource("Cyan");
+            if (chosen == null)
+                Message(copies.Count == 0 ? "Browse to your game folder or paste its path." :
+                    "Select a game above or enter another folder, then check the destination.");
+            else if (!chosen.CanInstall)
+                Message(chosen.Message, !chosen.CanRestore);
             else
-                Message(entry.Message, !entry.CanInstall);
+            {
+                try
+                {
+                    plan = new CopyPlan(chosen, Destination.Text);
+                    Space.Text = plan.Space;
+                    if (!plan.Fits) Space.Foreground = (Brush)FindResource("Gold");
+                    Message(plan.Fits ? chosen.Message : "Not enough space. Choose a different drive.", !plan.Fits);
+                }
+                catch (Exception ex)
+                {
+                    Space.Text = "Game files to copy   ·   " + CopyPlan.Size(chosen.CopyBytes);
+                    Message(ex.Message, true);
+                }
+            }
+            Proceed.IsEnabled = !busy && CanProceed;
+        }
+
+        void DestinationChanged(object sender, TextChangedEventArgs args)
+        {
+            if (!filling && IsInitialized && !busy && !review) UpdateDestination();
+        }
+
+        void PickDestination(object sender, RoutedEventArgs e)
+        {
+            using (var dialog = new System.Windows.Forms.FolderBrowserDialog {
+                Description = "Select an empty folder for the enhanced game, or create one here.",
+                ShowNewFolderButton = true })
+            {
+                if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                    Destination.Text = dialog.SelectedPath;
+            }
         }
 
         async Task Scan()
         {
+            plan = null;
             Activity(true);
             Message("Looking for Steam and GOG installations…");
             try
@@ -82,6 +136,7 @@ namespace P2Setup
 
         async Task Validate(string input)
         {
+            plan = null;
             Activity(true);
             Message("Checking the selected folder…");
             try
@@ -109,7 +164,10 @@ namespace P2Setup
         {
             if (filling || !IsInitialized) return;
             chosen = null;
+            plan = null;
             Games.UnselectAll();
+            DestinationPanel.Visibility = Visibility.Visible;
+            Space.Text = "Check the source again to update disk space.";
             Proceed.IsEnabled = false;
             Proceed.Content = "Review installation";
             Message("Press Check to verify this folder.");
@@ -134,6 +192,12 @@ namespace P2Setup
 
         void Back(object sender, RoutedEventArgs e)
         {
+            if (busy && copying != null)
+            {
+                copying.Cancel();
+                Previous.IsEnabled = false;
+                return;
+            }
             if (!review) { Close(); return; }
             if (busy) return;
             review = false;
@@ -154,21 +218,26 @@ namespace P2Setup
         {
             if (busy) return;
             if (finished) { Close(); return; }
-            if (chosen == null || !(chosen.CanInstall || chosen.CanRestore)) return;
+            if (chosen == null || !CanProceed) return;
             bool restore = chosen.CanRestore;
             if (!review)
             {
+                UpdateDestination();
+                if (!CanProceed) return;
                 review = true;
                 SelectPage.Visibility = Visibility.Collapsed;
                 ReviewPage.Visibility = Visibility.Visible;
-                Question.Text = restore ? "Restore the previous files?" : "Install the enhancement patch?";
-                ReviewStore.Text = chosen.Heading;
-                ReviewPath.Text = chosen.Folder;
+                Question.Text = restore ? "Restore the previous files?" : "Install a separate enhanced copy?";
+                ReviewStore.Text = restore ? chosen.Heading : "Read from   ·   " + chosen.Heading;
+                ReviewSource.Text = restore ? "" : chosen.Folder;
+                ReviewSource.Visibility = restore ? Visibility.Collapsed : Visibility.Visible;
+                TargetLabel.Text = restore ? "Restore in" : "Install to";
+                ReviewPath.Text = restore ? chosen.Folder : plan.Destination;
+                ReviewSpace.Text = restore ? "" : plan.Space;
                 Explanation.Text = restore
                     ? "Setup checks the backup and restores the previous program files. Later saves and settings stay in place."
-                    : "Setup installs the launcher and patch in this folder. It keeps replaced files and copies of settings in " +
-                      Package.Backup + ". Keep this installer to go back. The game, movies and optional mod packs are separate.";
-                Message("Close the game and launcher first. Keep an independent backup of your saves.");
+                    : "Setup copies the game, films, local save slots and controls, then installs the launcher and patch in the new folder. The original stays unchanged. Mod packs and backup history stay behind.";
+                Message("Close the game and launcher before continuing.");
                 Previous.Content = "Back";
                 Proceed.Content = restore ? "Restore previous files" : "Install build " + typeof(Package).Assembly.GetName().Version.Revision;
                 View.ScrollToTop();
@@ -177,23 +246,53 @@ namespace P2Setup
             }
 
             Activity(true);
-            Message(restore ? "Checking the backup and restoring files…" : "Checking the package and installing files…");
+            Message(restore ? "Checking the backup and restoring files…" : "Rechecking the game and available disk space…");
             try
             {
-                string output = await Task.Run(() => Package.Apply(chosen.Folder, restore));
+                string output;
+                if (restore) output = await Task.Run(() => Package.Apply(chosen.Folder, true));
+                else
+                {
+                    copying = new CancellationTokenSource();
+                    Previous.Content = "Cancel copy";
+                    Previous.IsEnabled = true;
+                    var progress = new Progress<long>(done =>
+                    {
+                        if (finished || copying == null || copying.IsCancellationRequested) return;
+                        bool patching = done >= chosen.CopyBytes;
+                        Progress.IsIndeterminate = patching;
+                        Progress.Maximum = chosen.CopyBytes;
+                        Progress.Value = done;
+                        Previous.IsEnabled = !patching;
+                        Message(patching ? "Verifying the copy and installing the patch…" :
+                            "Copying game files   ·   " + CopyPlan.Size(done) + " of " + CopyPlan.Size(chosen.CopyBytes));
+                    });
+                    output = await Task.Run(() => plan.Install(progress, copying.Token));
+                }
                 Question.Text = restore ? "Previous files restored" : "Installation verified";
-                Explanation.Text = restore ? "Keep the backup until you have checked your game. Before installing this build again, give the backup a different name."
-                    : "Open P2Launcher.exe in this folder to check your saves and start playing. Run this installer again to restore the previous files.";
-                Message(output);
+                TargetLabel.Text = restore ? "Restored in" : "Installed in";
+                ReviewSpace.Text = "";
+                Explanation.Text = restore ? "Keep the backup until you have checked your game."
+                    : "Start P2Launcher.exe here. Saves and controls are local to this copy. To roll back the patch, browse to this new folder in Setup.";
+                Message(restore ? output : "Your original installation is unchanged.");
+            }
+            catch (OperationCanceledException)
+            {
+                Question.Text = "Copy cancelled";
+                Explanation.Text = "Setup removed the partial copy. The original game is unchanged.";
+                Message("Close Setup and run it again when you are ready.");
             }
             catch (Exception error)
             {
                 Question.Text = "Setup could not confirm completion";
-                Explanation.Text = "Keep the backup and read the message below before starting the game. If installation was interrupted, reopen setup to check the rollback option.";
+                Explanation.Text = restore ? "Keep the backup and read the message below before starting the game."
+                    : "The original game is unchanged. Check the message below before retrying.";
                 Message(error.Message, true);
             }
             finally
             {
+                copying?.Dispose();
+                copying = null;
                 finished = true;
                 Previous.Visibility = Visibility.Collapsed;
                 Proceed.Content = "Close";

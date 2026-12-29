@@ -4,7 +4,7 @@
     <TargetFramework>net48</TargetFramework>
     <UseWPF>true</UseWPF>
     <Version>0.5.1.62</Version>
-    <AssemblyName>Privateer2-Setup-$(Version)</AssemblyName>
+    <AssemblyName>Privateer2-Setup-$(Version)-r2</AssemblyName>
     <RootNamespace>P2Setup</RootNamespace>
     <AssemblyTitle>Privateer 2 Enhancement Patch Setup</AssemblyTitle>
     <ApplicationManifest>../launcher/app.manifest</ApplicationManifest>
@@ -18,6 +18,9 @@
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.Windows.Forms" />
     <Compile Include="../launcher/Eclipse.cs" Link="Eclipse.cs" />
+    <Compile Include="../launcher/Game.cs" Link="Game.cs" />
+    <Compile Include="../launcher/Saves.cs" Link="Saves.cs" />
+    <EmbeddedResource Include="Windows-files.txt" LogicalName="Privateer2.WindowsFiles" />
     <EmbeddedResource Include="$(PatchZip)" LogicalName="Privateer2.Release.zip" Link="Release.zip" />
   </ItemGroup>
 </Project>

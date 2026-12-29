@@ -24,7 +24,14 @@ namespace P2Setup
                 return BitConverter.ToString(h.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
-        public static string Apply(string directory, bool restore)
+        internal static readonly Lazy<long[]> FileSizes = new Lazy<long[]>(() =>
+        {
+            using (var stream = typeof(Package).Assembly.GetManifestResourceStream("Privateer2.Release.zip"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                return zip.Entries.Select(e => e.Length).ToArray();
+        });
+
+        internal static string Apply(string directory, bool restore)
         {
             Copy actual = Discovery.Check(directory);
             if (!string.Equals(actual.Folder, directory, StringComparison.OrdinalIgnoreCase) ||
@@ -66,6 +73,8 @@ namespace P2Setup
                         StandardOutputEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage),
                         StandardErrorEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage)
                     };
+                    // On a fresh copy all settings are local. Never import an unrelated roaming profile.
+                    if (!restore) start.EnvironmentVariables["APPDATA"] = staging;
                     using (var process = Process.Start(start))
                     {
                         Task<string> text = process.StandardOutput.ReadToEndAsync();

@@ -13,7 +13,7 @@ $expected = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Pack
 if (!$expected -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'The patch ZIP does not match the pinned release.'
 }
-$name = "Privateer2-Setup-$version.exe"
+$name = "Privateer2-Setup-$version-r2.exe"
 $target = Join-Path $output $name
 if (Test-Path -LiteralPath $target) { throw 'Choose a new output directory to avoid replacing an existing installer.' }
 $build = Join-Path $PSScriptRoot 'bin\verified-build'
