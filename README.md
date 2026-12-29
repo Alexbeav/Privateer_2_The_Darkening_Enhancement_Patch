@@ -1,70 +1,68 @@
-# Privateer 2: The Darkening Enhancement Patch
-This patch was created for the Windows version (Deluxe Edition) of the PC game "Privateer 2: The Darkening".
-This patch seems to work well with the [DOS to Windows Deluxe Edition Patch](https://originalthp.solsector.net/privateer2win95/ ""). Although it has not been fully tested at this time.
+<p align="center">
+  <img src="docs/images/privateer-2.png" alt="Privateer 2: The Darkening — Enhancement Patch 1.0" width="100%">
+</p>
 
-This patch uses DirectX 11 for rendering and will likely require Windows 10 or greater to use.
+<p align="center">
+  <strong><a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.64/Privateer2-Setup-0.5.1.64.exe">Download for Windows</a></strong> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/tag/p2_dark_en_v0.5.1.64">1.0 release notes</a> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/installer/README.md">Install or roll back</a> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/MODS.md">Make a mod</a>
+</p>
 
-HD Movie playback is achieved using [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.").
+Fly the Tri-System in widescreen at 60 fps without speeding up the original game. This unofficial fork of [Matt Wells’ Enhancement Patch](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch) adds a new 3D renderer, a launcher, automatic save backups and mod support to *Privateer 2: The Darkening*.
 
-## Current list of enhancements:
-- Support for better quality movies via [libvlc](https://www.videolan.org/vlc/libvlc.html "libVLC is the core engine and the interface to the multimedia framework on which VLC media player is based.") (no alternative movie packages exist at present). 
-- Windows UAC compliance when the game is installed under "Program Files (x86)".
-- Windowed mode, with window resizing options and mouse locking only when required in-game.
-- An in-game Controller Setup utility, press (Alt + J). For mapping game actions to Joystick\Controller axes and buttons as well as Mouse buttons and wheels.
-- Optional HD wide screen space view, see [Wide screen space](#wide-screen-space).
-- Optional 60 fps space flight at the normal game speed, see [Smooth space flight](#smooth-space-flight).
+**Requires the English Windows game and movies from the Steam or GOG 30th Anniversary Edition.** Version 1.0 is build 64. If your launcher shows `0.5.1.64`, you already have it.
 
-## Intended future enhancements:
-- Wide screen placement for the cockpit gauges, radar and comms.
+## In the cockpit
 
+- **Widescreen flight.** Move the instruments to the screen edges. Choose 60 fps or match your display, up to 180 fps. Rooms and menus retain their original 4:3 layout.
+- **A new view of space.** Spot ships and stations up to five times farther away. Watch engines leave trails, sunlight flare across the cockpit and explosions light up nearby ships.
+- **Combat cues.** A green ring means all your guns can reach the target. Yellow means only some can. Threat bars show which ships can do the most damage.
+- **Shorter trips.** The autopilot can take system jumps when they save time and you can afford the 200-credit fare. Ask to land from three times farther out and watch your ship turn in for the approach.
 
-## Acknowledgements:
-- Most of the sound issues were fixed by rerouting function calls within the Miles Sound System library "WAIL32.DLL" to a newer version "MSS32.DLL". Credit for the method used should go to [MildewMan1](https://github.com/MildewMan1 ""), Who used this in his [DeadlockFixes](https://github.com/MildewMan1/DeadlockFixes "") project.
-- I'd also like to thank the creators of [radgametools](https://github.com/vogonsorg/radgametools ""), a compilation of Bink, Smacker, miles, etc binaries. From which, after a lot of trial and error I found a version of "MSS32.DLL" with the least amount of sound stutter. This file was originally listed in their project as "6.1d-mss32.DLL".
-  
-## Installation:
-- Click on [Releases](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch/releases) and download the latest "p2_dark_en_x.x.x.zip" where "x" is the version number and [libvlc_min_pack_3.0.21.zip](https://github.com/mattwells77/Wing_Commander_III_Enhancement_Patch/releases/tag/libvlc_min_pack_3.0.21) files.
-- You may wish to rename or back-up the original "WAIL32.DLL", as this file will be replaced by this patch.
-- Extract the contents of these files to your Privateer 2 Install directory.
-- Run the "DARK.EXE" to play.
+Prefer the original flight rules? Choose **Gameplay → Classic**. Your video settings stay as you set them.
 
-#### CD version notes:
-- The patch is expecting a complete hard drive install. If you intend to play the game from CD's set "NO_CD=0" in the "p2_dark_en.ini".
+## The launcher
 
-#### GOG DOS version notes:
-- You must first upgrade to the Windows version to play. If installing [DOS to Windows Deluxe Edition Patch](https://originalthp.solsector.net/privateer2win95/ ""), you won't need to install the "Privateer 2 Enhancement patch by HCl" as his and my patches do similar things. You also shouldn't use the "LAUNCHER.EXE" that comes with the patch but instead run "DARK.EXE" to play the game.
+| [![Play page showing the active resolution and renderer](docs/images/play.png)](docs/images/play.png) | [![Mod browser showing ship previews and individual parts](docs/images/mods.png)](docs/images/mods.png) |
+|:---:|:---:|
+| **Play** · Check your display and active mods | **Mods** · Preview a pack and choose its parts |
 
-## Notes:
+Map a stick, gamepad, mouse or keyboard before takeoff. Browse all ten save slots by ship, location and credits. The patch also keeps a history of automatic backups. Mark favourites to keep them or restore a copy to a slot while the game is closed.
 
-#### Input Setup Screen:
-- Press "Alt + J" in game to evoke the "Controller Setup" utility. Here you can map game actions to your controller/joystick and mouse, as well as re-map most keyboard functions. 
+The **Mods** page accepts individual `.p2mod` files. Change their load order, inspect conflicts and choose individual parts when a pack supports it. An alternative paint job can replace one ship while the rest of the collection stays active.
 
-#### GUI Keyboard Control:
-- The original game had very patchy keyboard support in the main GUI. In this patch the game can now be fully navigated with controller/keyboard. Use the arrow keys to change the cursor position, movement speed can be increase by holding down the "CTRL" key. The "SPACE" key is used in place of the mouse left-click (select) and the "TAB" key is use in place of the mouse right-click (cycle hotspots). In some instances the "RETURN" key is used eg. when selecting a highlighted item in the Load Game list(this is the original behaviour).
-The cursor movement speed key can be changed in the "Alt + J" config screen.
+## Flight gallery
 
-#### Controller / Mouse remap functions:
-- Press "Alt + J" in game to evoke the "Controller Setup" utility. One recent addition is the ability to map different functions when in menus and other 2D screen (GUI) or when flying in space. In the Controller and Mouse sections you will see several tabs labelled GUI, Space, Remap 1, Remap 2 etc. GUI and Space should hopefully be pretty self-explanatory. Among the Space button actions you will find some functions labelled "Remap 1 (Hold To Enable)", "Remap 2..." etc.  Pressing and holding a button defined with one of these will allow you to reuse many controller/mouse buttons for other purposes which you can define in the Remap tabs. The purpose here is to limit the need to use the keyboard if at all and potentially play the whole game with just a controller.
+**The flight screenshots and the Mods page show optional packs.** The ship models, planet artwork, remastered HUD and 3D map shown here are separate from the 1.0 download. Select a picture to see it full size.
 
+| [![A Freij flying alongside a larger ship above Hades](docs/images/freij-escort.jpg)](docs/images/freij-escort.jpg) | [![Hades seen from the cockpit with the remastered flight display](docs/images/hades.jpg)](docs/images/hades.jpg) |
+|:---:|:---:|
+| **Flying in formation over Hades** | **Hades from the cockpit** |
+| [![Blue and green shots converging on a target in a dogfight](docs/images/combat.jpg)](docs/images/combat.jpg) | [![3D navigation chart with a route from Hades to Anhur](docs/images/navigation.jpg)](docs/images/navigation.jpg) |
+| **A dogfight at Nav Point 24** | **Plotting a course to Anhur** |
 
-#### Wide screen space:
-- Space flight can be displayed in high resolution wide screen. This is off by default. To enable it set the size in the "[SPACE]" section of "p2_dark_en.ini", eg. "WIDE_WIDTH=1920" and "WIDE_HEIGHT=1080". Set both to 0 to disable it.
-- The largest supported size is 2048 in either direction, the result is scaled to fit your display. The height must be at least 480 and the shape 4:3 or wider.
-- The cockpit gauges, radar and comms remain in the centre 4:3 area. Menus and planet screens are unchanged.
+## First flight
 
+1. Close the game and launcher. Back up your saves, controller profiles and settings. Run the [installer](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.64/Privateer2-Setup-0.5.1.64.exe) from outside the game folder.
+2. Select your Steam or GOG installation, or browse to the Windows `DARK.EXE`. Setup checks the game files, movies, media libraries and local slots.
+3. Pick **Separate copy** to keep the original untouched. Choose a new or empty local folder and check the space estimate. **Store integration** updates a registered installation in place. Store updates or verification may replace the patch.
+4. Open `P2Launcher.exe` in the destination and check **Saves**. If the original used roaming profiles, check `%APPDATA%\p2_dark_en` before playing. Choose **Video → Enable enhanced graphics** to turn on widescreen, the new renderer and a 60 fps target.
 
-#### Smooth space flight:
-- The game moves everything a fixed amount per frame, so raising "CYCLE_HZ_SPACE" also speeds up the game. Setting "SMOOTH=1" in the "[SPACE]" section of "p2_dark_en.ini" instead shows an extra in-between picture for each game update, giving 60 fps at the default 30 Hz. This is off by default and needs the wide screen space view to be enabled.
-- Ships, planets, stars, dust, target markers and lens flares are smoothed. The cockpit gauges, radar and comms still update at the normal rate.
-- Controls respond about 1/60 of a second later than without it.
+| In flight | Press |
+|---|---|
+| Configure controls | <kbd>Alt</kbd> + <kbd>J</kbd> |
+| Open flight options | <kbd>Alt</kbd> + <kbd>O</kbd> |
+| Toggle fullscreen | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
+| Cycle radar range | <kbd>E</kbd> · A full orange bar shows maximum range |
+| Switch radar type | <kbd>Alt</kbd> + <kbd>R</kbd> |
 
+Keep the installer and the `before-0.5.1.64` folder for [rollback](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/installer/README.md#go-back). **Help → Start in recovery mode** runs the game once without mods and enhancements. Read any problem report before sharing it.
 
-## Compiling:
-- To compile, this project requires the [VLC media player sdk vlc-3.0.21](https://download.videolan.org/pub/videolan/vlc/last/win32/) and the [libvlcpp C++ bindings](https://github.com/videolan/libvlcpp). I've set up relative paths for these, and they should be installed adjacent to the projects solution folder to avoid the need to modify any project settings.
-- There is also an included batch file "post_build_copy_to_game_folder.cmd". That is set to copy the newly created DLL to your game folder after the build process completes. This should be edited to match your game installation path.
+## Source and credits
 
-## Donations:
-I don't need your money. If however, my work has inspired you with an overwhelming urge to part with some of your hard earned cash. Then have at it! Cheers.
-| Paypal |
-| ------ |
-[![](https://www.paypalobjects.com/en_AU/i/btn/btn_donateCC_LG.gif)](https://www.paypal.com/donate/?business=9MPA8DTFJQFKW&no_recurring=1&currency_code=AUD)
+To build 1.0, check out the [v1.0 source tag](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.0). The code on `main` predates the release. See the [build instructions](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/README.md#compiling), [installer source](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.0/installer) and [mod format](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/MODS.md).
+
+This project builds on [Matt Wells’ Windows patch](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch). Thanks to [MildewMan1](https://github.com/MildewMan1/DeadlockFixes) for the sound workaround, [radgametools](https://github.com/vogonsorg/radgametools) for the historical audio references, and [VideoLAN](https://www.videolan.org/vlc/libvlc.html) for libVLC. The [earlier README](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/34dceac5b007e8b2cc65b90ea6ad26fb6f6492a0/README.md) preserves the original notes for older editions and controller mappings.
+
+[Patch licence](LICENSE) · [miniz licence](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/p2_dark_en/miniz/LICENSE) · [Video library notice](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.0/NOTICE-libvlcpp.txt)
