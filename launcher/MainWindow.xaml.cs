@@ -26,6 +26,10 @@ namespace P2Launcher
 
         public MainWindow()
         {
+            // On Proton, accelerated WPF can leave stale regions after a partial repaint.
+            // This changes only the launcher. DARK.EXE renders in its own process.
+            if (InlineVideo)
+                System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
             InitializeComponent();
             string[] arguments = Environment.GetCommandLineArgs();
             game = new Game(AppDomain.CurrentDomain.BaseDirectory);
