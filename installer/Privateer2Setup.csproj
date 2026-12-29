@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <UseWPF>true</UseWPF>
-    <Version>0.5.1.64</Version>
+    <Version>0.5.1.65</Version>
     <AssemblyName>Privateer2-Setup-$(Version)</AssemblyName>
     <RootNamespace>P2Setup</RootNamespace>
     <AssemblyTitle>Privateer 2 Enhancement Patch Setup</AssemblyTitle>
