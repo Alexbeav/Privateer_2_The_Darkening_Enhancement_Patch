@@ -3,17 +3,19 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.66/Privateer2-Setup-0.5.1.66.exe">Download for Windows</a></strong> &nbsp; · &nbsp;
-  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/tag/p2_dark_en_v0.5.1.66">1.1 release notes</a> &nbsp; · &nbsp;
-  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/installer/README.md">Install or roll back</a> &nbsp; · &nbsp;
-  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/MODS.md">Make a mod</a>
+  <strong><a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.67/Privateer2-Setup-0.5.1.67.exe">Download for Windows</a></strong> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/tag/p2_dark_en_v0.5.1.67">1.1.1 release notes</a> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/installer/README.md">Install or roll back</a> &nbsp; · &nbsp;
+  <a href="https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/MODS.md">Make a mod</a>
 </p>
 
 Fly the Tri-System in widescreen at 60 fps without speeding up the original game. This unofficial fork of [Matt Wells’ Enhancement Patch](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch) adds a new 3D renderer, a launcher, automatic save backups and mod support to *Privateer 2: The Darkening*.
 
-**Requires the English Windows game and movies from the Steam or GOG 30th Anniversary Edition.** Version 1.1 is build 66. If your launcher shows `0.5.1.66`, you already have it.
+**Requires the English Windows game and movies from the Steam or GOG 30th Anniversary Edition.** Version 1.1.1 is build 67. If your launcher shows `v1.1.1`, you already have it.
 
-**New in 1.1.** The gun range ring and danger bars now work in forward flight. Turn either off in **Gameplay → Combat**. The [mod scripting API](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/MODS.md#mod-scripting-api-1) supports lateral flight and two live gauges for custom cockpit frames.
+**Fixed in 1.1.1.** The game no longer crashes when you land with the afterburner lit and **Engine glow and trails** on.
+
+**New in 1.1.** The gun range ring and danger bars now work in forward flight. Turn either off in **Gameplay → Combat**. The [mod scripting API](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/MODS.md#mod-scripting-api-1) supports lateral flight and two live gauges for custom cockpit frames.
 
 [Strafing 1.2](https://www.nexusmods.com/privateer2thedarkening/mods/6) adds directional boost. Hold a strafe direction and press **Tab** to dodge. Release the direction to return to forward boost. Update the pack separately after installing the patch.
 
@@ -38,7 +40,7 @@ Browse [optional packs on Nexus Mods](https://www.nexusmods.com/games/privateer2
 
 ## Flight gallery
 
-**The flight screenshots and the Mods page show optional packs.** The ship models, planet artwork, remastered HUD and 3D map shown here are separate from the 1.1 download. Select a picture to see it full size.
+**The flight screenshots and the Mods page show optional packs.** The ship models, planet artwork, remastered HUD and 3D map shown here are separate from the patch download. Select a picture to see it full size.
 
 | [![A Freij flying alongside a larger ship above Hades](docs/images/freij-escort.jpg)](docs/images/freij-escort.jpg) | [![Hades seen from the cockpit with the remastered flight display](docs/images/hades.jpg)](docs/images/hades.jpg) |
 |:---:|:---:|
@@ -48,7 +50,7 @@ Browse [optional packs on Nexus Mods](https://www.nexusmods.com/games/privateer2
 
 ## First flight
 
-1. Close the game and launcher. Back up your saves, controller profiles and settings. Run the [installer](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.66/Privateer2-Setup-0.5.1.66.exe) from outside the game folder.
+1. Close the game and launcher. Back up your saves, controller profiles and settings. Run the [installer](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/releases/download/p2_dark_en_v0.5.1.67/Privateer2-Setup-0.5.1.67.exe) from outside the game folder.
 2. Select your Steam or GOG installation, or browse to the Windows `DARK.EXE`. Setup checks the game files, movies, media libraries and local slots.
 3. Pick **Separate copy** to keep the original untouched. Choose a new or empty local folder and check the space estimate. **Store integration** updates a registered installation in place. Store updates or verification may replace the patch.
 4. Open `P2Launcher.exe` in the destination and check **Saves**. If the original used roaming profiles, check `%APPDATA%\p2_dark_en` before playing. Choose **Video → Enable enhanced graphics** to turn on widescreen, the new renderer and a 60 fps target.
@@ -61,12 +63,12 @@ Browse [optional packs on Nexus Mods](https://www.nexusmods.com/games/privateer2
 | Cycle radar range | <kbd>E</kbd> · A full orange bar shows maximum range |
 | Switch radar type | <kbd>Alt</kbd> + <kbd>R</kbd> |
 
-Keep the installer and the `before-0.5.1.66` folder for [rollback](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/installer/README.md#go-back). **Help → Start in recovery mode** runs the game once without mods and enhancements. Read any problem report before sharing it.
+Keep the installer and the `before-0.5.1.67` folder for [rollback](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/installer/README.md#go-back). **Help → Start in recovery mode** runs the game once without mods and enhancements. Read any problem report before sharing it.
 
 ## Source and credits
 
-To build 1.1, check out the [v1.1 source tag](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.1). The code on `main` predates the release. See the [build instructions](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/README.md#compiling), [installer source](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.1/installer) and [mod format](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/MODS.md).
+To build 1.1.1, check out the [v1.1.1 source tag](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.1.1). The code on `main` predates the release. See the [build instructions](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/README.md#compiling), [installer source](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/tree/v1.1.1/installer) and [mod format](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/MODS.md).
 
 This project builds on [Matt Wells’ Windows patch](https://github.com/mattwells77/Privateer_2_The_Darkening_Enhancement_Patch). Thanks to [MildewMan1](https://github.com/MildewMan1/DeadlockFixes) for the sound workaround, [radgametools](https://github.com/vogonsorg/radgametools) for the historical audio references, and [VideoLAN](https://www.videolan.org/vlc/libvlc.html) for libVLC. The [earlier README](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/34dceac5b007e8b2cc65b90ea6ad26fb6f6492a0/README.md) preserves the original notes for older editions and controller mappings.
 
-[Patch licence](LICENSE) · [miniz licence](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/p2_dark_en/miniz/LICENSE) · [Video library notice](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1/NOTICE-libvlcpp.txt)
+[Patch licence](LICENSE) · [miniz licence](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/p2_dark_en/miniz/LICENSE) · [Video library notice](https://github.com/Alexbeav/Privateer_2_The_Darkening_Enhancement_Patch/blob/v1.1.1/NOTICE-libvlcpp.txt)
