@@ -164,6 +164,9 @@ h1 small::after { margin-left: -.38em }
 .section-top { justify-content: space-between; gap: 16px 30px; flex-wrap: wrap; margin-bottom: 28px }
 .section-top p { color: var(--muted); font-size: .97rem; padding-top: .5em }
 .shots, .features { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: clamp(16px,1.5vw,24px) }
+.reel { margin: 0 0 clamp(24px,2.4vw,36px) }
+.reel video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 7px; border: 1px solid var(--line); background: #000 }
+.reel figcaption { margin-top: 10px; font-size: .95rem; color: var(--muted) }
 .zoom { position: relative; display: block; color: var(--white); cursor: zoom-in }
 .zoom img { width: 100%; aspect-ratio: 16 / 9; border-radius: 7px; border: 1px solid var(--line); background: #000 }
 .zoom svg {
