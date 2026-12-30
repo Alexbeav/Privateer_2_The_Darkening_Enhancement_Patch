@@ -56,7 +56,7 @@ jobs:
           $vlc = "$env:RUNNER_TEMP\vlc.7z"
           Invoke-WebRequest https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/vlc-3.0.21-win32.7z -OutFile $vlc -MaximumRetryCount 3 -RetryIntervalSec 10
           if ((Get-FileHash $vlc).Hash -ne $env:VLC_SHA256) { throw 'The VLC archive is not the expected one.' }
-          7z x $vlc -o.. vlc-3.0.21/sdk -y | Out-Null
+          7z x $vlc '-o..' vlc-3.0.21/sdk -y | Out-Null
           if ($LASTEXITCODE) { throw 'The VLC archive cannot be unpacked.' }
           nuget install p2_dark_en/packages.config -OutputDirectory packages -Source https://api.nuget.org/v3/index.json -NonInteractive
           if ($LASTEXITCODE) { throw 'The packages cannot be restored.' }
