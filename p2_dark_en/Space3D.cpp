@@ -24,6 +24,7 @@
 #include "shaders\compiled_h\PS_Space3D.h"
 #include "shaders\compiled_h\VS_Space3D_Layer.h"
 #include "shaders\compiled_h\PS_Space3D_Layer.h"
+#include "shaders\compiled_h\PS_Space3D_Glass.h"
 #include "shaders\compiled_h\VS_Space3D_Shadow.h"
 #include "shaders\compiled_h\PS_Space3D_Modern.h"
 #include "shaders\compiled_h\PS_Space3D_Surface.h"
@@ -95,6 +96,7 @@
 #define PLANET_RADIUS 5.0f
 #define MAX_PLANET_MAPS 3           // about 45 MB each
 #define SAMPLES 4
+#define GLASS_LAYER 4
 // The shadow map holds one ship in its first quarter and 12 smaller ones in the rest.
 #define SHADOW_SIZE 4096
 #define SHADOW_SHIPS 13
@@ -439,6 +441,8 @@ struct Gpu {
     ID3D11PixelShader* ps_model = nullptr;
     ID3D11VertexShader* vs_layer = nullptr;
     ID3D11PixelShader* ps_layer = nullptr;
+    ID3D11PixelShader* ps_glass = nullptr;
+    ID3D11BlendState* glass_blend = nullptr;
     ID3D11InputLayout* input = nullptr;
     ID3D11Buffer* constants = nullptr;
     ID3D11Buffer* layer_constants = nullptr;
@@ -453,10 +457,10 @@ struct Gpu {
     ID3D11Texture2D* depth = nullptr;
     ID3D11DepthStencilView* depth_view = nullptr;
     D3D11_TEXTURE2D_DESC target{};
-    ID3D11Texture2D* layer[4]{};
-    ID3D11ShaderResourceView* layer_view[4]{};
-    UINT layer_width[4]{};
-    UINT layer_height[4]{};
+    ID3D11Texture2D* layer[5]{};    // the last one is the glass of the flight display, in full colour
+    ID3D11ShaderResourceView* layer_view[5]{};
+    UINT layer_width[5]{};
+    UINT layer_height[5]{};
     bool failed = false;
     UINT64 surface_budget = 0;      // the most the surfaces may take of the graphics card's memory
     bool is_working = false;        // the last picture was drawn
@@ -684,6 +688,22 @@ bool Fill_Buffer(ID3D11DeviceContext* context, ID3D11Buffer* buffer, const void*
 
 
 //____________________________________
+bool Create_Glass_Blend(ID3D11Device* device) {
+
+    D3D11_BLEND_DESC blend{};
+    D3D11_RENDER_TARGET_BLEND_DESC& to = blend.RenderTarget[0];
+    to.BlendEnable = TRUE;
+    to.BlendOp = to.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    to.SrcBlend = D3D11_BLEND_ONE;
+    to.DestBlend = D3D11_BLEND_SRC_ALPHA;
+    to.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    to.DestBlendAlpha = D3D11_BLEND_ONE;
+    to.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    return SUCCEEDED(device->CreateBlendState(&blend, &gpu.glass_blend));
+}
+
+
+//_____________________________________________
 bool Create_Modern_Objects(ID3D11Device* device) {
 
     if (FAILED(device->CreateVertexShader(pVS_Space3D_Shadow_mem, sizeof(pVS_Space3D_Shadow_mem), nullptr, &gpu.vs_shadow)) ||
@@ -952,6 +972,8 @@ bool Create_Device_Objects(ID3D11Device* device) {
         FAILED(device->CreatePixelShader(pPS_Space3D_mem, sizeof(pPS_Space3D_mem), nullptr, &gpu.ps_model)) ||
         FAILED(device->CreateVertexShader(pVS_Space3D_Layer_mem, sizeof(pVS_Space3D_Layer_mem), nullptr, &gpu.vs_layer)) ||
         FAILED(device->CreatePixelShader(pPS_Space3D_Layer_mem, sizeof(pPS_Space3D_Layer_mem), nullptr, &gpu.ps_layer)) ||
+        FAILED(device->CreatePixelShader(pPS_Space3D_Glass_mem, sizeof(pPS_Space3D_Glass_mem), nullptr, &gpu.ps_glass)) ||
+        !Create_Glass_Blend(device) ||
         FAILED(device->CreateInputLayout(elements, 3, pVS_Space3D_mem, sizeof(pVS_Space3D_mem), &gpu.input)) ||
         !Create_Buffer(sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.constants) ||
         !Create_Buffer(sizeof(Layer_Constants), D3D11_BIND_CONSTANT_BUFFER, &gpu.layer_constants))
@@ -1059,12 +1081,12 @@ bool Prepare_Target(const D3D11_TEXTURE2D_DESC& target) {
 
 //________________________________________________________________________________________________
 // Uploads "now". With "before", only what differs from it.
-bool Upload_Layer(ID3D11DeviceContext* context, int slot, const BYTE* now, const BYTE* before, UINT width, UINT height) {
+bool Upload_Layer(ID3D11DeviceContext* context, int slot, const BYTE* now, const BYTE* before, UINT width, UINT height, DXGI_FORMAT format = DXGI_FORMAT_R8_UNORM) {
 
     if (!gpu.layer[slot] || gpu.layer_width[slot] != width || gpu.layer_height[slot] != height) {
         Free(gpu.layer_view[slot]);
         Free(gpu.layer[slot]);
-        D3D11_TEXTURE2D_DESC desc{ width, height, 1, 1, DXGI_FORMAT_R8_UNORM, { 1, 0 }, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0 };
+        D3D11_TEXTURE2D_DESC desc{ width, height, 1, 1, format, { 1, 0 }, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0 };
         if (FAILED(gpu.device->CreateTexture2D(&desc, nullptr, &gpu.layer[slot])) ||
             FAILED(gpu.device->CreateShaderResourceView(gpu.layer[slot], nullptr, &gpu.layer_view[slot])))
             return false;
@@ -1075,11 +1097,12 @@ bool Upload_Layer(ID3D11DeviceContext* context, int slot, const BYTE* now, const
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(context->Map(gpu.layer[slot], 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return false;
+    const UINT bytes = format == DXGI_FORMAT_R8_UNORM ? 1 : 4;
     for (UINT y = 0; y < height; y++) {
         BYTE* to = (BYTE*)mapped.pData + y * mapped.RowPitch;
-        const BYTE* from = now + y * width;
+        const BYTE* from = now + y * width * bytes;
         if (!before) {
-            memcpy(to, from, width);
+            memcpy(to, from, width * bytes);
             continue;
         }
         const BYTE* old = before + y * width;
@@ -1107,12 +1130,26 @@ void Draw_Layer(ID3D11DeviceContext* context, int slot, bool is_bottom, float le
 
     context->IASetInputLayout(nullptr);
     context->VSSetShader(gpu.vs_layer, nullptr, 0);
-    context->PSSetShader(gpu.ps_layer, nullptr, 0);
+    context->PSSetShader(slot == GLASS_LAYER ? gpu.ps_glass : gpu.ps_layer, nullptr, 0);
     context->PSSetConstantBuffers(0, 1, &gpu.layer_constants);
     context->PSSetShaderResources(0, 1, &gpu.layer_view[slot]);
     context->RSSetState(gpu.no_cull);
     context->OMSetDepthStencilState(gpu.depth_off, 0);
     context->Draw(3, 0);
+}
+
+
+// The flight display of the game: first what the view is seen through, then the rest.
+//______________________________________________________________________________________________________________
+void Draw_Hud(ID3D11DeviceContext* context, const SPACE3D_LAYERS& layers, UINT width) {
+
+    const float scale = (float)gpu.target.Width / width;
+    if (layers.glass) {
+        context->OMSetBlendState(gpu.glass_blend, nullptr, 0xFFFFFFFF);
+        Draw_Layer(context, GLASS_LAYER, false, layers.glass_left * scale, layers.glass_width * scale);
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    }
+    Draw_Layer(context, 3, false, layers.hud_left * scale, layers.hud_width * scale);
 }
 
 
@@ -1898,6 +1935,8 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         !Upload_Layer(context, 2, layers.scene, picture.step[3].data(), width, height) ||
         !Upload_Layer(context, 3, layers.hud, nullptr, layers.hud_units, 480))
         return false;
+    if (layers.glass && !Upload_Layer(context, GLASS_LAYER, (const BYTE*)layers.glass, nullptr, layers.glass_units, 480, DXGI_FORMAT_R8G8B8A8_UNORM))
+        return false;
     if (picture.has_distant && !Upload_Layer(context, 1, picture.step[2].data(), picture.step[1].data(), width, height))
         return false;
 
@@ -1952,7 +1991,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
         context->RSSetViewports(1, &viewport);
         Draw_Glare(context, picture, sky_view, target);
         Draw_Layer(context, 2, false, 0, (float)gpu.target.Width);
-        Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
+        Draw_Hud(context, layers, width);
         return true;
     }
 
@@ -1972,7 +2011,7 @@ bool Render(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, ID3D11
     context->ResolveSubresource(target_texture, 0, gpu.colour, 0, gpu.target.Format);
     Draw_Glare(context, picture, sky_view, target);
     Draw_Layer(context, 2, false, 0, (float)gpu.target.Width);
-    Draw_Layer(context, 3, false, layers.hud_left * gpu.target.Width / width, layers.hud_width * gpu.target.Width / width);
+    Draw_Hud(context, layers, width);
     return true;
 }
 
@@ -1983,7 +2022,7 @@ void Destroy_Device_Objects() {
         Free(image.second.view);
     for (auto& item : surfaces)
         Let_Go(item.second);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i <= GLASS_LAYER; i++) {
         Free(gpu.layer_view[i]);
         Free(gpu.layer[i]);
     }
@@ -1992,6 +2031,8 @@ void Destroy_Device_Objects() {
     Free(gpu.ps_model);
     Free(gpu.vs_layer);
     Free(gpu.ps_layer);
+    Free(gpu.ps_glass);
+    Free(gpu.glass_blend);
     Free(gpu.input);
     Free(gpu.constants);
     Free(gpu.layer_constants);

@@ -50,12 +50,6 @@ struct HUD_FRAME {
     bool is_on_target = false;          // the guns would hit
 };
 
-// One of the game's pictures, colour 0 is see-through.
-struct HUD_PIXELS {
-    int left, top, width, height;       // where it goes from the place it is drawn at
-    std::vector<BYTE> pixels;
-};
-
 typedef std::function<bool(int number, HUD_PIXELS& picture)> HUD_GET_PICTURE;
 
 // "style" is classic or minimal, the rest are colours.

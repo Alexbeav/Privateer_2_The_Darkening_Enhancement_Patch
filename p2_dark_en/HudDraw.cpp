@@ -60,6 +60,7 @@ struct SHARP {
     std::map<int, ID2D1Bitmap*> bitmaps;
     std::map<int, LINES> wires;
     std::map<int, HUD_PIXELS> pictures;
+    vector<BYTE> photo;                 // what the bitmap of the photo shows
     BYTE palette[768]{};
     int palette_sum = 0;
     float fade = 1;
@@ -213,11 +214,7 @@ void Grow(const vector<D2D1_COLOR_F>& from, int width, int height, vector<DWORD>
         }
 }
 
-void Icon(int number, float x, float y, float strength = 1, bool is_grey = false) {
-    const HUD_PIXELS* picture = Get_Picture(number);
-    if (!picture)
-        return;
-    ID2D1Bitmap*& bitmap = H.bitmaps[number + (is_grey ? 10000 : 0)];
+void Show_Pixels(const HUD_PIXELS* picture, ID2D1Bitmap*& bitmap, float x, float y, float strength, bool is_grey) {
     if (!bitmap) {
         const int width = picture->width * GROWTH, height = picture->height * GROWTH;
         vector<D2D1_COLOR_F> shades(picture->pixels.size());
@@ -240,6 +237,23 @@ void Icon(int number, float x, float y, float strength = 1, bool is_grey = false
     x += picture->left;
     y += picture->top;
     H.rt->DrawBitmap(bitmap, { x, y, x + picture->width, y + picture->height }, strength, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+
+void Icon(int number, float x, float y, float strength = 1, bool is_grey = false) {
+    if (const HUD_PIXELS* picture = Get_Picture(number))
+        Show_Pixels(picture, H.bitmaps[number + (is_grey ? 10000 : 0)], x, y, strength, is_grey);
+}
+
+// There is one at a time. Its number says nothing: each pilot is the first picture of a file.
+void Photo(const HUD_ITEM& item) {
+    if (!item.photo)
+        return;
+    ID2D1Bitmap*& bitmap = H.bitmaps[-1];
+    if (H.photo != item.photo->pixels) {
+        Release(bitmap);
+        H.photo = item.photo->pixels;
+    }
+    Show_Pixels(item.photo.get(), bitmap, (float)item.x, (float)item.y, 1, false);
 }
 
 void Simplify(const vector<D2D1_POINT_2F>& from, size_t first, size_t last, vector<D2D1_POINT_2F>& to) {
@@ -848,6 +862,8 @@ bool Draw(const HUD_FRAME& frame) {
         H.rt->SetTransform(D2D1::Matrix3x2F::Scale(H.unit, H.unit) * D2D1::Matrix3x2F::Translation(H.left + place.x * H.unit, place.y * H.unit));
         if (item.kind == HUD_PICTURE)
             Picture(frame, item, 0);
+        else if (item.kind == HUD_PHOTO)
+            Photo(item);
         else if (item.kind == HUD_TEXT) {
             // The minimal look has the speed large and needs no word for it.
             const bool is_speed = H.is_minimal && item.part == HUD_SPEED;
@@ -1053,6 +1069,7 @@ void HudDraw_Release() {
     Release(H.write);
     Release(H.factory);
     H.pictures.clear();
+    H.photo.clear();
     H.wires.clear();
     H.palette_sum = 0;
 }

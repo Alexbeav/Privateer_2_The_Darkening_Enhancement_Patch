@@ -25,6 +25,11 @@ struct SPACE3D_LAYERS {
     float hud_left;
     float hud_width;
     UINT hud_units = 640;   // how many pixels "hud" is wide
+    // Goes under "hud": red, green and blue to add, and in the highest byte how much of the view stays. May be nullptr.
+    const DWORD* glass = nullptr;
+    float glass_left = 0;
+    float glass_width = 0;
+    UINT glass_units = 0;
 };
 
 // Two pictures can be built side by side: the normal one and the one in between.

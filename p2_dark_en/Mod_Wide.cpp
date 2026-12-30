@@ -257,7 +257,22 @@ bool Wide_3D_Show(const BYTE* hud, bool in_between) {
     float left = 0.0f, width = 0.0f;
     int side = 0;
     const BYTE* const picture = Wide_Hud(hud, side, left, width);
-    const SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, picture, left, width, (UINT)(GUI_WIDTH + 2 * side) };
+    SPACE3D_LAYERS layers{ in_between ? Smooth_Colour() : wide_colour, wide_width, wide_height, picture, left, width, (UINT)(GUI_WIDTH + 2 * side) };
+    static std::vector<DWORD> glass_picture;
+    if (const HUD_GLASS* glass = Hud_Get_Glass()) {
+        BYTE palette[768];
+        Palette_Get_RGB(palette);
+        std::vector<DWORD> colours;
+        Hud_Glass_Colours(*glass, palette, colours);
+        glass_picture.resize((GUI_WIDTH + 2 * glass->side) * GUI_HEIGHT);
+        for (size_t i = 0; i < glass_picture.size(); i++)
+            glass_picture[i] = colours[glass->pixels[i]];
+        const float unit = (float)hud_width / GUI_WIDTH;
+        layers.glass = glass_picture.data();
+        layers.glass_units = GUI_WIDTH + 2 * glass->side;
+        layers.glass_left = hud_left - glass->side * unit - (glass->side ? 0.01f : 0.0f);
+        layers.glass_width = layers.glass_units * unit;
+    }
     if (!Space3D_Render(GetD3dDevice(), GetD3dDeviceContext(), surface_space2D->GetTextureRenderTargetView(),
         main_pal->GetShaderResourceView(), in_between ? Smooth_Picture() : SPACE3D_NORMAL, layers))
         return false;
@@ -1258,6 +1273,25 @@ static void __declspec(naked) draw_line_hook(void) {
 }
 
 
+// Mixes the see-through parts of the HUD with the wide view.
+//_______________________________________________________________
+static void Wide_Compose_Glass(const HUD_GLASS& glass, BYTE* to_buff, LONG to_pitch) {
+
+    const int units = GUI_WIDTH + 2 * glass.side;
+    const float unit = (float)hud_width / GUI_WIDTH, left = hud_left - glass.side * unit - (glass.side ? 0.01f : 0.0f);
+    for (UINT x = 0; x < wide_width; x++) {
+        const int column = (int)floorf((x - left) / unit);
+        if (column < 0 || column >= units)
+            continue;
+        for (UINT y = 0; y < wide_height; y++)
+            if (const WORD mix = glass.pixels[(y * GUI_HEIGHT / wide_height) * units + column]) {
+                BYTE& to = to_buff[(int)y * to_pitch + (int)x];
+                to = glass.mixes[mix][to];
+            }
+    }
+}
+
+
 // Merge the wide 3D view with the 640x480 HUD. Colour index 0 in the HUD buffer is treated as see-through.
 //_______________________________________________________________
 void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between) {
@@ -1266,6 +1300,10 @@ void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between
     float left = 0.0f, width = 0.0f;
     int side = 0;
     hud = Wide_Hud(hud, side, left, width);
+    for (UINT y = 0; y < wide_height; y++)
+        memcpy(to_buff + (int)y * to_pitch, scene + y * wide_width, wide_width);
+    if (const HUD_GLASS* glass = Hud_Get_Glass())
+        Wide_Compose_Glass(*glass, to_buff, to_pitch);
     if (side) {
         const int units = GUI_WIDTH + 2 * side;
         static std::vector<int> columns;
@@ -1273,7 +1311,6 @@ void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between
         for (UINT x = 0; x < wide_width; x++)
             columns[x] = max(0, min((int)((x - left) * units / width), units - 1));
         for (UINT y = 0; y < wide_height; y++, to_buff += to_pitch) {
-            memcpy(to_buff, scene + y * wide_width, wide_width);
             const BYTE* row = hud + (y * GUI_HEIGHT / wide_height) * units;
             for (UINT x = 0; x < wide_width; x++)
                 if (row[columns[x]])
@@ -1283,8 +1320,6 @@ void Wide_Compose(const BYTE* hud, BYTE* to_buff, LONG to_pitch, bool in_between
     }
 
     for (UINT y = 0; y < wide_height; y++) {
-        memcpy(to_buff, scene + y * wide_width, wide_width);
-
         const BYTE* hud_row = hud + (y * GUI_HEIGHT / wide_height) * GUI_WIDTH;
         BYTE* to_hud = to_buff + hud_left;
         for (UINT x = 0; x < hud_width; x++) {

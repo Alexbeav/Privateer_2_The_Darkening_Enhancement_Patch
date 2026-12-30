@@ -29,6 +29,8 @@ struct PART {
     bool is_hidden;
     std::vector<BYTE> pixels;           // of the last update, colour 0 is see-through
     int left, top, right, bottom;       // the part of "pixels" in use, right and bottom not included
+    std::vector<WORD> glass;            // what shows the view behind it, see HUD_GLASS
+    bool has_glass;
 };
 
 static PART parts[HUD_PARTS]{
@@ -51,6 +53,10 @@ static std::vector<BYTE> before;
 static std::vector<BYTE> wide_picture;
 static bool uses_sides = false;
 static int shown = 0;                   // pictures since the last update
+static HUD_GLASS glass;                 // of all parts, where they are shown
+static std::vector<WORD> glass_pixels;
+static bool has_glass = false;
+static int glass_shown = 0;
 static HUD_LAYOUT layout = HUD_ORIGINAL;
 static bool is_read = false;
 static bool has_one_weapons_panel = false;
@@ -195,6 +201,16 @@ static void __cdecl Hud_Cut(int next) {
 
 
 //____________________________________________________________
+static void Glass_Clear() {
+    if (has_glass)
+        std::fill(glass_pixels.begin(), glass_pixels.end(), (WORD)0);
+    has_glass = false;
+    glass_shown = 0;
+    glass.mixes.resize(1);
+}
+
+
+//____________________________________________________________
 static void __cdecl Hud_Begin() {
     Read_Layout();
     is_noting = picture && is_sharp && Wide_3D_Is_Working();
@@ -203,7 +219,8 @@ static void __cdecl Hud_Begin() {
     items.clear();
     if (!is_noting)
         frame.items.clear();    // the game's own is in the picture, so none goes over it
-    is_taking = picture && (is_changed || is_noting);
+    is_taking = picture != nullptr;
+    Glass_Clear();
     current_part = -1;
     if (!is_taking)
         return;
@@ -214,6 +231,9 @@ static void __cdecl Hud_Begin() {
         part.left = HUD_WIDTH;
         part.top = HUD_HEIGHT;
         part.right = part.bottom = 0;
+        if (part.has_glass)
+            std::fill(part.glass.begin(), part.glass.end(), (WORD)0);
+        part.has_glass = false;
     }
 }
 
@@ -358,11 +378,10 @@ static void Fill_Frame(const BYTE* space) {
 }
 
 
-// One of the pictures of the display, drawn by the game itself.
+// A picture drawn by the game itself.
 //____________________________________________________________
-static bool Get_Shape(int number, HUD_PIXELS& to) {
+static bool Get_Shape_From(const BYTE* shapes, int number, HUD_PIXELS& to) {
 
-    const BYTE* shapes = *(const BYTE**)HUD_SHAPES;
     if (!shapes || number < 0 || number >= Read<int>(shapes, 4))
         return false;
     const BYTE* shape = shapes + Read<int>(shapes, 8 + number * 8);
@@ -382,6 +401,13 @@ static bool Get_Shape(int number, HUD_PIXELS& to) {
     ((int(__cdecl*)(void*, const void*, int, int, int))0x41305A)(&rect, shapes, number, -to.left, -to.top);
     *keeps_list = was;
     return true;
+}
+
+
+// One of the pictures of the display.
+//____________________________________________________________
+static bool Get_Shape(int number, HUD_PIXELS& to) {
+    return Get_Shape_From(*(const BYTE**)HUD_SHAPES, number, to);
 }
 
 
@@ -412,6 +438,135 @@ void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit) {
 }
 
 
+// The game draws the reticle and the grid of the radar by mixing them with what is behind, with a table for each of their colours.
+// The view is not in its picture, so what it would do is kept instead. One mix over another makes a third.
+//____________________________________________________________
+class Mixer {
+    const BYTE* const table;
+    std::map<int, WORD> known;
+public:
+    explicit Mixer(const BYTE* table) : table(table) {}
+    // "under" is a mix already there, or 0.
+    WORD Get(BYTE colour, WORD under) {
+        WORD& mix = known[under << 8 | colour];
+        if (!mix && glass.mixes.size() < 0xFFFF) {
+            std::array<BYTE, 256> to;
+            for (int i = 0; i < 256; i++)
+                to[i] = table[colour * 256 + (under ? glass.mixes[under][i] : i)];
+            mix = (WORD)glass.mixes.size();
+            glass.mixes.push_back(to);
+        }
+        return mix;
+    }
+};
+
+
+// In place of the game's drawing. FALSE: the game has to draw it.
+//____________________________________________________________
+static BOOL __cdecl Draw_Glass(const BYTE* shapes, int number, int x, int y) {
+
+    if (!is_taking || is_noting || current_part < 0)
+        return FALSE;
+    HUD_PIXELS shape;
+    if (!Get_Shape_From(shapes, number, shape))
+        return FALSE;
+    PART& part = parts[current_part];
+    part.glass.resize(HUD_WIDTH * HUD_HEIGHT);
+    part.has_glass = true;
+    const BYTE* const table = (const BYTE*)0x4A5C90;
+    Mixer mixer(table);
+    x += shape.left;
+    y += shape.top;
+    for (int v = max(0, -y); v < min(shape.height, HUD_HEIGHT - y); v++)
+        for (int u = max(0, -x); u < min(shape.width, HUD_WIDTH - x); u++) {
+            const BYTE colour = shape.pixels[v * shape.width + u];
+            if (!colour)
+                continue;
+            const int at = (v + y) * HUD_WIDTH + u + x;
+            if (picture[at])
+                picture[at] = table[colour * 256 + picture[at]];
+            else
+                part.glass[at] = mixer.Get(colour, part.glass[at]);
+        }
+    return TRUE;
+}
+
+
+// Puts it where the part is shown, over what is already there.
+//____________________________________________________________
+static void Glass_Place(const PART& part, int move_x, int move_y) {
+
+    const int side = side_units, width = HUD_WIDTH + 2 * side;
+    std::map<int, WORD> joined;
+    for (int y = max(0, -move_y); y < min(HUD_HEIGHT, HUD_HEIGHT - move_y); y++)
+        for (int x = max(0, -side - move_x); x < min(HUD_WIDTH, HUD_WIDTH + side - move_x); x++) {
+            const WORD mix = part.glass[y * HUD_WIDTH + x];
+            if (!mix)
+                continue;
+            const int to_x = x + move_x, to_y = y + move_y;
+            const bool is_inside = to_x >= 0 && to_x < HUD_WIDTH;
+            BYTE& solid = is_inside ? picture[to_y * HUD_WIDTH + to_x] : wide_picture[to_y * width + to_x + side];
+            if (solid) {
+                solid = glass.mixes[mix][solid];
+                continue;
+            }
+            WORD& to = glass_pixels[to_y * width + to_x + side];
+            if (to) {
+                WORD& both = joined[to << 16 | mix];
+                if (!both && glass.mixes.size() < 0xFFFF) {
+                    std::array<BYTE, 256> colours;
+                    for (int i = 0; i < 256; i++)
+                        colours[i] = glass.mixes[mix][glass.mixes[to][i]];
+                    both = (WORD)glass.mixes.size();
+                    glass.mixes.push_back(colours);
+                }
+                to = both;
+            }
+            else
+                to = mix;
+            has_glass = true;
+        }
+}
+
+
+//____________________________________________________________
+const HUD_GLASS* Hud_Get_Glass() {
+    // As with the sides, a screen which stops the flight has none.
+    if (!has_glass || ++glass_shown > MOST_SHOWN)
+        return nullptr;
+    glass.pixels = glass_pixels.data();
+    glass.side = side_units;
+    return &glass;
+}
+
+
+// A mix is close to a colour added to a part of what is behind. This finds both, as the best fit over the palette.
+//____________________________________________________________
+void Hud_Glass_Colours(const HUD_GLASS& from, const BYTE* palette, std::vector<DWORD>& colours) {
+
+    float behind[3]{}, spread = 0;
+    for (int i = 0; i < 768; i++)
+        behind[i % 3] += palette[i] / 256.0f;
+    for (int i = 0; i < 768; i++)
+        spread += (palette[i] - behind[i % 3]) * (palette[i] - behind[i % 3]);
+    colours.assign(from.mixes.size(), 0xFF000000);
+    for (size_t n = 1; n < from.mixes.size(); n++) {
+        float mixed[3]{}, together = 0;
+        for (int i = 0; i < 256; i++)
+            for (int c = 0; c < 3; c++) {
+                const float to = palette[from.mixes[n][i] * 3 + c];
+                mixed[c] += to / 256;
+                together += (palette[i * 3 + c] - behind[c]) * to;
+            }
+        const float stays = spread > 0 ? max(0.0f, min(together / spread, 1.0f)) : 0;
+        DWORD colour = (DWORD)(stays * 255 + 0.5f) << 24;
+        for (int c = 0; c < 3; c++)
+            colour |= (DWORD)max(0.0f, min(mixed[c] - stays * behind[c] + 0.5f, 255.0f)) << (c * 8);
+        colours[n] = colour;
+    }
+}
+
+
 //____________________________________________________________
 static void __cdecl Hud_End() {
 
@@ -429,9 +584,13 @@ static void __cdecl Hud_End() {
     const int side = side_units;
     const int width = HUD_WIDTH + 2 * side_units;
     for (const PART& part : parts) {
-        if (part.is_hidden || part.right <= part.left)
+        if (part.is_hidden)
             continue;
         const int move_x = part.x + part.side * side_units, move_y = part.y;
+        if (part.has_glass)
+            Glass_Place(part, move_x, move_y);
+        if (part.right <= part.left)
+            continue;
         for (int y = max(part.top, -move_y); y < min(part.bottom, HUD_HEIGHT - move_y); y++) {
             const BYTE* from = part.pixels.data() + y * HUD_WIDTH;
             BYTE* to = picture + (y + move_y) * HUD_WIDTH;
@@ -458,6 +617,7 @@ void Hud_New_Update() {
         std::fill(wide_picture.begin(), wide_picture.end(), (BYTE)0);
     uses_sides = false;
     shown = 0;
+    Glass_Clear();
     frame.ship = 0;
     frame.items.clear();
 }
@@ -472,6 +632,8 @@ void Hud_Set_Picture(BYTE* pixels, int side) {
     if (!pixels)
         HudDraw_Release_Target();
     wide_picture.assign((HUD_WIDTH + 2 * side_units) * HUD_HEIGHT, 0);
+    glass_pixels.assign((HUD_WIDTH + 2 * side_units) * HUD_HEIGHT, 0);
+    has_glass = false;
     uses_sides = false;
 }
 
@@ -503,9 +665,22 @@ static void __cdecl Note_Text(int x, int y, const BYTE* font, const char* text, 
 
 
 //____________________________________________________________
-static void __cdecl Note_Shape(int number, int x, int y) {
-    if (is_noting && current_part >= 0)
-        items.push_back({ HUD_PICTURE, (HUD_PART)current_part, x, y, number });
+static void __cdecl Note_Shape(const BYTE* shapes, int number, int x, int y) {
+    if (!is_noting || current_part < 0)
+        return;
+    HUD_ITEM item{ HUD_PICTURE, (HUD_PART)current_part, x, y, number };
+    if (shapes != *(const BYTE**)HUD_SHAPES) {
+        // The face of a pilot. The game may let go of it before it is shown.
+        HUD_PIXELS photo;
+        is_noting = false;              // the game's drawing comes here again
+        const bool is_there = Get_Shape_From(shapes, number, photo);
+        is_noting = true;
+        if (!is_there)
+            return;
+        item.kind = HUD_PHOTO;
+        item.photo = std::make_shared<const HUD_PIXELS>(std::move(photo));
+    }
+    items.push_back(item);
 }
 
 
@@ -520,7 +695,7 @@ static void* p_draw_hud = (void*)0x454B5C;
 static void* p_draw_voice = (void*)0x43CA69;
 static void* p_draw_shape = (void*)0x41305A;
 static void* p_draw_text = (void*)0x4184EC;
-static void* p_draw_turned = (void*)0x4144E0;
+static void* p_draw_mixed = (void*)0x4144E0;
 static void* p_draw_line = (void*)0x4661A0;
 static void* p_draw_panel = (void*)0x457C44;
 static void* p_draw_radar = (void*)0x457EA0;
@@ -537,7 +712,7 @@ static void __declspec(naked) name(void) { \
 }
 
 HUD_CUT(cut_message, HUD_MESSAGE, p_draw_text)
-HUD_CUT(cut_reticle, HUD_RETICLE, p_draw_turned)
+HUD_CUT(cut_reticle, HUD_RETICLE, p_draw_mixed)
 HUD_CUT(cut_warning, HUD_WARNING, p_draw_shape)
 HUD_CUT(cut_lights, HUD_LIGHTS, p_draw_shape)
 HUD_CUT(cut_speed, HUD_SPEED, p_draw_shape)
@@ -611,8 +786,9 @@ static void __declspec(naked) name(void) { \
     __asm { push dword ptr ss:[esp + 0x34] } \
     __asm { push dword ptr ss:[esp + 0x34] } \
     __asm { push dword ptr ss:[esp + 0x34] } \
+    __asm { push dword ptr ss:[esp + 0x34] } \
     __asm { call Note_Shape } \
-    __asm { add esp, 0xC } \
+    __asm { add esp, 0x10 } \
     __asm { popad } \
     __asm { push ebp } \
     __asm { mov ebp, esp } \
@@ -621,8 +797,30 @@ static void __declspec(naked) name(void) { \
 }
 
 NOTE_SHAPE(draw_shape_hook, 0x413060, -0x50)
-NOTE_SHAPE(draw_turned_hook, 0x4144E6, -0x50)
+NOTE_SHAPE(draw_mixed_noted, 0x4144E6, -0x50)
 NOTE_SHAPE(draw_sized_hook, 0x414AA1, -0xF0)
+
+
+// The same for pictures which are mixed with what is behind them.
+//____________________________________________________
+static void __declspec(naked) draw_mixed_hook(void) {
+    __asm {
+        pushad
+        push dword ptr ss:[esp + 0x34]
+        push dword ptr ss:[esp + 0x34]
+        push dword ptr ss:[esp + 0x34]
+        push dword ptr ss:[esp + 0x34]
+        call Draw_Glass
+        add esp, 0x10
+        test eax, eax
+        popad
+        jz draw_it
+        xor eax, eax
+        ret
+        draw_it:
+        jmp draw_mixed_noted
+    }
+}
 
 
 // The frame of the guns' heat. The bars drawn right after it, of the burner and the jump, belong to the top.
@@ -709,7 +907,7 @@ void Modifications_Hud() {
 
     Replace_Call(0x454C32, p_draw_text, &cut_message);
     Replace_Call(0x454C74, p_draw_text, &cut_message);
-    Replace_Call(0x454CD5, p_draw_turned, &cut_reticle);
+    Replace_Call(0x454CD5, p_draw_mixed, &cut_reticle);
     Replace_Call(0x454F22, p_draw_shape, &cut_warning);
     Replace_Call(0x454FD1, p_draw_shape, &cut_lights);
     Replace_Call(0x454FF3, p_draw_shape, &cut_speed);
@@ -734,7 +932,7 @@ void Modifications_Hud() {
     MemWrite8(0x41305A, 0x55, 0xE9);
     FuncWrite32(0x41305B, 0xC483EC8B, (DWORD)&draw_shape_hook);
     MemWrite8(0x4144E0, 0x55, 0xE9);
-    FuncWrite32(0x4144E1, 0xC483EC8B, (DWORD)&draw_turned_hook);
+    FuncWrite32(0x4144E1, 0xC483EC8B, (DWORD)&draw_mixed_hook);
     MemWrite8(0x414A98, 0x55, 0xE9);
     FuncWrite32(0x414A99, 0xC481EC8B, (DWORD)&draw_sized_hook);
 }

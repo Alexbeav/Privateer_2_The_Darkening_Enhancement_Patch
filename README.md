@@ -1,4 +1,6 @@
 # Privateer 2: The Darkening Enhancement Patch
+Version 1.1.2 (build 68) shows pilots in the comms panel of the Remastered HUD again. The crosshair and radar grid of the original HUD blend with the view again.
+
 Version 1.1.1 (build 67) fixes a crash when landing with the afterburner lit and **Engine glow and trails** on.
 
 Version 1.1 (build 66) restores the gun-range ring and threat bars in forward flight. Each has a switch under **Gameplay → Combat**. The optional scripted Strafing and Patrol Cockpit packs demonstrate the [mod scripting API](MODS.md#mod-scripting-api-1).

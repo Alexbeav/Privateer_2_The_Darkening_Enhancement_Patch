@@ -1,5 +1,7 @@
 #pragma once
+#include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,8 +15,14 @@ enum HUD_PART {
     HUD_DAMAGE, HUD_SHIELD, HUD_RADAR, HUD_ARROW, HUD_TARGET_SHIELD, HUD_TARGET, HUD_VOICE, HUD_PARTS
 };
 
-// One thing the game draws in its flight display.
-enum HUD_ITEM_KIND { HUD_TEXT, HUD_PICTURE, HUD_LINE };
+// One of the game's pictures, colour 0 is see-through.
+struct HUD_PIXELS {
+    int left, top, width, height;       // where it goes from the place it is drawn at
+    std::vector<BYTE> pixels;
+};
+
+// One thing the game draws in its flight display. A photo is a picture from a file of its own, such as the face of a pilot.
+enum HUD_ITEM_KIND { HUD_TEXT, HUD_PICTURE, HUD_LINE, HUD_PHOTO };
 struct HUD_ITEM {
     HUD_ITEM_KIND kind;
     HUD_PART part;
@@ -24,6 +32,7 @@ struct HUD_ITEM {
     int height;                         // where a line ends, or 0 left 1 centre 2 right for a text
     BYTE colour;                        // of a text or line, in the game's palette
     std::string text;
+    std::shared_ptr<const HUD_PIXELS> photo;
 };
 
 enum HUD_LAYOUT { HUD_ORIGINAL, HUD_EDGES, HUD_OWN };
@@ -46,3 +55,14 @@ void Hud_Set_Mod(const std::map<std::string, std::string>* settings, const std::
 void Hud_Draw_Sharp(ID3D11Texture2D* target, float left, float unit);
 // The picture to show, 640 + 2 * side units wide. "side" becomes 0 when nothing is outside the game's picture.
 const BYTE* Hud_Get_Picture(const BYTE* pixels, int& side);
+
+// The parts of the game's own display which show what is behind them, 640 + 2 * side pixels wide and 480 high.
+struct HUD_GLASS {
+    const WORD* pixels;                 // which mix, 0 is nothing
+    int side;
+    std::vector<std::array<BYTE, 256>> mixes;   // the colour to show for each colour behind
+};
+// To go under the picture, or nullptr when there is none. Call it once for each picture shown.
+const HUD_GLASS* Hud_Get_Glass();
+// The same for a view in full colour: red, green and blue to add, and in the highest byte how much of the view stays.
+void Hud_Glass_Colours(const HUD_GLASS& glass, const BYTE* palette, std::vector<DWORD>& colours);

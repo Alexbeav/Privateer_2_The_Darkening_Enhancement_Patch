@@ -51,7 +51,7 @@ namespace P2Launcher
             var assembly = typeof(MainWindow).Assembly;
             var fileVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                 ?? assembly.GetName().Version.ToString();
-            VersionText.Text = fileVersion == "0.5.1.67" ? "v1.1.1" : "v" + fileVersion;
+            VersionText.Text = fileVersion == "0.5.1.68" ? "v1.1.2" : "v" + fileVersion;
             VersionText.ToolTip = fileVersion;
             for (int i = 0; i < pages.Length; ++i)
             {
