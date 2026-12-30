@@ -1,0 +1,118 @@
+# Every push to dev builds the release files and keeps them with the run.
+# A tag p2_dark_en_v<version> also publishes them. The version has to match p2_dark_en/version.h,
+# and .github/release-notes/<version>.md has to exist.
+name: Build and release
+
+on:
+  push:
+    branches: [dev]
+    tags: ['p2_dark_en_v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VLC_SHA256: 77b2a79c4baf0dcc7c453f74f29fbdb55d42c790d277b5f9e0dbed0f3abc0131
+  LIBVLCPP: 99541a172deb58278646560f94aeea0706e0294a
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: src
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: src
+
+      - uses: actions/checkout@v7
+        with:
+          repository: videolan/libvlcpp
+          ref: ${{ env.LIBVLCPP }}
+          path: libvlcpp
+
+      - name: Check the version
+        id: version
+        run: |
+          $h = Get-Content -Raw p2_dark_en/version.h
+          $version = ('MAJOR', 'MINOR', 'REVISION', 'BUILD' | ForEach-Object { [regex]::Match($h, "(?m)^#define VERSION_$_ (\d+)").Groups[1].Value }) -join '.'
+          if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "No version in version.h: $version" }
+          foreach ($project in 'launcher/P2Launcher.csproj', 'installer/Privateer2Setup.csproj') {
+            if ((Get-Content -Raw $project) -notmatch "<Version>$([regex]::Escape($version))</Version>") { throw "$project is not at $version" }
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -ne "p2_dark_en_v$version") { throw "Tag $env:GITHUB_REF_NAME, but the source is $version" }
+            if (-not (Test-Path ".github/release-notes/$version.md")) { throw "No release notes for $version" }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Get the VLC SDK and C++/WinRT
+        run: |
+          $vlc = "$env:RUNNER_TEMP\vlc.7z"
+          Invoke-WebRequest https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/vlc-3.0.21-win32.7z -OutFile $vlc -MaximumRetryCount 3 -RetryIntervalSec 10
+          if ((Get-FileHash $vlc).Hash -ne $env:VLC_SHA256) { throw 'The VLC archive is not the expected one.' }
+          7z x $vlc -o.. vlc-3.0.21/sdk -y | Out-Null
+          if ($LASTEXITCODE) { throw 'The VLC archive cannot be unpacked.' }
+          nuget install p2_dark_en/packages.config -OutputDirectory packages -Source https://api.nuget.org/v3/index.json -NonInteractive
+          if ($LASTEXITCODE) { throw 'The packages cannot be restored.' }
+
+      - name: Build the patch
+        run: ./make_release.ps1 -Out ..\release
+
+      - name: Build the installer and collect the files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $files = New-Item -ItemType Directory ..\files
+          Copy-Item "..\release\p2_dark_en_fork_$env:VERSION.zip" $files
+          git archive --format=zip -o "$files\source-$env:VERSION.zip" HEAD
+          if ($LASTEXITCODE) { throw 'git archive failed.' }
+          ./installer/Build.ps1 -PatchZip "$files\p2_dark_en_fork_$env:VERSION.zip" -Out $files -Pin
+
+          # The installer's source, with the digest of this release in it.
+          $setup = New-Item -ItemType Directory ..\setup-source
+          New-Item -ItemType Directory "$setup\installer", "$setup\launcher" | Out-Null
+          Copy-Item LICENSE $setup
+          git ls-files installer | ForEach-Object { Copy-Item $_ "$setup\installer" }
+          'app.manifest', 'Eclipse.cs', 'Game.cs', 'Saves.cs', 'Storefront.cs' | ForEach-Object { Copy-Item "launcher\$_" "$setup\launcher" }
+          Compress-Archive "$setup\*" "$files\setup-source-$env:VERSION.zip"
+
+          $names = "p2_dark_en_fork_$env:VERSION.zip", "source-$env:VERSION.zip", "setup-source-$env:VERSION.zip", "Privateer2-Setup-$env:VERSION.exe"
+          $sums = $names | ForEach-Object { "$((Get-FileHash "$files\$_").Hash.ToLowerInvariant())  $_`n" }
+          [IO.File]::WriteAllText("$files\SHA256SUMS.txt", -join $sums)
+          $sums
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: files
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: files
+
+      - name: Publish
+        run: |
+          (cd files && sha256sum -c SHA256SUMS.txt)
+          notes=".github/release-notes/$VERSION.md"
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --latest --title "$(sed -n '1s/^# //p' "$notes")" --notes "$(sed 1d "$notes")"

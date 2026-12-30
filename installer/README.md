@@ -1,6 +1,6 @@
-# Windows installer for build 66
+# Windows installer for build 67
 
-Run `Privateer2-Setup-0.5.1.66.exe` from outside the game. It needs a complete supported English Windows installation of Privateer 2, 30th Anniversary Edition. The download contains the launcher and patch. The game, movies, media runtimes and optional mods are separate.
+Run `Privateer2-Setup-0.5.1.67.exe` from outside the game. It needs a complete supported English Windows installation of Privateer 2, 30th Anniversary Edition. The download contains the launcher and patch. The game, movies, media runtimes and optional mods are separate.
 
 ## Install
 
@@ -8,7 +8,7 @@ Close the game and launcher. Back up your saves, controls and settings independe
 
 Choose one of these modes.
 
-- **Separate copy** is the default. Choose a new or empty local folder. Check the source, destination and estimated disk space. Choose **Review installation**, then **Install build 66**. Run `P2Launcher.exe` from that folder. The copy includes movies, the ten local slots and local settings and controller profiles when present. Roaming profiles, mods, logs and previous backup histories stay behind. The original installation stays unchanged. If setup is interrupted, keep both folders until you have checked what happened.
+- **Separate copy** is the default. Choose a new or empty local folder. Check the source, destination and estimated disk space. Choose **Review installation**, then **Install build 67**. Run `P2Launcher.exe` from that folder. The copy includes movies, the ten local slots and local settings and controller profiles when present. Roaming profiles, mods, logs and previous backup histories stay behind. The original installation stays unchanged. If setup is interrupted, keep both folders until you have checked what happened.
 - **Integrate with Steam** or **Integrate with GOG Galaxy** patches the selected store installation in place. Setup only offers this when the folder matches store registration. Check the warning, path and required space. Choose **Review installation**, then confirm the named store. Setup backs up the replaced files and settings. Existing save and settings locations still apply. Store updates or file verification can replace the patch. Cloud sync may change saves independently.
 
 ## Play
@@ -27,13 +27,13 @@ Setup runs as the current user without changing registry keys or PowerShell poli
 
 ## Build
 
-The patch ZIP comes from commit `337422c31cfbf1bc17365b80ba03bd142343f545`. The installer shares the launcher's store discovery, eclipse drawing, manifest, save validation and settings helpers. `Windows-files.txt` records SHA-256 values for the 33 common game data files, paths of the 22 VLC plug-ins and byte lengths for the MP4 files, compared across the tested Steam and GOG Windows installations. It contains no game assets. The installer uses the same MIT licence as this fork.
+The release workflow builds the patch ZIP and this installer from the same tagged commit. `INSTALL.txt` in the ZIP names it. The installer shares the launcher's store discovery, eclipse drawing, manifest, save validation and settings helpers. `Windows-files.txt` records SHA-256 values for the 33 common game data files, paths of the 22 VLC plug-ins and byte lengths for the MP4 files, compared across the tested Steam and GOG Windows installations. It contains no game assets. The installer uses the same MIT licence as this fork.
 
 Use a Windows machine with the .NET SDK, .NET Framework 4.8 targeting pack and Windows PowerShell 5.1. From this directory, supply an absolute path to the release archive. For example, with the ZIP in Downloads, run the following in PowerShell.
 
 ```powershell
-$archive = Join-Path $HOME 'Downloads\p2_dark_en_fork_0.5.1.66.zip'
-& '.\Build.ps1' -PatchZip $archive -Out '.\bin\candidate'
+$archive = Join-Path $HOME 'Downloads\p2_dark_en_fork_0.5.1.67.zip'
+& '.\Build.ps1' -PatchZip $archive -Out '.\bin\candidate' -Pin
 ```
 
-The version and ZIP digest are pinned in Privateer2Setup.csproj and Package.cs. Future releases need new pins. Run the standalone setup tests against a supported game source and a fresh destination. The embedded Setup.ps1 performs the final compatibility, locking, backup, file verification and rollback checks in the selected destination.
+The version is in Privateer2Setup.csproj. The ZIP digest in Package.cs is all zeros in the repository, and `-Pin` writes the digest of the given ZIP there. The published setup source holds the digest of its release, so it needs no `-Pin`. Run the standalone setup tests against a supported game source and a fresh destination. The embedded Setup.ps1 performs the final compatibility, locking, backup, file verification and rollback checks in the selected destination.

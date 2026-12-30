@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$PatchZip,
-    [Parameter(Mandatory=$true)][string]$Out
+    [Parameter(Mandatory=$true)][string]$Out,
+    [switch]$Pin
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -9,6 +10,12 @@ $archive = (Resolve-Path -LiteralPath $PatchZip).ProviderPath
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $project = Join-Path $PSScriptRoot 'Privateer2Setup.csproj'
 $version = ([xml][IO.File]::ReadAllText($project)).Project.PropertyGroup.Version
+if ($Pin) {
+    $package = Join-Path $PSScriptRoot 'Package.cs'
+    $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    $text = [IO.File]::ReadAllText($package)
+    [IO.File]::WriteAllText($package, [regex]::Replace($text, '(?<=const string Expected = ")[0-9a-f]{64}(?=")', $digest))
+}
 $expected = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Package.cs')), 'const string Expected = "([0-9a-f]{64})"').Groups[1].Value
 if (!$expected -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'The patch ZIP does not match the pinned release.'
