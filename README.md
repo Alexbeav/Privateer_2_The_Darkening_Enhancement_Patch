@@ -1,4 +1,6 @@
 # Privateer 2: The Darkening Enhancement Patch
+Version 1.1.1 (build 67) fixes a crash when landing with the afterburner lit and **Engine glow and trails** on.
+
 Version 1.1 (build 66) restores the gun-range ring and threat bars in forward flight. Each has a switch under **Gameplay → Combat**. The optional scripted Strafing and Patrol Cockpit packs demonstrate the [mod scripting API](MODS.md#mod-scripting-api-1).
 
 Setup offers a separate enhanced copy by default. For a registered Steam or GOG Windows installation, setup also offers to update that installation in place. Back up your saves first. Choose the Windows version when the store asks. The launcher also offers direct play. The client controls playtime and overlay availability. Store repairs or updates may replace patched files.

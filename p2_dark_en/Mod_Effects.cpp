@@ -83,6 +83,7 @@ static void* p_add_effect = (void*)0x4401C4;
 static void* p_fire_shot = (void*)0x44CBB8;
 static void* p_shot_fired = (void*)0x46A280;
 static void* p_move_ship = (void*)0x452E20;
+static void* p_free_effects = (void*)0x43EC80;
 static void* p_after_model = (void*)0x44BEE6;
 
 static bool damage_on = true;
@@ -1944,6 +1945,22 @@ static void __declspec(naked) shot_fired_hook(void) {
 }
 
 
+// The game frees the actors of all effects when it leaves space, and only then removes the ships, which looks at the effects once
+// more. It knows a freed one by its type, 1, and its missing model. A flame hidden by its type would be taken out of its list
+// a second time, which ends the game. So the flames are shown again before they are freed.
+//____________________________________________________________
+static void __declspec(naked) free_effects_hook(void) {
+    __asm {
+        pushad
+        push 1
+        call Show_Old_Flames
+        add esp, 0x4
+        popad
+        jmp p_free_effects
+    }
+}
+
+
 //____________________________________________________________
 void Modifications_Effects() {
 
@@ -1972,6 +1989,7 @@ void Modifications_Effects() {
         MemWrite32(0x438CDD, 0x44800000, 0x45A00000);
 #endif
 
+    FuncReplace32(0x43A688, 0x45F4, (DWORD)&free_effects_hook);
     FuncReplace32(0x44BED8, 0xFFFC717E, (DWORD)&draw_explosion_hook);
     MemWrite8(0x44BEDF, 0x8B, 0xE9);
     FuncWrite32(0x44BEE0, 0x548B5C46, (DWORD)&after_model_hook);
