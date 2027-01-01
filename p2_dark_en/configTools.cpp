@@ -74,6 +74,7 @@ static BOOL Build_Config() {
     config_stream << "NO_CD_UNRESTRICTED_MISSIONS=" << CONFIG_MAIN_NO_CD_UNRESTRICTED_MISSIONS << endl;
 
     config_stream << "SHORT_STORY_WAITS=" << CONFIG_MAIN_SHORT_STORY_WAITS << endl;
+    config_stream << "NO_SIDE_MISSION_WAITS=" << CONFIG_MAIN_NO_SIDE_MISSION_WAITS << endl;
 
     config_stream << "KEEP_SAVES=" << CONFIG_MAIN_KEEP_SAVES << endl;
 
@@ -238,6 +239,8 @@ static BOOL Update_Config() {
  
     val = ConfigReadInt(L"MAIN", L"SHORT_STORY_WAITS", CONFIG_MAIN_SHORT_STORY_WAITS);
     ConfigWriteInt(L"MAIN", L"SHORT_STORY_WAITS", val);
+    val = ConfigReadInt(L"MAIN", L"NO_SIDE_MISSION_WAITS", CONFIG_MAIN_NO_SIDE_MISSION_WAITS);
+    ConfigWriteInt(L"MAIN", L"NO_SIDE_MISSION_WAITS", val);
 
     val = ConfigReadInt(L"MAIN", L"KEEP_SAVES", CONFIG_MAIN_KEEP_SAVES);
     ConfigWriteInt(L"MAIN", L"KEEP_SAVES", val);
@@ -760,8 +763,8 @@ static bool Get_Recovery_Value(const wchar_t* section, const wchar_t* key, UINT&
         value = 0;
         return true;
     }
-    // Side missions follow the story, as in the original.
-    if (!_wcsicmp(section, L"MAIN") && !_wcsicmp(key, L"NO_CD_UNRESTRICTED_MISSIONS")) {
+    // Side missions follow the story, and come as far apart as in the original.
+    if (!_wcsicmp(section, L"MAIN") && (!_wcsicmp(key, L"NO_CD_UNRESTRICTED_MISSIONS") || !_wcsicmp(key, L"NO_SIDE_MISSION_WAITS"))) {
         value = 0;
         return true;
     }

@@ -57,6 +57,7 @@ static void Initialize() {
     Modifications_Enemies();
     Modifications_Route();
     Modifications_Saves();
+    Modifications_Side_Missions();
     Modifications_Movies();
     if (!Patch_End()) {
         std::wstring text = L"This DARK.EXE is not a version the enhancement patch knows, so the game was not started. Nothing was changed.\n\n"

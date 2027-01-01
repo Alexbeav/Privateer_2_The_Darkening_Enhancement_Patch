@@ -51,7 +51,7 @@ namespace P2Launcher
             var assembly = typeof(MainWindow).Assembly;
             var fileVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                 ?? assembly.GetName().Version.ToString();
-            VersionText.Text = fileVersion == "0.5.1.68" ? "v1.1.2" : "v" + fileVersion;
+            VersionText.Text = fileVersion == "0.5.1.69" ? "v1.1.3" : "v" + fileVersion;
             VersionText.ToolTip = fileVersion;
             for (int i = 0; i < pages.Length; ++i)
             {
@@ -510,7 +510,7 @@ namespace P2Launcher
             var list = new List<(bool, string, string, string)>
             {
                 (false, "SPACE", "AIM_ASSIST", "0"), (false, "SPACE", "HOSTILITY", "0"), (false, "SPACE", "WEALTH_RAISES_ENEMIES", "1"), (false, "MAIN", "SHORT_STORY_WAITS", "0"),
-                (false, "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", "0"),
+                (false, "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", "0"), (false, "MAIN", "NO_SIDE_MISSION_WAITS", "0"),
                 // The game of 1996 banks into turns, and keeps full speed after the afterburner.
                 (true, "SPACE", "ALT_FLIGHT_MODE", "1"), (true, "SPACE", "MAX_SPEED_AFTER_AFTERBURNER_JUMPING", on == "0" ? "1" : "0")
             };
@@ -565,6 +565,7 @@ namespace P2Launcher
             Switch("See bases and ships from further away", "Five times as far as in 1996.", "SPACE", "FAR_OBJECTS", true);
             Switch("Short story waits", "The next part of the story comes after one minute, instead of a long wait.", "MAIN", "SHORT_STORY_WAITS", false);
             Switch("Side missions from the whole game", "Random missions are not held back by how far the story is.", "MAIN", "NO_CD_UNRESTRICTED_MISSIONS", false);
+            Switch("No wait between side missions", "The next one comes at your first landing after you finish the last, instead of an hour of play later.", "MAIN", "NO_SIDE_MISSION_WAITS", false);
             Switch("Bank when turning", "The ship rolls into a turn. Off steers and rolls separately.", "SPACE", "ALT_FLIGHT_MODE", true, true);
             Switch("Full speed after the afterburner", "As in the original. Off returns to the speed you had set.", "SPACE", "MAX_SPEED_AFTER_AFTERBURNER_JUMPING", false, true);
         }

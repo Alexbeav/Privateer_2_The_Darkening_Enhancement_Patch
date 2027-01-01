@@ -1,4 +1,6 @@
 # Privateer 2: The Darkening Enhancement Patch
+Version 1.1.3 (build 69) adds **No wait between side missions** to the launcher's Gameplay page.
+
 Version 1.1.2 (build 68) shows pilots in the comms panel of the Remastered HUD again. The crosshair and radar grid of the original HUD blend with the view again.
 
 Version 1.1.1 (build 67) fixes a crash when landing with the afterburner lit and **Engine glow and trails** on.
@@ -46,6 +48,10 @@ These are on by default and each has its own setting in the "[SPACE]" section, 0
 - "FAR_OBJECTS": things are drawn up to 5120 units away instead of 1024.
 - "SOFT_DEAD_ZONE": joystick movement starts from zero at the edge of the dead zone, which is half as wide for the same setting.
 - "GUN_RANGE_MARK", "THREAT_MARK", "DAMAGE_EFFECTS": extra marks and effects. "FLIGHT_LOG": notes ships near you in "p2_flight.log".
+
+These are in the "[MAIN]" section and off by default, 1 for on:
+- "SHORT_STORY_WAITS": waits between steps of the main story take one minute.
+- "NO_SIDE_MISSION_WAITS": the next side mission is offered at the first landing after you finish the last, instead of an hour of play after the last offer. The first offer of a new game keeps its 40 minutes. Aunt Maria and Nelson Ramirez wait in a bar without a message. While one of them waits, the next offer keeps the original hour.
 
 
 ## Acknowledgements:

@@ -49,6 +49,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define  CONFIG_MAIN_NO_CD							1
 #define  CONFIG_MAIN_NO_CD_UNRESTRICTED_MISSIONS	0
 #define  CONFIG_MAIN_SHORT_STORY_WAITS				0
+#define  CONFIG_MAIN_NO_SIDE_MISSION_WAITS			0
 // Every saved game is also copied to the folder "saves".
 #define  CONFIG_MAIN_KEEP_SAVES				1
 #define  CONFIG_MAIN_CD_NUM							1

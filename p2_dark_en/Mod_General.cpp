@@ -129,6 +129,52 @@ static void __declspec(naked) No_CD_check_cd(void) {
 }
 
 
+// The game offers side missions one at a time, on landing, and lets an hour of play pass after each offer. Until the first one it is 40 minutes.
+// Without the wait the next one comes at the first landing after the last was finished. The game itself makes no offer while one is open.
+// Aunt Maria and Nelson Ramirez wait in a bar without a message, and count as open only once they are on board. The hour is kept while they wait,
+// so that nobody else calls first. It is not left out for good, or a player who never finds them would get no other mission.
+//________________________________________________________
+static BOOL __cdecl Side_Mission_Is_Due(int minutes) {
+
+    const int next = *(int*)0x4F1BF0;
+    if (minutes >= next)
+        return TRUE;
+    const int after_an_offer = 60;
+    if (next < after_an_offer)
+        return FALSE;
+    auto is_waiting = [](int variable, int offered) {
+        return ((int*)0x52D240)[variable] == 1 && (((WORD*)0x52D1FC)[offered >> 4] >> (offered & 15) & 1);
+    };
+    return !is_waiting(38, 506) && !is_waiting(37, 505);
+}
+
+
+// eax = minutes played. The game's "jl" after this skips the offer.
+//________________________________________________________
+static void __declspec(naked) side_mission_wait_hook(void) {
+    __asm {
+        pushad
+        push eax
+        call Side_Mission_Is_Due
+        add esp, 0x4
+        cmp eax, 1
+        popad
+        ret
+    }
+}
+
+
+//________________________
+void Modifications_Side_Missions() {
+
+    if (ConfigReadInt(L"MAIN", L"NO_SIDE_MISSION_WAITS", CONFIG_MAIN_NO_SIDE_MISSION_WAITS) != 1)
+        return;
+    MemWrite8(0x422B0E, 0x3B, 0xE8);
+    FuncWrite32(0x422B0F, 0x4F1BF005, (DWORD)&side_mission_wait_hook);
+    MemWrite8(0x422B13, 0x00, 0x90);
+}
+
+
 //________________________
 void Modifications_No_CD() {
     

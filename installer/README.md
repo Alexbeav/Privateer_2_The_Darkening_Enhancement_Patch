@@ -1,6 +1,6 @@
-# Windows installer for build 68
+# Windows installer for build 69
 
-Run `Privateer2-Setup-0.5.1.68.exe` from outside the game. It needs a complete supported English Windows installation of Privateer 2, 30th Anniversary Edition. The download contains the launcher and patch. The game, movies, media runtimes and optional mods are separate.
+Run `Privateer2-Setup-0.5.1.69.exe` from outside the game. It needs a complete supported English Windows installation of Privateer 2, 30th Anniversary Edition. The download contains the launcher and patch. The game, movies, media runtimes and optional mods are separate.
 
 ## Install
 
@@ -8,7 +8,7 @@ Close the game and launcher. Back up your saves, controls and settings independe
 
 Choose one of these modes.
 
-- **Separate copy** is the default. Choose a new or empty local folder. Check the source, destination and estimated disk space. Choose **Review installation**, then **Install build 68**. Run `P2Launcher.exe` from that folder. The copy includes movies, the ten local slots and local settings and controller profiles when present. Roaming profiles, mods, logs and previous backup histories stay behind. The original installation stays unchanged. If setup is interrupted, keep both folders until you have checked what happened.
+- **Separate copy** is the default. Choose a new or empty local folder. Check the source, destination and estimated disk space. Choose **Review installation**, then **Install build 69**. Run `P2Launcher.exe` from that folder. The copy includes movies, the ten local slots and local settings and controller profiles when present. Roaming profiles, mods, logs and previous backup histories stay behind. The original installation stays unchanged. If setup is interrupted, keep both folders until you have checked what happened.
 - **Integrate with Steam** or **Integrate with GOG Galaxy** patches the selected store installation in place. Setup only offers this when the folder matches store registration. Check the warning, path and required space. Choose **Review installation**, then confirm the named store. Setup backs up the replaced files and settings. Existing save and settings locations still apply. Store updates or file verification can replace the patch. Cloud sync may change saves independently.
 
 ## Play
@@ -32,7 +32,7 @@ The release workflow builds the patch ZIP and this installer from the same tagge
 Use a Windows machine with the .NET SDK, .NET Framework 4.8 targeting pack and Windows PowerShell 5.1. From this directory, supply an absolute path to the release archive. For example, with the ZIP in Downloads, run the following in PowerShell.
 
 ```powershell
-$archive = Join-Path $HOME 'Downloads\p2_dark_en_fork_0.5.1.68.zip'
+$archive = Join-Path $HOME 'Downloads\p2_dark_en_fork_0.5.1.69.zip'
 & '.\Build.ps1' -PatchZip $archive -Out '.\bin\candidate' -Pin
 ```
 

@@ -25,6 +25,7 @@ OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 void Modifications_General();
 void Modifications_Display();
 void Modifications_No_CD();
+void Modifications_Side_Missions();
 void Modifications_Run_Game_From_Any_DIR();
 void Modifications_Movies();
 void Check_Optional_Enhancements();
